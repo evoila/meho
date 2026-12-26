@@ -141,6 +141,7 @@ register_mcp_resource(
         ),
         mimeType="application/json",
         required_role=TenantRole.OPERATOR,
+        profile_tools=("meho_broadcast_recent",),
     ),
     handler=_tenant_feed_handler,
 )

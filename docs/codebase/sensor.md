@@ -328,15 +328,15 @@ deployment without a reachable result store evaluates the same way.
   summary on purpose working. When neither view can answer, the evidence
   reason is the full payload's (the vendor data), not the summary's.
 - The reducer refused the payload under its admission work limit
-  (`RESULT_REDUCTION_MAX_*`; the handle's drill-in reason is
+  (`AdmissionGuard`; the handle's drill-in reason is
   `admission_limit_exceeded`): the answer is too big to check and the
   sensor reads `unknown` with `reason: result_too_large` plus the handle
   id and `total_rows`.
 
 The evidence stays small: a breaching aggregate samples at most 5 rows,
 as before (next section). The runner never evaluates the stored rows
-through the handle, so the spill caps (`RESULT_HANDLE_MAX_SPILL_ROWS`,
-`RESULT_HANDLE_MAX_RECORD_BYTES`) do not bound the check: the capture is
+through the handle, so the spill caps (`answer_limits.STORED_ROWS`,
+`MAX_RECORD_BYTES`) do not bound the check: the capture is
 the payload as the handler returned it.
 
 Tests: `tests/test_sensor_runner_full_result.py` drives the real
@@ -511,7 +511,7 @@ Each surface carries the four verbs — `list` / `create` / `delete` plus the
 `meho_sensor_list` and `meho_sensor_results` wrap every string the target
 sent back (`last_value` / `last_evidence`; `value` / `evidence` / `reason`)
 in the untrusted-text envelope and carry `data_notice`. Both stay under
-`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`: a page that does not fit loses
+256 KiB (`answer_limits.COMPLETE_ANSWER_WIRE_BYTES`): a page that does not fit loses
 its last rows, says `delivery: partial`, and gives `next_offset` (list) or
 `next_cursor` (results) to read on. A list page full at `limit` while more
 sensors remain is also `partial` with `next_offset`, and a results page
@@ -556,8 +556,8 @@ of a target is no longer valid, every run starts a new login that fails.
 So the runner counts
 the runs in a row where the dispatcher answered `connector_auth_failed`
 (the run's evidence then carries `error_code`). The count is the column
-`sensor.auth_failure_count` (migration `0164`). It reaches
-`SENSOR_AUTH_FAILURE_PARK_THRESHOLD` (default 3): the runner sets
+`sensor.auth_failure_count` (migration `0164`). At 3
+(`AUTH_FAILURE_LIMIT`, fixed) the runner sets
 `status='paused'` with `status_reason='auth_failed:ConnectorAuthError'` and
 stops calling the target. Only a run whose call to the target succeeded
 sets the count back to 0; a timeout, another failed call or a run that

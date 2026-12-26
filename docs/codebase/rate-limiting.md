@@ -125,7 +125,6 @@ map uses the global default.
 | `dispatch_rate_limit_per_minute_overrides` / `..._OVERRIDES` | `""` | Per-tenant override map. |
 | `dispatch_max_concurrent_ops` / `DISPATCH_MAX_CONCURRENT_OPS` | `16` | Global per-principal in-flight-dispatch cap (`0` disables). |
 | `dispatch_max_concurrent_ops_overrides` / `..._OVERRIDES` | `""` | Per-tenant override map. |
-| `dispatch_concurrency_slot_ttl_seconds` / `DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS` | `3600` | Safety TTL so a slot leaked by a crashed worker self-heals. |
 | `mcp_session_start_limit_per_minute` / `MCP_SESSION_START_LIMIT_PER_MINUTE` | `60` | Global per-tenant new-MCP-sessions/min (`0` disables). |
 | `mcp_session_start_limit_per_minute_overrides` / `..._OVERRIDES` | `""` | Per-tenant override map. |
 
@@ -150,11 +149,11 @@ override maps while the other tenants keep the code default.
   the safe posture for an abuse control; failing open would let a principal
   bypass the cap during a Valkey wobble.
 - The concurrency cap is a counter, not a lease: a slot leaked by a crashed
-  worker (release never runs) self-heals only when the safety `ttl`
-  (`DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS`, default `3600` seconds) expires.
+  worker (release never runs) self-heals only when its safety time is over
+  (3600 seconds, fixed as `SLOT_TTL_SECONDS` in `operations/_dispatch/call_checks.py`).
   Because the cap is now `16` by default in code even without the Helm chart,
   repeated worker crashes on an install without the chart can hold slots for
-  up to an hour unless tuned down or disabled (`0`).
+  up to an hour unless the cap is raised or turned off (`0`).
 - `result_query` (the JSONFlux handle drill-in) is deliberately not
   separately rate-limited: it is a bounded read over the caller's own
   already-spilled, tenant+principal-isolated handle (low abuse value), it

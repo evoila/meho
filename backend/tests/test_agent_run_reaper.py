@@ -341,14 +341,13 @@ async def test_reaper_handles_empty_table_cleanly() -> None:
 async def test_reaper_processes_batch_under_per_tick_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A backlog of N expired runs is drained across ticks bounded by ``max_per_tick``.
+    """A backlog of N expired runs is drained across ticks bounded by ``MAX_PER_TICK``.
 
     T4 #825 -- per-tick bound. Lower the limit to 2, seed 5 expired
     runs, run one tick -> exactly 2 are reaped. Run a second tick ->
     2 more. Third tick -> the final 1.
     """
-    monkeypatch.setenv("AGENT_RUN_REAPER_MAX_PER_TICK", "2")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.agent.reaper.MAX_PER_TICK", 2)
 
     sessionmaker = get_sessionmaker()
     run_ids: list[uuid.UUID] = []

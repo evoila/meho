@@ -9,7 +9,6 @@ import json
 import unicodedata
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -217,10 +216,6 @@ async def test_mcp_call_operation_refuses_before_anything_runs() -> None:
     recorded.assert_not_called()
 
 
-def _fake_settings() -> SimpleNamespace:
-    return SimpleNamespace(result_complete_response_wire_max_bytes=1)
-
-
 async def test_mcp_call_operation_cleans_work_ref() -> None:
     seen: list[dict[str, Any]] = []
 
@@ -233,11 +228,6 @@ async def test_mcp_call_operation_cleans_work_ref() -> None:
     with (
         patch.object(mcp_operations, "recorded_call", new=_recorded),
         patch.object(mcp_operations, "with_recall", new=AsyncMock(return_value={})),
-        patch.object(
-            mcp_operations,
-            "get_settings",
-            new=lambda: SimpleNamespace(result_complete_response_wire_max_bytes=1),
-        ),
     ):
         await mcp_operations._call_operation_handler(
             object(),  # type: ignore[arg-type]

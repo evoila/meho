@@ -832,18 +832,26 @@ and the approvals API) always shows these cards, on a default install.
 What the caller gets back from `preview_operation` is behind the switch
 `KEYCLOAK_RIGHTS_CHANGE_CARDS` (`Settings.keycloak_rights_change_cards`,
 off by default), because an agent reads it. Off, that preview of
-`client.update` and `protocol_mapper.create` is the generic params echo,
-and the one of `realm.update` is the realm card of
-`ops_write_realm_smtp.py` without `current_values`. The card builders of
-`client.update` and `protocol_mapper.create` get the switch with
+`protocol_mapper.create` and `client_scope.create` is the generic params
+echo, and the one of `realm.update` is the realm card of
+`ops_write_realm_smtp.py` without `current_values`. The preview of
+`client.create` and `client.update` is the card without `current_values`
+and `grant`: these ops can send a secret (class `credential_write`), and
+MEHO never shows the params echo of such an op. MEHO reads nothing from
+Keycloak for it. As for every credential write, they have this preview only
+while `PREVIEW_TYPED_WRITES` is on; off, it is `unavailable`. The card
+builders of
+`protocol_mapper.create` and `client_scope.create` get the switch with
 `register_preview_builder_switch`; it applies only when
 `PreviewContext.agent_preview` is true. A call that waits for approval gives
 the caller no card, only the request id. The MCP tools
 `meho_approvals_get` and `meho_approvals_list` follow the same switch:
-off, they show the params echo for `client.update` and
-`protocol_mapper.create`, and the realm card without `current_values` and
-`current_values_available` for `realm.update`
-(`register_person_only_preview_keys`).
+off, they show the params echo for `protocol_mapper.create` and
+`client_scope.create`, and the card without `current_values`,
+`current_values_available` and `grant` for `client.create`,
+`client.update` and `realm.update` (`register_person_only_preview_keys`).
+The card of a waiting `client.update` still names the client MEHO found
+(`id`, `client_id`).
 
 A client attribute with a secret in it is hidden like the client secret:
 `client.secret.rotated` (the old secret during a rotation) is on the
@@ -1129,6 +1137,58 @@ Example params:
 }
 ```
 
+### Set a client secret from a stored secret
+
+`keycloak.client.create` and `keycloak.client.update` take the client
+secret as a reference (`ops_write_client_secret.py`), so the value never
+passes through the caller:
+
+- `client_secret_ref` is `<path>#<field>` or `<kind>:<path>#<field>`, for
+  example `vault:<path>#<field>`. Without `#<field>` MEHO reads the field
+  `client_secret`. The optional `client_secret_mount` is the Vault KV-v2
+  mount (default `secret`). The path must be one the caller's tenant may
+  name (see `connectors-vault-tenant-scope.md`).
+- MEHO reads the value under the caller's identity when the approved call
+  runs, and sets it as `secret` only in the body it sends to Keycloak. A
+  read that fails, or a field without usable text, stops the call before
+  the write.
+- A call with the reference waits for a person on every call
+  (`x-meho-secret-ref`). The waiting request and the approval card show
+  `client_secret_ref` and `client_secret_mount`. The audit row holds a
+  hash of the params.
+- A reference with no path or no field name, with more than one `#`, or
+  next to `representation.secret`, is refused before it waits for approval,
+  and again when it runs. `representation.secret` alone still works, but
+  then the value passes through the caller.
+- The approved run of `client.update` changes the client whose UUID is on
+  the approval card (`ops_write_client_pin.py`). It does not look the
+  `client_id` up again. The run is refused before MEHO reads the secret
+  when the card shows no UUID, when the client is gone, or when it has
+  another `clientId` now. Send the request again.
+- On a client MEHO itself signs in with, `client.update` counts the
+  reference as a change of `secret` and refuses it.
+- A create that finds the client already there (`conflict: true`) does not
+  change its secret. Use `client.update` for that.
+- Both ops have the class `credential_write` and the tag
+  `credential-write`, with or without a reference. The params of a waiting
+  request, also a plain `representation.secret`, are only in the encrypted
+  one-time store, never on the approval row. The flight recorder keeps no
+  request or answer body of their calls, the activity feed gets only an
+  aggregate, and an error answer of Keycloak comes back without Keycloak's
+  text, which could repeat the secret.
+- So both ops need the approval handoff encryption key
+  (`APPROVAL_HANDOFF_ENCRYPTION_KEY`) to wait for approval, like
+  `realm.update`. Without a valid key, MEHO denies the call.
+
+Example params of `keycloak.client.create`:
+
+```json
+{
+  "representation": {"clientId": "<client-id>", "publicClient": false},
+  "client_secret_ref": "vault:<path>#<field>"
+}
+```
+
 ### User logout (#3851)
 
 `keycloak.user.logout` ends every live session of one user. Keycloak then
@@ -1288,6 +1348,11 @@ the existing mapper is changed.
 - The op reads the mapper, puts `representation` on top and writes the whole
   mapper back (`read_merge_write`). Fields not sent stay. `config` merges key
   by key, so `{"config": {"claim.value": "..."}}` changes only that key.
+- A config key sent as `null` is taken out of the mapper, so a key that an
+  earlier call added can go again. The approval card names these keys in
+  `config_keys_to_remove`, and the result names them in
+  `removed_config_keys`. When Keycloak still shows such a key after the
+  write, the call fails.
 - `representation` may hold only `name` and `config`. A change of the
   mapper's type (`protocolMapper`) or `protocol` makes another kind of
   mapper, whose config keys mean other things, so the approver could not
@@ -1631,11 +1696,18 @@ login.
     count). If not, the request is refused before it waits for approval
     (a park check), and again when the approved request runs. Nothing is
     written.
-  - Each name in `add` must be an enabled required action of the realm
-    (`GET .../authentication/required-actions`). An unknown or disabled
-    name is refused before approval (a park check, with no name in the
-    reason) and again before any write, and the error lists the allowed
-    names. A name in both lists is refused too.
+  - Each name in `add` must be a required action this Keycloak has: one of
+    the realm (`GET .../authentication/required-actions`), also one that is
+    turned off there, or one the realm does not list
+    (`GET .../authentication/unregistered-required-actions`, read only when
+    needed). So an old list can be set back. Keycloak ignores every other
+    name without an error, so MEHO refuses it before approval (a park check,
+    with no name in the reason) and again before any write, and the error
+    lists the allowed names. A name in both lists is refused too.
+  - Keycloak keeps an action that is not enabled in the realm on the user,
+    but does not ask for it. The card and the answer name such an action
+    (`not_enabled_in_realm`). On the card it is `null` when MEHO could not
+    read the actions of the realm.
   - The user this target signs in with is refused for every change (add
     or remove). A required action on it, such as `UPDATE_PASSWORD`, can make
     Keycloak refuse the next password sign-in of MEHO, and then nobody can

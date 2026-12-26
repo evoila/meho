@@ -1693,9 +1693,8 @@ An edit that ends approval in any scope it reaches, lowers the level in
 force in any of them, or asks to turn approval off, needs a fresh sign-in of the
 person who changes it: the sign-in time of that login is at most
 `PER_ACTION_SIGN_IN_MAX_AGE_SECONDS` old (`op_policy._refuse_without_fresh_sign_in`,
-`auth/fresh_sign_in.py`, see `approvals.md`). That holds on every door:
-the edit in the console reads the session's login, and the approved run
-reads the login of the person who clicked. A tenant admin may now edit the risk level and approval of a
+`auth/fresh_sign_in.py`, see `approvals.md`). The approved run reads the
+login of the person who clicked. A tenant admin may now edit the risk level and approval of a
 built-in operation without `platform_admin`: the change is an override
 for their tenant, not a write to the shared row. Every other field of a
 built-in row still needs `platform_admin`.
@@ -1715,7 +1714,12 @@ the level of a tenant's own copy.
 The console review drawer has no control for the risk level or approval:
 each operation row shows them as read-only badges with a link to the
 Policy page (`/ui/policy`), which sets them. The row edits only the
-catalog: the enabled switch and the custom description.
+catalog: the enabled switch and the custom description. A hand-made
+`PATCH .../review/operation` that names `safety_level` or
+`requires_approval` gets `403`, and none of its fields are stored
+(`refuse_policy_edit`). The edit function that REST and the console share
+(`apply_op_edit`) refuses the two fields too, so such an edit always goes
+through `policy.op_edit` and its approval.
 
 **Audit.** The `meho_connector_edit_op` row carries `changes`
 (`{field: {"old", "new"}}` for the risk level, approval and
@@ -2467,7 +2471,8 @@ itself only. Other tenants keep the install default.
   (`name_op_in_audit_row`, also on a refused request). The row or
   the group body renders again after the click. A switch that can turn
   an operation on asks first, like the "disabled" button of a row. The
-  routes need the Admin role of the tenant, like the per-op edit. They
+  routes need a person with the Admin role of the tenant, like the per-op
+  edit. They
   are console routes, left out of the API schema; there is no new REST
   route or MCP tool.
 - **The shown values are checked.** The page decides from the values it

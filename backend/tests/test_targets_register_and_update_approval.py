@@ -143,6 +143,7 @@ async def _standing_grant(op_id: str) -> None:
                 target_id=None,
                 reason="test: onboarding service",
                 created_by_sub="admin-person",
+                creator_role="Admin",
             )
         )
 

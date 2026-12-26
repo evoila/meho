@@ -234,12 +234,26 @@ detail: [`tenant-mail-policy.md`](tenant-mail-policy.md).
 
 ## Safety posture
 
-`safety_level="caution"` + `requires_approval=False`: human/service
-principals default-allow (operators and the checks notifier auto-run),
-while agent principals land on the policy gate's `caution` ⇒
-needs-approval default — and the ceiling keeps a permission row from
-loosening past needs-approval (`auth/permissions.py`). The recipient
-allowlist is the hard floor on every path either way.
+`mail.send` is `caution` with `requires_approval=False`. What a call gets
+depends on who calls ([policy.md](policy.md), "The decision of a call").
+With the default policy:
+
+- **A person in the web console:** the mail is sent at once.
+- **A person's call with a token** (MCP, the command line, REST): waits for
+  approval.
+- **An agent login:** refused when no grant matches or the matching grant
+  refuses the call; else waits for approval.
+- **A service login:** waits for approval, unless a standing grant or a run
+  approval covers the call.
+- **Anyone with the Reader role:** refused.
+
+A tenant's own agent rules (`agents` in the policy file) can let a token,
+agent or service call run at once, up to the outer limit in the install's
+policy file (`limits`, `safe` when not set).
+
+The checks notifier does not call `mail.send`. It calls the mail transport
+directly, so the policy does not decide its mails. The recipient allowlist is
+the hard floor on every path.
 
 `classify_op("mail.send")` falls through to `other` (full-detail
 broadcast) — the broadcast payload carries recipients + subject, which

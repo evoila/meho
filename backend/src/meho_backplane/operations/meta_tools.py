@@ -89,6 +89,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, WithJsonSchema
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import and_, func, select
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
 from meho_backplane.connectors import OperationResult
@@ -1974,7 +1975,7 @@ async def _call_operation_impl(
         # ceiling. The receipt grows with ``op_id``, so an ``op_id`` whose
         # receipt could never fit is refused here, before the target is
         # resolved and before anything runs.
-        wire_max_bytes = get_settings().result_complete_response_wire_max_bytes
+        wire_max_bytes = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
         refusal = refuse_undeliverable_receipt(op_id, wire_max_bytes)
         if refusal is not None:
             audited = await audit_pre_policy_refusal(
@@ -2229,9 +2230,7 @@ async def preview_operation(
     else:
         # The order of the call: its first check here, and the per-minute
         # limit after the params check (``stop_before_gate``).
-        refusal = refuse_undeliverable_receipt(
-            op_id, get_settings().result_complete_response_wire_max_bytes
-        )
+        refusal = refuse_undeliverable_receipt(op_id, answer_limits.COMPLETE_ANSWER_WIRE_BYTES)
         if refusal is not None:
             return {
                 "status": "error",

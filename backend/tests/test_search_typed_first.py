@@ -469,9 +469,7 @@ def test_retired_search_discovery_switches_absent_from_backend_src() -> None:
     for path in sorted(src_root.rglob("*.py")):
         rel = path.relative_to(src_root).as_posix()
         text = path.read_text(encoding="utf-8")
-        cleaned = text.replace("KB_SEARCH_PLAIN_SENTENCES", "").replace(
-            "kb_search_plain_sentences", ""
-        )
+        cleaned = text.replace("KB_SEARCH_PLAIN_SENTENCES", "")
         for token in retired:
             if token in cleaned:
                 hits.append(f"{rel}: {token}")

@@ -814,27 +814,22 @@ broadcast store that also holds rate limits and approval waits.
   `maxmemoryPolicy` therefore restarts the pod on upgrade; Valkey reads
   its config at start-up only.
 - **Backplane wiring.** When enabled, the backplane Deployment gets
-  `RESULT_CACHE_REDIS_URL`, `RESULT_CACHE_REDIS_PASSWORD` (secretKeyRef),
-  and `RESULT_CACHE_WRITER_ENABLED` (from `resultCache.writerEnabled`),
-  and the parent NetworkPolicy gets an egress rule to the result-cache Pods.
+  `RESULT_CACHE_REDIS_URL` and `RESULT_CACHE_REDIS_PASSWORD`
+  (secretKeyRef), and the parent NetworkPolicy gets an egress rule to the result-cache Pods.
   How reads and writes move between the two stores:
   [result-spill.md](result-spill.md#dedicated-result-cache-store-3639).
 
 **Roll order (result-cache).** Every deploy that turns this on (the
 central deploy and any GitOps-managed install) gains one result-cache pod.
 
-1. Set `resultCache.enabled: true` with `resultCache.writerEnabled: false`
-   and roll out. Backplane Pods now read the result-cache store first and
-   fall back to the broadcast store; they still write to the broadcast store.
+1. Set `resultCache.enabled: true` and roll out. New handles are written to
+   the result-cache store. Old handles stay readable from the broadcast
+   store until their TTL ends.
 2. Check that the backplane can reach the new store. A wrong NetworkPolicy
-   drops the traffic without an error, and every result read on the new
-   store then misses. Check that `result_cache_reads_total` rises and that
-   backplane logs show no `result_handle_fetch_failed` with
-   `namespace=v2`.
-3. Only after every backplane Pod runs this code, set
-   `resultCache.writerEnabled: true` and roll out again. New handles are
-   then written to the result-cache store. Old handles stay readable from
-   the broadcast store until their TTL ends.
+   drops the traffic without an error. A large answer then keeps only its
+   inline sample, and its handle says `result_store_unavailable`. Check that
+   `result_cache_records_total{outcome="admitted"}` rises and that backplane
+   logs show no `result_handle_spill_failed`.
 
 ### PostgreSQL subchart (`charts/postgres/`, #4039)
 
@@ -2170,7 +2165,7 @@ changed by a maintainer, never by a pull request.
 | Job | Surface | Steps |
 | --- | --- | --- |
 | `python-lint` (`Python lint + typecheck (ruff + mypy)`) | `backend/src/` + `backend/tests/` | `uv sync --locked --all-groups` -> `ruff check` -> `ruff format --check` -> `mypy --strict`. Non-required; whole-tree, unshardable-by-file, runs once on a GitHub-hosted runner (#3251, #4626). |
-| `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix (#3251). A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run one leg with the tests the test map picked (`Python unit tests picked by the test map`, see [Test map run](#test-map-run-5642)). |
+| `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix. A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run 1 to 6 legs with the tests the test map picked (`Python unit tests picked by the test map N/M`, see [Test map run](#test-map-run-5642)). |
 | `python-outside-backend` (`Python tests that read files outside backend`) | the backend tests that read files outside `backend/` | Runs only on a PR with no `backend/` change (`backend_python=false`) that is not docs-only. `pytest -n 3` over the files that `backend/tests/_outside_backend_tests.py` finds, on a GitHub-hosted runner. Non-required; the fan-in requires it on that path (#5296). See [No-backend path (#5296)](#no-backend-path-5296). |
 | `python-light-tests` (`Python light tests (CI files, chart, docs)`) | the unit test files that read only CI files, the chart or the docs | Runs whenever the unit shards run (backend change, merge queue, nightly run). `pytest -n 3` over the fixed list in `backend/tests/_light_tests.py`, then the skip check. The six shards leave these files out on a full run. GitHub-hosted runner, `meho-runners-ci` in the merge queue (GitHub-hosted there too when `MEHO_CI_QUEUE_LIGHT_HOSTED` is `on`). Non-required; the fan-in requires it on a backend change. See [Light tests](#light-tests). |
 | `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests, python-integration-pr]`; **required check** — fails iff lint, any shard or the light tests failed, the integration tests of the pull request did not pass when they ran (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched; reports success-by-skip on a docs-only diff; on a no-backend diff it requires `python-outside-backend` to pass. |
@@ -2888,14 +2883,15 @@ the six shards, so every test still runs before a change lands on `main`.
   run never feeds the shard split.
 - **Tests.** `tests/test_unit_connector_select.py` checks the rules on a
   small fake tree and checks the wiring in `ci.yml`. It also fails when a
-  unit test walks a folder tree (`rglob`, `os.walk`) and is neither in
-  `CONTRACT_TESTS` nor in its short list of tests that walk something else.
-  So a new test that scans every connector cannot be left out of the
-  short run by mistake. These two lists stay by hand: whether a walk
-  reads every connector is a choice the file does not show. The failure
-  names the file, both lists and the exact line to add to each. It also
-  checks the test folders with `folder_problems` (see "Where tests go" in
-  [how-code-is-organised.md](how-code-is-organised.md)).
+  list entry names a file that does not exist, or a file is in both lists.
+- **Tests that walk a folder tree.** A new test file with `rglob(`,
+  `os.walk(` or `glob("**` in its text needs no list entry: it counts as a
+  contract test and always runs in the short run and in a test map run. When
+  it walks something else than the backend package or the docs, add it with
+  the reason to `WALKS_SOMETHING_ELSE` in the same file. Then it is picked
+  like any other test.
+- **Test folders.** The same tests check them with `folder_problems` (see
+  "Where tests go" in [how-code-is-organised.md](how-code-is-organised.md)).
 
 ### CI scope and reused results
 
@@ -2956,11 +2952,11 @@ set any other value, to switch it off for the next push. Tests:
 ### Test map run (#5642)
 
 A pull request that would run all the `python-unit-shard` legs can run
-**one** unit job instead, with only the tests its change can break. The
-job is named `Python unit tests picked by the test map`. The merge queue
-and the nightly run always run all the shards, so every test still runs
-before a change lands on `main`. A wrong pick costs one failed merge-queue
-run, not a broken `main`.
+only the tests its change can break. They run in one job per 2,000 tests,
+from 1 to 6 jobs, named for example `Python unit tests picked by the test
+map 2/3`. The merge queue and the nightly run always run all the shards, so
+every test still runs before a change lands on `main`. A wrong pick costs
+one failed merge-queue run, not a broken `main`.
 
 - **The map.** It says which tests run each source file. The nightly run
   makes it. `backend/.coveragerc.ci` sets `dynamic_context = test_function`,
@@ -3054,6 +3050,15 @@ run, not a broken `main`.
   (standard library only). The step `upload-selection` stores the picked
   list as the artifact `unit-test-selection`. The output `test_map` is
   `true` only when both worked.
+- **The number of jobs.** The tool divides the count of picked tests by
+  2,000 (`ITEMS_PER_SHARD`), rounds up, and writes the number to
+  `--shards-out`. The outputs `test_map_shards` and `test_map_matrix` carry
+  it to the unit test job. A missing number, or one outside 1 to 6
+  (`MAX_SHARDS`), means all the shards. Each job takes its part of the
+  picked list with `tests/_unit_shard_split.py`: the files are split by
+  their measured time, and all test ids of one file go to the same job. A
+  part with no tests fails its job. The required check passes only when
+  every job passed.
 - **The rules.** A changed source file picks the tests that ran it. A
   changed test file picks its own tests. A changed file that is not
   Python (a template, a data file, a snapshot under `backend/tests/`, the
@@ -3077,9 +3082,18 @@ run, not a broken `main`.
   by import analysis, every test file that imports it directly or through
   other modules, plus the tests that the map links to those modules. The
   analysis does not follow `conftest.py` files; when a unit `conftest.py`
-  imports the changed file itself, all the shards run. Docs pick nothing.
+  imports the changed file itself, all the shards run. It reads code only: a
+  module that a comment or a docstring names is no import, but a name in any
+  other string is, for example the target of `mock.patch`. Docs pick nothing.
+  A changed test helper (a Python file under `backend/tests/` that is no
+  `test_*.py`, no `conftest.py` and no `__init__.py`) picks every test file
+  that imports it, also through other helpers. All the shards run when a unit
+  `conftest.py` uses the helper, also through other helpers or through
+  `tests/integration/conftest.py` (`tests/acceptance/conftest.py` imports
+  that file), or when no unit test file imports it, because it may be loaded
+  by name.
   Every other file means all the shards: a migration, a `conftest.py` or
-  other Python test helper, a Python file outside `backend/src/` (for
+  `__init__.py` under `backend/tests/`, a Python file outside `backend/src/` (for
   example under `backend/scripts/`, `backend/connector-kit/` or
   `scripts/`), a file of the Python setup under `backend/`
   (`pyproject.toml`, `uv.lock`, `.python-version`, `alembic.ini`), a
@@ -3089,7 +3103,7 @@ run, not a broken `main`.
   that no file imports means all the shards, because it may be loaded by
   name at run time (#6590: on 16 Nov 2026 about a third of the pull request
   runs with a backend change ran all six shards only for this reason).
-  No map, a map older than 7 days, 2,000 or more picked tests, or any
+  No map, a map older than 7 days, 12,000 or more picked tests, or any
   error also means all the shards. Every selected run also runs
   `CONTRACT_TESTS` from `backend/tests/_unit_connector_select.py`.
 - **How the tests are counted.** The map says how many test items each
@@ -3109,8 +3123,9 @@ run, not a broken `main`.
   parametrize or params list built by code, a `pytestmark` that is not
   one plain assignment at module level, `pytest_generate_tests`, a
   `conftest.py` that names `pytest_plugins`, a test class with a base
-  from another file, or a bare decorator name from another file), all
-  the shards run. On 2026-11-02 the count was certain for 1,078 of the
+  from another file, or a bare decorator name from another file), the
+  file counts as twice the map's count. When the map does not know the file,
+  all the shards run. On 2026-11-02 the count was certain for 1,078 of the
   1,235 unit test files: right for 1,074, and higher than pytest collects
   for 4 files whose parametrized fixture only some tests use.
 - **Old test ids.** The map can be a few days old. A test file can have
@@ -3384,10 +3399,12 @@ start a job, it is busy, not down: the watchdog keeps waiting, at most 40
 minutes more (the time limit of a shard). The run list of the smoke check
 covers 30 days and is read in parts of 5 days, because GitHub returns at
 most 1,000 runs for a search by creation time. Each of these cancels comes
-right after a fresh read that shows at least one shard with a waiting status
-(queued, waiting, requested or pending). For "the site looks down", that
-read must also show that no shard of this run has started: a started shard
-shows the site is up, so the watchdog keeps waiting. When three fresh reads
+right after a fresh read that shows every shard of the site, at least one of
+them with a waiting status (queued, waiting, requested or pending), and none
+that has started. A started shard shows the site is up, so the watchdog keeps
+waiting. When such a run still waits after 70 minutes, the watchdog ends with
+a warning and does not stop the run. If the site died right after that start,
+the run waits until a person cancels it, at most the 24 hours of GitHub. When three fresh reads
 of the run in a row fail, or do not show the state of every shard (for
 example a shard with no status), the watchdog cannot decide. Then it cancels the run anyway, so that
 the run does not wait on the site until GitHub ends it after 24 hours. Only
@@ -4218,8 +4235,8 @@ History: #726 gated `--cov` to push-only on the belief that pytest-cov
 was the unit job's dominant cost; the #771 diagnostic (#793) disproved
 that — the real cost was per-test descriptor re-embedding (fixed in
 #799) — and `--cov` ran on every PR for a while. #1982 then took
-coverage out of the required unit lane for good (the OOM story in
-[`sonarcloud.md`](sonarcloud.md)), #1987 gave it its own non-required,
+coverage out of the required unit lane for good (with coverage, the unit
+run needed more memory than the runner has), #1987 gave it its own non-required,
 push-only job, #3172 sharded that job, and #4910 moved it to the nightly
 run. The `quality-gate.yml` whole-job
 `continue-on-error` means a missing or late artefact never blocks a
@@ -4289,7 +4306,7 @@ in the correct subdir on its own.
 (cd backend && uv run mypy src/)
 (cd backend && uv run pytest -x --cov=meho_backplane --cov-report=term tests/)
 # The CI coverage run is nightly, in 15 shards, with COVERAGE_CORE=ctrace;
-# see "Coverage handoff to SonarCloud" above and sonarcloud.md.
+# see "Coverage handoff to SonarCloud" above.
 
 # Go
 # CGO_ENABLED=1 is required for `go test -race` — same reason ci.yml

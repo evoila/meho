@@ -268,6 +268,7 @@ async def test_a_standing_grant_covers_a_dangerous_read_with_and_without_a_store
                 target_id=target.id,
                 reason="written straight into the table",
                 created_by_sub="someone-else",
+                creator_role="Admin",
             )
         )
 

@@ -76,12 +76,13 @@ from typing import Any, Final
 
 from pydantic import ValidationError
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditEventClass
 from meho_backplane.mcp.audit import write_mcp_audit_row
-from meho_backplane.mcp.profiles import TOOL_PROFILES
+from meho_backplane.mcp.profiles import TOOL_PROFILES, is_known_profile
 from meho_backplane.mcp.registry import ToolDefinition
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp_profile_config import is_profile_name
@@ -246,7 +247,7 @@ def request_visible_to_profile(operator: Operator, request: ApprovalRequest) -> 
     recorded) is unknown to such a session. A session without such a
     profile reads every request that is not kept for one.
 
-    With ``MCP_PROFILE_CONNECTOR_LISTS`` on, the check fails closed:
+    The check fails closed:
 
     * a request keeps the profile it was asked under, also when the install
       no longer has that profile, so removing a profile never opens its
@@ -255,12 +256,8 @@ def request_visible_to_profile(operator: Operator, request: ApprovalRequest) -> 
       text) is readable by no session;
     * a session of a profile the install does not know reads nothing.
     """
-    settings = get_settings()
-    if not settings.mcp_profile_connector_lists:
-        return True
     caller = operator.mcp_tool_profile
-    known = caller is None or caller in TOOL_PROFILES or caller in settings.mcp_connector_profiles
-    if not known:
+    if caller is not None and not is_known_profile(caller):
         return False
     record = requester_of(request).subject
     recorded = record.get(MCP_PROFILE_KEY) if record is not None else None
@@ -369,9 +366,7 @@ def _stored_result_answer(envelope: dict[str, Any], extras: dict[str, Any]) -> d
     except ValidationError as exc:
         raise _UnreadableResultError from exc
     stored = OperationResult.model_validate({**envelope, "extras": {**stored.extras, **extras}})
-    bounded = bound_complete_response(
-        stored, get_settings().result_complete_response_wire_max_bytes
-    )
+    bounded = bound_complete_response(stored, answer_limits.COMPLETE_ANSWER_WIRE_BYTES)
     return bounded.model_dump(mode="json")
 
 

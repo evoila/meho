@@ -19,7 +19,9 @@ An add-member body checks FreeIPA's ``failed`` and ``completed`` with
 :func:`~meho_backplane.connectors.freeipa._write_common.check_done`, so a
 member FreeIPA did not add fails the call.
 
-Three writes have an approval preview, each read with the requester's login:
+``freeipa.user.password_expiry.set`` has an approval preview that reads nothing:
+it says in words when the date is in the past. Three more writes have a
+preview, each read with the requester's login:
 
 * ``freeipa.user.delete`` shows the groups and roles the user leaves;
 * ``freeipa.role.delete`` shows the members and privileges of the role;
@@ -83,9 +85,11 @@ __all__ = [
     "role_delete_preview",
     "role_member_add_preview",
     "user_delete_preview",
+    "user_password_expiry_preview",
 ]
 
 USER_DELETE_OP_ID: Final[str] = "freeipa.user.delete"
+USER_PASSWORD_EXPIRY_OP_ID: Final[str] = "freeipa.user.password_expiry.set"
 ROLE_DELETE_OP_ID: Final[str] = "freeipa.role.delete"
 ROLE_MEMBER_ADD_OP_ID: Final[str] = "freeipa.role.member.add"
 
@@ -104,16 +108,18 @@ _ROLE_MEMBERS: Final[dict[str, str]] = {
 }
 
 
-def _expiry(text: str) -> dict[str, str]:
-    """FreeIPA's date value for *text*; refuses a time that is not in the future.
+def _expiry(text: str) -> datetime:
+    """The UTC time *text* names; also one in the past, so an old date can be set back.
 
-    A password that has run out must be changed at the next login, so a date
-    in the past would lock a service account out.
+    Refuses 1970-01-01T00:00:00Z and earlier: Kerberos counts the seconds from
+    that moment and reads 0 as "no end date"
+    (``if (client->pw_expiration && ...)`` in MIT Kerberos, ``kdc_util.c``), so
+    the password would not run out.
     """
     when = datetime.strptime(text, EXPIRES_FORMAT).replace(tzinfo=UTC)
-    if when <= datetime.now(UTC):
-        raise ValueError(f"expires must be in the future; got {text}")
-    return {"__datetime__": when.strftime(_IPA_DATETIME_FORMAT)}
+    if when.timestamp() <= 0:
+        raise ValueError(f"expires must be later than 1970-01-01T00:00:00Z; got {text}")
+    return when
 
 
 class FreeipaIdentityWriteOps(_Base):
@@ -135,7 +141,8 @@ class FreeipaIdentityWriteOps(_Base):
         self, operator: Operator, target: FreeipaTargetLike, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``freeipa.user.password_expiry.set``: ``user_mod`` with ``krbpasswordexpiration``."""
-        options = {"krbpasswordexpiration": _expiry(params["expires"])}
+        when = _expiry(params["expires"])
+        options = {"krbpasswordexpiration": {"__datetime__": when.strftime(_IPA_DATETIME_FORMAT)}}
         answer = await self.call(target, operator, USER_MOD_COMMAND, [params["login"]], options)
         return {"entry": result_dict(result_dict(answer.result).get("result"))}
 
@@ -243,6 +250,27 @@ async def role_member_add_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     }
 
 
+async def user_password_expiry_preview(ctx: PreviewContext) -> dict[str, Any] | None:
+    """The approval preview of ``freeipa.user.password_expiry.set``. It reads nothing.
+
+    Says in words when the date is in the past, because the user then has to
+    change the password, and an account no person signs in with cannot.
+    """
+    past = _expiry(ctx.params["expires"]) <= datetime.now(UTC)
+    return {
+        "user": ctx.params["login"],
+        "expires": ctx.params["expires"],
+        "in_the_past": past,
+        "effect": (
+            "The password counts as run out at once: the user must change it at the next "
+            "login, and a service account cannot log in with it."
+            if past
+            else "The password works until this date."
+        ),
+    }
+
+
 register_preview_builder(USER_DELETE_OP_ID, user_delete_preview)
+register_preview_builder(USER_PASSWORD_EXPIRY_OP_ID, user_password_expiry_preview)
 register_preview_builder(ROLE_DELETE_OP_ID, role_delete_preview)
 register_preview_builder(ROLE_MEMBER_ADD_OP_ID, role_member_add_preview)

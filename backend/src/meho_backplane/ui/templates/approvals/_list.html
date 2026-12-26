@@ -1,0 +1,203 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The list window: one passkey touch approves the ticked steps of one change.
+
+  Swapped into ``#meho-approvals-modal-container``, and part of the page
+  ``approvals/list.html``. Two forms. The boxes are in the first one: each
+  change of a box asks for the list again, with a new match code, and the
+  touch button is off until the new list is here. The second one is the
+  passkey touch (``approval-passkey-touch.js``). It holds the id of the
+  list, never its steps.
+
+  With ``run`` set the touch is done, and the window shows how the steps go
+  (``approvals/_list_run.html``).
+
+  Context:
+    work_ref    -- str | None
+    run         -- ListRun | None
+    shown       -- ApprovalList | None: None when no step is ticked or too many are
+    challenge   -- the touch of the list, or None
+    lines       -- list of dict: every step that may be in a list
+    left_out    -- list of dict with ``why``: the steps that may not
+    limit       -- int: how many steps one touch may approve
+    warnings, problem, notice, reason, phone_only, has_passkey,
+    valid_seconds, csrf_token, as_page
+-#}
+{% from "_icons.html" import icon %}
+{%- macro risk(level) -%}
+<span class="badge badge-sm {{ 'badge-error' if level in ('dangerous', 'destructive') else 'badge-ghost' }}">{{ level }}</span>
+{%- endmacro -%}
+<dialog id="meho-approvals-modal" class="modal modal-bottom sm:modal-middle" aria-label="Approve this change"{% if as_page %} open{% endif %}>
+  <div class="modal-box max-w-2xl" data-testid="approval-touch-card">
+    {% if run %}
+      {% include "approvals/_list_run.html" %}
+      <div class="modal-action">
+        <a class="btn btn-sm" href="/ui/approvals">All approvals</a>
+      </div>
+    {% else %}
+    <h3 class="flex items-center gap-2 text-lg font-semibold">
+      {{ icon("key-round", class="size-5") }}
+      <span>Approve this change: <span class="font-mono text-base [overflow-wrap:anywhere]">{{ work_ref }}</span></span>
+    </h3>
+    {% if notice %}
+      <div class="alert alert-warning mt-3 text-sm" role="status" data-testid="approval-list-notice">{{ notice }}</div>
+    {% endif %}
+    {% if problem %}
+      <div class="alert alert-warning mt-3 text-sm" role="alert" data-testid="approval-list-problem">{{ problem }}</div>
+    {% endif %}
+    {% if shown %}
+      {% if shown.destructive %}
+        <div class="alert alert-error mt-3 text-sm font-semibold" role="alert" data-testid="approval-list-destructive">
+          {{ shown.destructive }} of {{ shown.lines | length }} step{{ "s" if shown.lines | length > 1 else "" }} delete{{ "s" if shown.destructive == 1 else "" }} something.
+        </div>
+      {% endif %}
+      <ul class="mt-3 space-y-1 text-sm" aria-label="Summary" data-testid="approval-list-summary">
+        {% for group in shown.summary %}
+          <li class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold">{{ group.count }} &times;</span>
+            <span class="font-mono [overflow-wrap:anywhere]">{{ group.op_id }}</span>
+            {% if group.target %}<span class="[overflow-wrap:anywhere]">on {{ group.target }}</span>{% endif %}
+            {{ risk(group.risk_level) }}
+            {% if group.removes %}<span class="font-semibold text-error">removes: {{ group.removes }}</span>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+      <div class="mt-4 rounded-box border border-base-300 bg-base-200/40 p-3 text-center">
+        <p class="text-xs text-muted">Match code</p>
+        <p class="font-mono text-2xl font-semibold tracking-widest" data-testid="approval-touch-match-code">{{ challenge.match_code }}</p>
+        <p class="mt-1 text-xs text-muted">
+          This code names this list of {{ shown.lines | length }} step{{ "s" if shown.lines | length > 1 else "" }}. It is good for {{ valid_seconds }} seconds.
+        </p>
+      </div>
+    {% endif %}
+    {% for warning in warnings %}
+      <div role="alert" class="alert alert-warning mt-3 text-sm" data-testid="approval-list-warning">{{ warning }}</div>
+    {% endfor %}
+
+    {% if left_out %}
+      <p class="mt-4 text-sm font-semibold">Not in the list. Approve {{ "these steps" if left_out | length > 1 else "this step" }} on {{ "their" if left_out | length > 1 else "its" }} own:</p>
+      <ul class="divide-base-content/8 mt-1 divide-y rounded-box border border-base-300" data-testid="approval-list-left-out">
+        {% for line in left_out %}
+          <li class="space-y-1 px-3 py-2 text-sm">
+            <div class="flex flex-wrap items-center gap-2">
+              <a class="link font-mono [overflow-wrap:anywhere]" href="/ui/approvals/{{ line.id }}">{{ line.op_id }}</a>
+              {{ risk(line.risk_level) }}
+            </div>
+            <p class="text-xs text-subtle [overflow-wrap:anywhere]">{{ line.why }}</p>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+
+    {% if lines %}
+    <form
+      class="mt-4"
+      method="post"
+      hx-post="/ui/approvals/lists"
+      hx-trigger="change, submit"
+      hx-target="#meho-approvals-modal-container"
+      hx-swap="innerHTML"
+      hx-include="#approval-list-reason"
+      hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+      hx-disabled-elt="#approval-list-touch button"
+      data-testid="approval-list-pick"
+    >
+      <input type="hidden" name="work_ref" value="{{ work_ref }}">
+      {% if challenge %}<input type="hidden" name="replaces" value="{{ challenge.id }}">{% endif %}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-sm">
+          Take a tick away to leave a step out. It then still waits for a decision.
+          {% if lines | length > limit %}
+            <span class="font-semibold" data-testid="approval-list-over-limit">This change has {{ lines | length }} steps. One touch approves at most {{ limit }}.</span>
+          {% endif %}
+        </p>
+        <button type="submit" class="btn btn-xs btn-ghost">New match code</button>
+      </div>
+      <ol class="divide-base-content/8 mt-2 divide-y rounded-box border border-base-300" aria-label="Steps, oldest first">
+        {% for line in lines %}
+          <li class="flex items-start gap-3 px-3 py-2" data-approval-list-line="{{ line.id }}">
+            <input type="checkbox" class="checkbox checkbox-sm mt-0.5" name="line_id" value="{{ line.id }}" aria-label="Step {{ loop.index }}: {{ line.op_id }}"{% if line.ticked %} checked{% endif %}>
+            <div class="min-w-0 grow space-y-1 text-sm">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-semibold">Step {{ loop.index }}</span>
+                <span class="font-mono [overflow-wrap:anywhere]">{{ line.op_id }}</span>
+                {{ risk(line.risk_level) }}
+                {% if not line.ticked %}<span class="badge badge-sm badge-ghost">not in this list</span>{% endif %}
+              </div>
+              {% if line.what %}<p class="[overflow-wrap:anywhere]">{{ line.what }}</p>{% endif %}
+              <p class="text-xs text-subtle [overflow-wrap:anywhere]">{{ line.connector_id }} &middot; asked by {{ line.asked_by }}</p>
+              {% if line.effect %}
+                <details>
+                  <summary class="cursor-pointer text-xs">What it does</summary>
+                  <pre class="mt-1 max-h-48 overflow-auto rounded-box bg-base-200 p-3 font-mono text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">{{ line.effect | tojson(indent=2) }}</pre>
+                </details>
+              {% endif %}
+              <a class="link text-xs" href="/ui/approvals/{{ line.id }}" target="_blank" rel="noopener">All details of this step</a>
+            </div>
+          </li>
+        {% endfor %}
+      </ol>
+    </form>
+    {% endif %}
+
+    {% if shown and phone_only %}
+      <div class="alert alert-warning mt-4 text-sm" role="alert" data-testid="approval-list-phone-only">
+        <span>Approve this list on your phone, in the installed MEHO app. Open the change
+        <span class="font-mono">{{ work_ref }}</span> there. If you use the app now, sign out, open
+        MEHO from the home screen and sign in there.</span>
+      </div>
+    {% elif shown and not has_passkey %}
+      <div class="alert alert-warning mt-4 text-sm" role="alert" data-testid="approval-list-no-passkey">
+        <span>One touch for a list needs a passkey of your MEHO account. Add one on
+        <a class="link" href="/ui/account">your MEHO account page</a>.</span>
+      </div>
+    {% elif shown %}
+      <p class="mt-4 text-sm text-muted">
+        MEHO approves and runs the ticked steps one after the other. When a step does not end OK,
+        MEHO stops, and the steps after it still wait for a decision.
+        If you cancel the passkey, MEHO does not approve.
+      </p>
+      <form
+        id="approval-list-touch"
+        class="mt-2"
+        method="post"
+        action="/ui/approvals/lists/{{ challenge.id }}/passkey/finish"
+        data-passkey-touch
+        data-begin-url="/ui/approvals/lists/{{ challenge.id }}/passkey/begin"
+        data-testid="approval-passkey-touch"
+      >
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="challenge_id" value="{{ challenge.id }}">
+        <label class="block w-full text-sm">
+          <span class="text-subtle">Reason (optional, saved on every step)</span>
+          <textarea id="approval-list-reason" name="reason" class="textarea textarea-bordered mt-1 w-full" rows="2" maxlength="2000">{{ reason }}</textarea>
+        </label>
+        <div class="mt-3 flex justify-end">
+          <button type="submit" class="btn btn-sm gap-1 {{ 'btn-error' if shown.destructive else 'btn-primary' }}" data-action="touch-to-approve">
+            {{ icon("key-round", class="size-4") }}
+            Approve {{ shown.lines | length }} step{{ "s" if shown.lines | length > 1 else "" }} with one touch
+          </button>
+        </div>
+      </form>
+      <p class="mt-2 text-right text-sm" data-passkey-touch-status role="status" aria-live="polite"></p>
+      <p class="mt-2 text-sm text-muted" data-passkey-fallback hidden>
+        This browser cannot ask for a passkey here. Use another browser, or approve the steps one by one.
+      </p>
+    {% endif %}
+    <div class="modal-action">
+      {% if as_page %}
+        <a class="btn btn-sm btn-ghost" href="/ui/approvals">All approvals</a>
+      {% else %}
+        <button type="button" class="btn btn-sm btn-ghost" data-close-dialog>Close</button>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% if not as_page %}
+  <form method="dialog" class="modal-backdrop">
+    <button type="submit">close</button>
+  </form>
+  {% endif %}
+</dialog>

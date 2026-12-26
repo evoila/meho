@@ -11,9 +11,9 @@ render logic (the ``forms.py`` / ``forms_router.py`` precedent) so neither
 module exceeds the chassis-wide ~600-line cap and the helpers stay
 unit-testable without a FastAPI :class:`Request` fixture.
 
-Route inventory (all TENANT_ADMIN-gated server-side via
-:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`,
-mirroring the REST ``_require_admin`` gate on ``ingest_endpoint`` /
+Route inventory (all need a person who is a TENANT_ADMIN, server-side via
+:func:`~meho_backplane.ui.routes.connectors.operator.resolve_human_admin_or_403`,
+mirroring the REST ``require_admin_person`` gate on ``ingest_endpoint`` /
 ``get_ingest_job_endpoint``):
 
 * ``GET  /ui/connectors/registry/ingest``                 -- the ingest modal.
@@ -46,13 +46,13 @@ from meho_backplane.ui.routes.connectors.ingest_modal import (
     render_modal,
     submit_ingest,
 )
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import resolve_human_admin_or_403
 
 __all__ = ["build_ingest_router"]
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_session_dep = Depends(require_ui_session)
-_require_admin_dep = Depends(resolve_operator_or_403)
+_require_admin_dep = Depends(resolve_human_admin_or_403)
 
 
 def build_ingest_router() -> APIRouter:

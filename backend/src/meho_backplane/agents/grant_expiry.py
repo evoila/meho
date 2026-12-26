@@ -10,7 +10,7 @@ permissions after a change window ends, without any operator action.
 
 Design mirrors :mod:`meho_backplane.memory.expiry` (the G5.2-T1 memory-
 expiry sweeper): an ``asyncio.Task`` the FastAPI lifespan owns, a fixed
-tick cadence (default 5 minutes), sleep-then-sweep ordering, per-tick
+5-minute cadence (:data:`TICK_INTERVAL_SECONDS`), sleep-then-sweep ordering, per-tick
 ``try/except`` for failure isolation, and one audit row per affected
 tenant per tick.
 
@@ -48,7 +48,7 @@ import contextlib
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import structlog
 from sqlalchemy import delete, select
@@ -61,7 +61,6 @@ from meho_backplane.memory.audit import (
     write_internal_audit_row,
 )
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     import uuid
@@ -72,6 +71,10 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+#: How often the sweep runs. Fixed at 5 minutes: a change window is usually
+#: hours long, so an elevation ends within one run of its end time.
+TICK_INTERVAL_SECONDS: Final[int] = 300
 
 #: Synthetic audit path for grant-expiry rows, mirroring the
 #: ``MEMORY_EXPIRE_PATH`` convention in :mod:`meho_backplane.memory.audit`.
@@ -158,13 +161,12 @@ async def _sweeper_loop() -> None:
     complete. ``CancelledError`` propagates so lifespan shutdown can
     stop the task cleanly.
     """
-    interval = get_settings().grant_expiry_tick_interval_seconds
     _log.info(
         "grant_expiry_sweeper_started",
-        interval_seconds=interval,
+        interval_seconds=TICK_INTERVAL_SECONDS,
     )
     while True:
-        await asyncio.sleep(get_settings().grant_expiry_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await _run_one_tick()
         except asyncio.CancelledError:
@@ -174,14 +176,13 @@ async def _sweeper_loop() -> None:
                 "grant_expiry_tick_failed",
                 exc_info=True,
             )
-        note_loop_tick("grant_expiry", get_settings().grant_expiry_tick_interval_seconds)
+        note_loop_tick("grant_expiry", TICK_INTERVAL_SECONDS)
 
 
 def start_grant_expiry_sweeper() -> asyncio.Task[None]:
     """Start the background sweeper loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind the
-    ``GRANT_EXPIRY_ENABLED`` setting. The returned task is cancelled on
+    Always started in :func:`meho_backplane.main.lifespan`. The returned task is cancelled on
     lifespan shutdown; the caller awaits the cancellation so the loop
     unwinds cleanly. Returning the task (rather than fire-and-forgetting)
     keeps a strong reference alive — an un-referenced ``asyncio.Task``

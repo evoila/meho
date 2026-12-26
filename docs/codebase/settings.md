@@ -165,9 +165,7 @@ spec:
 
   `policies: null` resets all of them.
 
-  Note: `KB_WIKI_FILTERED_SEARCH` is not a key of this file. It is an
-  environment variable for the whole instance. It is on by default. When
-  on, a knowledge search with only `product` and `version` filters also
+  A knowledge search with only `product` and `version` filters also
   searches the tenant's wiki, but only if the collection's index applies
   exact filters (see [kb.md](kb.md#wiki-search-5976)).
 - `conventions[]` — keyed by `slug`. `title` and `kind` are needed when the
@@ -267,7 +265,7 @@ Tests: `tests/test_settings_import_console_policies.py`, and on PostgreSQL
 The schema refuses unknown keys, so none of these can be added by hand; the
 secret check and the CI check (below) catch secret-shaped values anywhere.
 
-- The 18 settings that carry secrets: `DATABASE_URL`,
+- The 19 settings that carry secrets: `DATABASE_URL`,
   `BROADCAST_REDIS_PASSWORD`, `RESULT_CACHE_REDIS_PASSWORD`,
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
   `KEYCLOAK_ADMIN_CLIENT_SECRET`, `UI_KEYCLOAK_CLIENT_SECRET`,
@@ -276,7 +274,7 @@ secret check and the CI check (below) catch secret-shaped values anywhere.
   `CHECK_RUNNER_CLIENT_SECRET`, `VAULT_SCHEDULER_TOKEN`,
   `SATELLITE_WRITE_SIGNING_KEY`, `VCF_PAIF_OIDC_CLIENT_SECRET`,
   `MAIL_SMTP_PASSWORD`, `METRICS_AUTH_TOKEN`, `CORPUS_SERVICE_TOKEN`,
-  `WEB_PUSH_VAPID_PRIVATE_KEY`.
+  `WEB_PUSH_VAPID_PRIVATE_KEY`, `OTEL_EXPORT_BEARER_TOKEN`.
   Every value in this list is also held as `SecretStr` in the running
   backplane (`DATABASE_URL` is not: it holds the password inside a URL and has
   its own check), so they print as

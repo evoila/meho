@@ -103,7 +103,9 @@ def collector(monkeypatch: pytest.MonkeyPatch) -> _Collector:
     monkeypatch.setattr(
         audit_feed,
         "OtlpExporter",
-        lambda endpoint: OtlpExporter(endpoint, transport=httpx.MockTransport(fake)),
+        lambda endpoint, **options: OtlpExporter(
+            endpoint, transport=httpx.MockTransport(fake), **options
+        ),
     )
     return fake
 
@@ -598,7 +600,9 @@ async def test_a_collector_that_hangs_does_not_hold_the_audit_write_or_the_stop(
     monkeypatch.setattr(
         audit_feed,
         "OtlpExporter",
-        lambda endpoint: OtlpExporter(endpoint, transport=httpx.MockTransport(hang)),
+        lambda endpoint, **options: OtlpExporter(
+            endpoint, transport=httpx.MockTransport(hang), **options
+        ),
     )
     row = _row()
     with capture_logs() as logs:

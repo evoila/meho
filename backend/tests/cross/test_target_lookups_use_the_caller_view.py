@@ -72,13 +72,6 @@ _REVIEWED: dict[str, str] = {
         "Reads only the stored secret paths of the tenant, to refuse a path that "
         "belongs to a target. The answer names only the path the caller sent."
     ),
-    "connectors/spaces/drift.py::find_drift": ("The rows go through rows_in_view first."),
-    "connectors/spaces/import_plan.py::_context": (
-        "The spaces connector: an admin's view of the targets of a space. Not changed here."
-    ),
-    "connectors/spaces/overview.py::_targets_and_sensors": (
-        "The rows go through rows_in_view first."
-    ),
     "connectors/targets/ops.py::_name_taken": (
         "targets.register: only whether the name is taken. A name is unique in the "
         "tenant, so a register with a taken name fails whoever can see that target. "

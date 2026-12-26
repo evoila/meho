@@ -3,7 +3,7 @@
 
 """Tool profiles with a connector list (#6099).
 
-With ``MCP_PROFILE_CONNECTOR_LISTS`` on, an admin adds profiles in
+An admin adds profiles in
 ``MCP_CONNECTOR_PROFILES``. These tests check:
 
 * the setting is read strictly, and a mistake stops the start;
@@ -81,7 +81,6 @@ def profiles_on(
     monkeypatch: pytest.MonkeyPatch,
     required_settings_env: None,  # noqa: F811
 ) -> Iterator[None]:
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES))
     get_settings.cache_clear()
     yield
@@ -137,11 +136,15 @@ def test_a_bad_setting_stops_the_start(raw: str, monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.usefixtures("profiles_on")
-def test_a_configured_profile_is_known_only_with_the_switch_on(
+def test_a_configured_profile_counts_and_an_unconfigured_one_is_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert parse_tool_profile(["K8S"]) == "k8s"
+    # MEHO no longer reads the old switch: "false" does not lift the limit.
     monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "false")
+    get_settings.cache_clear()
+    assert parse_tool_profile(["K8S"]) == "k8s"
+    assert profile_admits_connector("k8s", "vault-1.x") is False
+    monkeypatch.setenv("MCP_CONNECTOR_PROFILES", "")
     get_settings.cache_clear()
     with pytest.raises(UnknownToolProfileError):
         parse_tool_profile(["k8s"])
@@ -573,7 +576,7 @@ async def test_the_tool_call_row_names_the_profile_and_not_the_actor() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Parity: switch off, or a built-in profile, changes nothing
+# Parity: no profile, or a built-in profile, has no connector limit
 # ---------------------------------------------------------------------------
 
 
@@ -589,41 +592,33 @@ def _gates(profile: str | None, tools: list[str]) -> list[tuple[Any, ...]]:
     ]
 
 
-@pytest.mark.parametrize("switch", [False, True])
 def test_only_a_profile_with_a_connector_list_keeps_results_apart(
-    switch: bool,
     monkeypatch: pytest.MonkeyPatch,
     required_settings_env: None,  # noqa: F811
 ) -> None:
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true" if switch else "false")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES))
     get_settings.cache_clear()
     assert result_profile_scope(None) is None
     for name in TOOL_PROFILES:
         assert result_profile_scope(name) is None
-    assert result_profile_scope("k8s") == ("k8s" if switch else None)
+    assert result_profile_scope("k8s") == "k8s"
+    assert result_profile_scope("not-configured") is None
     get_settings.cache_clear()
 
 
 @pytest.mark.parametrize("kind", ["paging", "query", "path"])
-@pytest.mark.parametrize("switch", [False, True])
 @pytest.mark.parametrize("profile", [None, *sorted(TOOL_PROFILES)])
 @pytest.mark.asyncio
 async def test_results_without_a_connector_list_read_as_before(
     result_store: ResultHandleStore,
-    monkeypatch: pytest.MonkeyPatch,
     kind: str,
-    switch: bool,
     profile: str | None,
 ) -> None:
     """A result made before the upgrade, or through REST, has no profile.
 
-    A session with no profile or a built-in profile reads it, with the
-    switch off and on. A result such a session makes is read back the
-    same way.
+    A session with no profile or a built-in profile reads it. A result
+    such a session makes is read back the same way.
     """
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true" if switch else "false")
-    get_settings.cache_clear()
     old_record = await _spill_under(result_store, None)
     assert await _read(_operator(profile), old_record, kind)
     own_record = await _spill_under(result_store, result_profile_scope(profile))
@@ -633,18 +628,17 @@ async def test_results_without_a_connector_list_read_as_before(
 
 @pytest.mark.parametrize("profile", [None, *sorted(TOOL_PROFILES)])
 @pytest.mark.asyncio
-async def test_switch_changes_nothing_without_a_connector_list(
+async def test_configured_profiles_change_nothing_for_other_sessions(
     profile: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every registered tool: same list, same gates, with the switch off and on."""
+    """Every registered tool: same list, same gates, with and without configured profiles."""
     tools = sorted(registered_tool_names())
     answers: dict[bool, Any] = {}
-    for switch in (False, True):
-        monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true" if switch else "false")
-        monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES))
+    for configured in (False, True):
+        monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES) if configured else "")
         get_settings.cache_clear()
         listed = await handle_tools_list(_operator(profile, TenantRole.TENANT_ADMIN), None)
-        answers[switch] = (listed, _gates(profile, tools))
+        answers[configured] = (listed, _gates(profile, tools))
     assert answers[False] == answers[True]
     for _tool, _admits, connector_ok, denial in answers[True][1]:
         assert connector_ok is True

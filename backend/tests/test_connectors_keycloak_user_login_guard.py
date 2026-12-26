@@ -205,6 +205,9 @@ class _Keycloak:
         mock.post(f"/realms/{_ADMIN_REALM}/protocol/openid-connect/token").respond(
             200, json={"access_token": "kc-admin-token", "expires_in": 300}
         )
+        mock.get(f"/admin/realms/{realm}/authentication/unregistered-required-actions").respond(
+            200, json=[]
+        )
         mock.get(f"/admin/realms/{realm}/authentication/required-actions").respond(
             200, json=_ALLOWED
         )
@@ -469,7 +472,7 @@ async def test_an_unknown_action_name_is_refused_before_approval(kc: KeycloakCon
         )
     assert call["status"] == "denied", call
     assert call["extras"]["error_code"] == "refused_before_approval"
-    assert "not an enabled required action" in call["error"]
+    assert "no required action" in call["error"]
     assert "MADE_UP_ACTION" not in call["error"]
     assert "VERIFY_EMAIL" in call["error"]  # the allowed names are listed
     # A removal needs no check: taking off a name that is not there changes nothing.

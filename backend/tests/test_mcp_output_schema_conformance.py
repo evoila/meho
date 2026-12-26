@@ -1,24 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Per-tool payload conformance to declared MCP ``outputSchema`` (#2774).
+"""Per-tool payload conformance to the declared ``outputSchema`` (#2774).
 
-MCP 2025-06-18 §Tools/Output Schema: a declaring tool **MUST** return
-structured results conforming to its schema; clients SHOULD validate.
-Claude's frontend enforces this — a non-conforming (or absent)
-``structuredContent`` hard-fails the call client-side while the server
-logs 200. Before this suite the declared schemas had never been
-exercised against real payloads (the ``query_audit`` ``shape="tree"``
-drift was found exactly this way), so every scenario here drives a
+A tool's ``outputSchema`` says what its answer looks like. No session gets
+it (#4714), so no client checks it. This suite does: every scenario drives a
 **real handler result** through the full ``tools/call`` dispatcher and
-validates the emitted ``structuredContent`` against the declared
-schema with the same Draft 2020-12 validator + format checker the
-input side uses.
+validates the JSON of the text block against the declared schema, with the
+same Draft 2020-12 validator + format checker the input side uses.
 
 Companion files ("machine-check the Anthropic contract" family, after
 #2644 / #2745):
 
-* ``tests/test_mcp_structured_content.py`` — dispatcher emission rules,
+* ``tests/test_mcp_structured_content.py`` — what the dispatcher sends,
   schema well-formedness, and the pinned declaring-tool roster.
 * ``tests/test_published_tool_schema_shape.py`` — input-schema shape.
 
@@ -42,6 +36,7 @@ from fastapi.testclient import TestClient
 
 import meho_backplane.operations.meta_tools as meta_tools
 import meho_backplane.operations.result_query as result_query_core
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
@@ -64,7 +59,6 @@ from meho_backplane.operations.addon_pairing_schemas import PairAddonRequest
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.operations.meta_tools import SEARCH_OUTCOMES
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES, get_settings
 from meho_backplane.topology.resolvers import NodeNotFoundError
 from meho_backplane.topology.schemas import TopologyEdge, TopologyEdgeEndpoint
 from tests._agent_grants import give_read_everything
@@ -140,7 +134,7 @@ def _call(
 def _assert_conforms(tool_name: str, response: Any, *, is_error: bool = False) -> dict[str, Any]:
     """Assert a successful tools/call response conforms to the declared schema.
 
-    Returns the ``structuredContent`` payload for scenario-specific
+    Returns the payload of the text block for scenario-specific
     follow-up assertions. Validation runs with the same pinned
     Draft 2020-12 validator + format checker the input side uses
     (``handlers.handle_tools_call``), so ``format: uuid`` in a declared
@@ -149,29 +143,25 @@ def _assert_conforms(tool_name: str, response: Any, *, is_error: bool = False) -
     ``is_error`` is the expected MCP ``isError`` flag. It is ``True`` only
     for an ``OperationResult`` envelope whose status is ``error``,
     ``denied`` or ``rate_limited`` (MCP 2025-06-18 §Tools/Error Handling).
-    The structured result must conform to the schema either way.
+    The payload must conform to the schema either way.
     """
     assert response.status_code == 200
     body = response.json()
     assert "error" not in body, body
     result = body["result"]
     assert result["isError"] is is_error, result
-    assert "structuredContent" in result, (
-        f"{tool_name}: declaring tool emitted no structuredContent (#2774)"
-    )
-    structured = result["structuredContent"]
-    assert structured == json.loads(result["content"][0]["text"])
+    payload: dict[str, Any] = json.loads(result["content"][0]["text"])
     entry = mcp_registry.get_tool(tool_name)
     assert entry is not None, f"missing MCP tool registration: {tool_name!r}"
     schema = entry[0].outputSchema
     assert schema is not None, f"{tool_name}: expected an outputSchema"
     jsonschema.validate(
-        instance=structured,
+        instance=payload,
         schema=schema,
         cls=jsonschema.Draft202012Validator,
         format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
     )
-    return structured
+    return payload
 
 
 async def _approved_conforms(tool_name: str, response: Any) -> dict[str, Any]:
@@ -705,11 +695,9 @@ async def test_call_operation_over_wire_ceiling_keeps_completed_status(
     ``delivery="unavailable"`` (this op mints no handle). It still conforms
     to the declared ``outputSchema`` and fits the ceiling.
     """
-    monkeypatch.setenv(
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        str(RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES),
+    monkeypatch.setattr(
+        answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     )
-    get_settings.cache_clear()
     client, _op = client_with_operator
     await _seed_tenant()
     real_dispatch = meta_tools.dispatch
@@ -717,7 +705,7 @@ async def test_call_operation_over_wire_ceiling_keeps_completed_status(
     async def padded_dispatch(*args: Any, **kwargs: Any) -> OperationResult:
         result = await real_dispatch(*args, **kwargs)
         assert isinstance(result.result, dict)
-        padding = {"padding": "x" * (2 * RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES)}
+        padding = {"padding": "x" * (2 * answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES)}
         return result.model_copy(update={"result": {**result.result, **padding}})
 
     with (
@@ -745,8 +733,8 @@ async def test_call_operation_over_wire_ceiling_keeps_completed_status(
     assert "handle" in payload and payload["handle"] is None
     assert payload["result"] is None
     assert "Do not re-invoke" in payload["extras"]["remediation"]
-    assert payload["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert measure_delivered_wire_bytes(payload) <= RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+    assert payload["extras"]["delivery_max_bytes"] == answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    assert measure_delivered_wire_bytes(payload) <= answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
@@ -762,11 +750,9 @@ def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     the ``receipt_too_large`` error envelope before dispatch: no run, no
     audit row. The envelope still conforms to the declared ``outputSchema``.
     """
-    monkeypatch.setenv(
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        str(RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES),
+    monkeypatch.setattr(
+        answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     )
-    get_settings.cache_clear()
     client, _op = client_with_operator
     dispatch_mock = AsyncMock()
     with patch.object(meta_tools, "dispatch", new=dispatch_mock):
@@ -782,8 +768,8 @@ def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     payload = _assert_conforms("call_operation", response, is_error=True)
     assert payload["status"] == "error", payload
     assert payload["extras"]["error_code"] == "receipt_too_large"
-    assert payload["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert payload["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+    assert payload["extras"]["receipt_bytes"] > answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    assert payload["extras"]["delivery_max_bytes"] == answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     assert uuid.UUID(payload["audit_id"])
     assert payload["result"] is None
     assert "did not run" in payload["error"]
@@ -938,7 +924,7 @@ def _memory_retrieval_hit(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("max_bytes", [None, 3 * RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES])
+@pytest.mark.parametrize("max_bytes", [None, 3 * answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES])
 def test_search_memory_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -946,8 +932,7 @@ def test_search_memory_conforms(
 ) -> None:
     """Bounded Memory hits conform, both complete and partial (#3751)."""
     if max_bytes is not None:
-        monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(max_bytes))
-        get_settings.cache_clear()
+        monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", max_bytes)
     client, op = client_with_operator
     hits = [
         _memory_retrieval_hit(
@@ -1031,7 +1016,7 @@ async def test_meho_automation_list_conforms(
 
     Seeds a paired, contract-healthy automation add-on advertising the
     ``automation`` meta-tool family so the gate admits the call, then validates
-    the emitted ``structuredContent`` against the declared schema.
+    the answer against the declared schema.
     """
     client, _op = client_with_operator
     await _seed_tenant()

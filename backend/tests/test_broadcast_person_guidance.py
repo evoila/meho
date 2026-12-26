@@ -184,7 +184,9 @@ def test_a_person_session_gets_no_announce_instruction() -> None:
 def test_an_agent_principal_session_gets_the_full_discipline() -> None:
     with _client_as(_agent()) as client:
         instructions = _instructions(client)
-    assert instructions.startswith(BROADCAST_DISCIPLINE_BAND)
+    # The guide to the call flow comes first, then this band.
+    assert instructions.startswith("<<CALL_FLOW>>")
+    assert BROADCAST_DISCIPLINE_BAND in instructions
     assert BROADCAST_READER_BAND not in instructions
     assert "Announce intent" in instructions
     # #4113: the band tells the agent to skip a step whose tool its client

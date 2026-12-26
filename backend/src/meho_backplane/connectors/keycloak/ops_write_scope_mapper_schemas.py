@@ -46,7 +46,8 @@ _PARAMS: dict[str, Any] = {
             "type": "object",
             "description": (
                 "Only the mapper fields to change: ``name`` and ``config``. A field "
-                "not sent stays as it is. ``config`` merges key by key. The mapper's "
+                "not sent stays as it is. ``config`` merges key by key; a key sent as "
+                "null is taken out of the mapper. The mapper's "
                 "type (``protocolMapper``) and ``protocol`` cannot be changed."
             ),
             "properties": {
@@ -57,9 +58,12 @@ _PARAMS: dict[str, Any] = {
                 },
                 "config": {
                     "type": "object",
-                    "description": "Config keys to change, as strings. Other keys stay.",
+                    "description": (
+                        "Config keys to change, as strings. null takes the key out of the "
+                        "mapper. Other keys stay."
+                    ),
                     "minProperties": 1,
-                    "additionalProperties": {"type": "string"},
+                    "additionalProperties": {"type": ["string", "null"]},
                 },
             },
             "minProperties": 1,
@@ -98,6 +102,14 @@ _RESULT: dict[str, Any] = {
             "type": "array",
             "items": {"type": "string"},
             "description": "Names of the fields the caller sent. Never values.",
+        },
+        "removed_config_keys": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Names of the config keys this call took out. A key that was not there "
+                "is not listed."
+            ),
         },
         "unrequested_changes": {
             "type": "array",
@@ -160,12 +172,14 @@ SCOPE_MAPPER_OPS: tuple[KeycloakOp, ...] = (
                 "mapper_name": "Exact mapper name; resolved to UUID when mapper_id is absent.",
                 "representation": (
                     "Only the fields to change, for example {'config': {'claim.value': "
-                    "'<value>'}}. Only 'name' and 'config' are allowed."
+                    "'<value>'}}. Only 'name' and 'config' are allowed. To take out a "
+                    "config key that an earlier call added, send it as null."
                 ),
             },
             "output_shape": (
                 "``{scope_id, scope_name, mapper_id, mapper_name, changed_fields, "
-                "unrequested_changes, read_back_checked}``. Names only, no values."
+                "removed_config_keys, unrequested_changes, read_back_checked}``. Names "
+                "only, no values."
             ),
         },
         effect="change",

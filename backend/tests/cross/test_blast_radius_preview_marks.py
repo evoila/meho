@@ -24,6 +24,7 @@ stores. The real code that builds the block runs. No network.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -61,6 +62,7 @@ from meho_backplane.connectors.harbor.connector import HarborConnector
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.linux.connector import LinuxSshConnector
+from meho_backplane.connectors.msad import MsadConnector
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
 from meho_backplane.connectors.winsrv import WinsrvConnector
@@ -361,6 +363,20 @@ def _windns(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connecto
     return WindowsDnsConnector()
 
 
+def _msad(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The read of the OU: it is empty and not protected."""
+    answer = json.dumps(
+        {
+            "state": "empty",
+            "distinguished_name": params["identity"],
+            "object_guid": str(uuid.UUID(int=7882)),
+            "children": [],
+        }
+    )
+    _fake_run_command(monkeypatch, MsadConnector, lambda _cmd: answer)
+    return MsadConnector()
+
+
 def _winsrv(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
     """The PowerShell read says: a new server with the role installed, in no domain."""
     del params
@@ -430,6 +446,57 @@ def _k8s_finalizer(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> C
     root = "/apis/{group}/{version}" if params["group"] else "/api/{version}"
     path = f"{root}/namespaces/{{namespace}}/{{plural}}/{{name}}"
     return _fake_kube_api(monkeypatch, {path: stuck})
+
+
+def _k8s_pais(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The Supervisor serves Private AI Services, and the named object exists."""
+    spec = {"engine": "vLLM"}
+    return _k8s_supervisor(monkeypatch, params, "pais.vmware.com", "v1alpha1", spec)
+
+
+def _k8s_dlvm(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The Supervisor serves VM Service, and the VM is there with the wanted settings."""
+    spec = {
+        "className": params["vm_class"],
+        "imageName": params["image"],
+        "storageClass": params["storage_class"],
+        "bootstrap": {"vAppConfig": {"rawProperties": params["settings_from"]}},
+    }
+    return _k8s_supervisor(monkeypatch, params, "vmoperator.vmware.com", "v1alpha3", spec)
+
+
+def _k8s_supervisor(
+    monkeypatch: pytest.MonkeyPatch,
+    params: dict[str, Any],
+    group: str,
+    version: str,
+    spec: dict[str, Any],
+) -> Connector:
+    endpoint = {
+        "metadata": {
+            "name": params.get("name", "default"),
+            "namespace": params["namespace"],
+            "uid": "uid-1",
+            "resourceVersion": "1",
+            "generation": 1,
+        },
+        "spec": spec,
+    }
+    served = SimpleNamespace(name=group, versions=[SimpleNamespace(version=version)])
+    root = "/apis/{group}/{version}"
+    return _fake_kube_api(
+        monkeypatch,
+        {
+            "/apis/": SimpleNamespace(groups=[served]),
+            root: SimpleNamespace(
+                resources=[
+                    SimpleNamespace(name=n)
+                    for n in ("modelendpoints", "paisconfigurations", "virtualmachines")
+                ]
+            ),
+            f"{root}/namespaces/{{namespace}}/{{plural}}/{{name}}": endpoint,
+        },
+    )
 
 
 def _k8s_secret(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
@@ -603,20 +670,6 @@ def _k8s_apply(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Conn
 Setup = Callable[[pytest.MonkeyPatch, dict[str, Any]], Connector | None]
 
 
-def _setting_on(name: str) -> Setup:
-    """The builder needs the switch *name* on, and no connector.
-
-    The loop that runs the builders clears the cached settings after each
-    one, so the switch is on for this builder only.
-    """
-
-    def setup(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
-        monkeypatch.setenv(name, "true")
-        get_settings.cache_clear()
-
-    return setup
-
-
 def _realm_user(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
     """The look-up of the person in MEHO's sign-in realm finds one person of the tenant."""
 
@@ -634,7 +687,6 @@ _STORED_TARGET_NAME: Final[str] = "stored-example"
 _OVERRIDDEN_CONNECTOR: Final[str] = "k8s-1.x"
 _OVERRIDDEN_OP: Final[str] = "k8s.cronjob.run"
 _REALM_USER_ID: Final[str] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-_ISSUER: Final[str] = "https://keycloak.test/realms/meho"
 
 
 async def _store_records() -> None:
@@ -689,6 +741,9 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "bind9.record.remove": BuilderCase(_bind9, _target("bind9"), {"fqdn": "web.example.com"}),
     "harbor.robot.delete": BuilderCase(_harbor, _target("harbor"), {}),
     "k8s.finalizer.remove": BuilderCase(_k8s_finalizer, _target("kubernetes"), {}),
+    "k8s.pais.model_endpoint.delete": BuilderCase(
+        _k8s_pais, _target("kubernetes"), {"namespace": "team-a", "name": "demo-chat"}
+    ),
     "k8s.secret.delete": BuilderCase(_k8s_secret, _target("kubernetes"), {}),
     "keycloak.client.delete": BuilderCase(_keycloak, _KC_TARGET, {"client_id": "old-client"}),
     "keycloak.group.delete": BuilderCase(_keycloak, _KC_TARGET, {"name": "old-group"}),
@@ -698,6 +753,7 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         _linux_packages, _target("linux"), {"packages": ["openssl"]}
     ),
     "linux.script.run_as_root": BuilderCase(_no_connector, _target("linux"), {}),
+    "msad.ou.delete": BuilderCase(_msad, _target("msad"), {}),
     "pfsense.alias.delete": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.alias.member.remove": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.filter.rule.delete": BuilderCase(
@@ -747,6 +803,26 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         {"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"},
     ),
     "k8s.cronjob.run": BuilderCase(_k8s_cronjob, _target("kubernetes"), {}),
+    "k8s.dlvm.create": BuilderCase(
+        _k8s_dlvm,
+        _target("kubernetes"),
+        {
+            "namespace": "team-a",
+            "name": "demo-dlvm",
+            "vm_class": "gpu-large",
+            "image": "vmi-1",
+            "storage_class": "gold",
+            "settings_from": "demo-config",
+        },
+    ),
+    "k8s.pais.configure": BuilderCase(
+        _k8s_pais, _target("kubernetes"), {"namespace": "team-a", "disable_indexing": True}
+    ),
+    "k8s.pais.model_endpoint.set": BuilderCase(
+        _k8s_pais,
+        _target("kubernetes"),
+        {"namespace": "team-a", "name": "demo-chat", "replicas": 2},
+    ),
     # The schema example path and patch are not ones the op accepts.
     "rke2.node.config.update": BuilderCase(
         _no_connector,
@@ -791,24 +867,6 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
             "op_id": _OVERRIDDEN_OP,
             "override_tenant_id": str(_TENANT_ID),
             "reason": "the risk level of the table is right",
-        },
-    ),
-    "spaces.import": BuilderCase(
-        _setting_on("SPACES_ENABLED"),
-        _target("example"),
-        {
-            "manifest": {
-                "environments": [
-                    {
-                        "name": "lab-a",
-                        "targets": [_STORED_TARGET_NAME],
-                        "owner": {"issuer": _ISSUER, "subject": "owner-a"},
-                    }
-                ],
-                "people": [{"issuer": _ISSUER, "subject": "owner-a"}],
-            },
-            "only": ["lab-a"],
-            "reason": "first load",
         },
     ),
     "targets.remove": BuilderCase(

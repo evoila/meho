@@ -6,7 +6,7 @@
 The rules:
 
 * An approved request is listed when its stored result is ``uncertain``, or
-  when its run started more than ``APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES``
+  when its run started more than 15 minutes
   ago (default 15) and stored no result. A run that started less than that
   ago is not listed. Neither is a run with a known result, a request that
   never ran, a request that is not approved, a checked request, or a
@@ -82,7 +82,6 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -257,15 +256,17 @@ async def test_a_run_stored_with_a_json_null_result_counts_as_no_result() -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_setting_moves_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    started = await _seed(resumed_at=_ago(30))
-    assert await _listed_ids() == {started}
-
-    monkeypatch.setenv("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", "60")
+@pytest.mark.parametrize("old_value", ["1", "60", "0", "", "not a number"])
+async def test_the_old_variable_does_not_move_the_line(
+    monkeypatch: pytest.MonkeyPatch, old_value: str
+) -> None:
+    monkeypatch.setenv("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", old_value)
     get_settings.cache_clear()
+    fresh = await _seed(resumed_at=_ago(14))
+    started = await _seed(resumed_at=_ago(16))
 
-    assert await _listed_ids() == set()
-    assert outcome_unknown(await _load(started)) is None
+    assert await _listed_ids() == {started}
+    assert outcome_unknown(await _load(fresh)) is None
 
 
 # ---------------------------------------------------------------------------

@@ -1075,9 +1075,9 @@ redaction (`_dispatch.redact_answer._protect_secret_values`), for **every** oper
     person who approved cannot see the values: the value
     page answers 404 to anyone but the person who asked. The other texts
     of the operation say that the values are hidden by default;
-  - the short `params` text of `call_operation` under
-    `MCP_SHORT_TOOL_TEXTS` (`REVEAL_FLAG_SHORT_TEXT`, a shorter form,
-    because that text has a size limit);
+  - the short `params` text of `call_operation` on MCP
+    (`REVEAL_FLAG_SHORT_TEXT`, a shorter form, because that text has a
+    size limit);
   - the answer to a call with the flag and `async: true`
     (`_secret_values.REVEAL_NOT_IN_BACKGROUND`);
   - the text of `POST /api/v1/operations/call` in the OpenAPI file. It is

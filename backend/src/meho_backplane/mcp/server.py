@@ -122,15 +122,6 @@ from meho_backplane.mcp.session_limit import (
     check_mcp_session_cap,
     resolve_mcp_session_cap,
 )
-from meho_backplane.mcp.short_texts import (
-    SHORT_TEXTS_VALUE,
-    UnknownToolTextsError,
-    parse_tool_texts,
-)
-from meho_backplane.mcp.structured_results import (
-    UnknownToolResultsError,
-    parse_tool_results,
-)
 from meho_backplane.mcp.tenant_gate import allowed_without_tenant
 from meho_backplane.no_store import answer_scope, set_no_store
 from meho_backplane.operations.caller_gone import (
@@ -141,7 +132,6 @@ from meho_backplane.operations.caller_gone import (
 from meho_backplane.request_usage.collector import (
     note_request_fallback_status,
     note_request_route,
-    note_request_tool_texts,
 )
 from meho_backplane.settings import Settings, get_settings
 from meho_backplane.untrusted_text import VENDOR_TEXT_BAND
@@ -471,13 +461,10 @@ async def _session_preamble(operator: Operator) -> PreambleAssembly:
 def _session_call_flow_guide(operator: Operator) -> str:
     """Return the call flow guide for *operator*, or ``""`` (#4715).
 
-    Only with the ``MCP_CALL_FLOW_GUIDE`` switch on. The guide names only
-    tools on the session's tool list, read with the same filter as
-    :func:`_session_can_announce`. The guide names no add-on tools, so no
+    The guide names only tools on the session's tool list, read with the same
+    filter as :func:`_session_can_announce`. The guide names no add-on tools, so no
     add-on families are passed.
     """
-    if not get_settings().mcp_call_flow_guide:
-        return ""
     return call_flow_guide({defn.name for defn in all_tools_for(operator)})
 
 
@@ -1375,12 +1362,8 @@ async def mcp_dispatch(
 def _apply_url_options(request: Request, operator: Operator) -> Operator | JSONResponse:
     """Return *operator* with the session's choices from the MCP URL, or a 400 error.
 
-    Tool profile (#4172): ``?profile=<name>``. Short tool texts for this
-    session only (#6293): ``?texts=short``. Each result once, in
-    ``structuredContent`` (#4716): ``?results=structured``. An unknown value is a bad URL,
+    Tool profile (#4172): ``?profile=<name>``. An unknown value is a bad URL,
     refused before the body is read, so a typo is never quietly ignored.
-    The usage event of the request names the short texts choice, so it is
-    on record also when no audit row is written.
 
     Profile token (#6099): a token with the ``mcp_profile`` claim works only
     when ``?profile=`` names the same profile. Any other URL gets 403, not
@@ -1388,9 +1371,7 @@ def _apply_url_options(request: Request, operator: Operator) -> Operator | JSONR
     """
     try:
         profile = parse_tool_profile(request.query_params.getlist("profile"))
-        short_texts = parse_tool_texts(request.query_params.getlist("texts"))
-        structured_results = parse_tool_results(request.query_params.getlist("results"))
-    except (UnknownToolProfileError, UnknownToolTextsError, UnknownToolResultsError) as exc:
+    except UnknownToolProfileError as exc:
         return _error_response(None, INVALID_REQUEST, str(exc), status_code=400)
     if operator.mcp_profile_claim is not None and profile != operator.mcp_profile_claim:
         _log.warning(
@@ -1406,15 +1387,9 @@ def _apply_url_options(request: Request, operator: Operator) -> Operator | JSONR
             f"tool profile. Connect to /mcp?profile={operator.mcp_profile_claim}.",
             status_code=403,
         )
-    update: dict[str, Any] = {}
-    if profile is not None:
-        update["mcp_tool_profile"] = profile
-    if short_texts:
-        update["mcp_short_tool_texts"] = True
-        note_request_tool_texts(SHORT_TEXTS_VALUE)
-    if structured_results:
-        update["mcp_structured_results"] = True
-    return operator.model_copy(update=update) if update else operator
+    if profile is None:
+        return operator
+    return operator.model_copy(update={"mcp_tool_profile": profile})
 
 
 async def _dispatch_mcp_request(

@@ -99,6 +99,7 @@ async def test_an_older_grant_row_does_not_clear_a_move(embedding: AsyncMock) ->
                 target_id=None,
                 reason="fixture: made before the per-call mark",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

@@ -202,7 +202,9 @@ discipline as the agent-run reaper) and drives each orphaned run to
 `uncertain` (a change) or `failed` (a read) with a stable interruption reason, writing an internal audit row
 (`operator_sub='system:operation-run-reaper'`, `run_id` = the operation-run
 id, migration-`0034` audit correlation) in the same transaction. It never
-re-dispatches. Gated on `OPERATION_RUN_REAPER_ENABLED`; started/stopped in
+re-dispatches. It always runs, every 30 s, and takes back at most 50 runs
+each time. A lease lasts 60 s. These values are fixed in the code
+(`operation_run_reaper.py`, `operation_run.py`). It is started/stopped in
 the `main.py` lifespan alongside the other background sweeps.
 
 ## Dependencies

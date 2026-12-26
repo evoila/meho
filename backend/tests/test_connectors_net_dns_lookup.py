@@ -27,6 +27,8 @@ custom ``resolver`` IP routes to a distinct responder.
 from __future__ import annotations
 
 import asyncio
+import errno
+import socket
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from uuid import UUID
@@ -284,6 +286,36 @@ async def test_reverse_lookup_returns_ptr(
 # ---------------------------------------------------------------------------
 
 
+def _skip_without_second_loopback() -> None:
+    """Skip when this machine has no 127.0.0.2. Linux has it, macOS does not."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind(("127.0.0.2", 0))
+        except OSError as exc:
+            if exc.errno != errno.EADDRNOTAVAIL:
+                raise
+            pytest.skip(
+                "this machine has no second loopback address 127.0.0.2; add a loopback "
+                "alias for it, on macOS with: sudo ifconfig lo0 alias 127.0.0.2"
+            )
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [(errno.EADDRNOTAVAIL, pytest.skip.Exception), (errno.EACCES, PermissionError)],
+)
+def test_only_a_missing_second_loopback_address_skips(
+    monkeypatch: pytest.MonkeyPatch, code: int, expected: type[BaseException]
+) -> None:
+    class _Socket(socket.socket):
+        def bind(self, address: Any) -> None:
+            raise OSError(code, "refused by the test")
+
+    monkeypatch.setattr(socket, "socket", _Socket)
+    with pytest.raises(expected):
+        _skip_without_second_loopback()
+
+
 async def test_chosen_resolver_queries_that_nameserver(
     monkeypatch: pytest.MonkeyPatch,
     _registered_net_ops: None,
@@ -296,6 +328,7 @@ async def test_chosen_resolver_queries_that_nameserver(
     different records depending on which resolver is asked — the
     split-horizon case the op exists to diagnose.
     """
+    _skip_without_second_loopback()
     monkeypatch.setenv(PROBE_ALLOWLIST_ENV, "split.example, 127.0.0.0/8")
     loop = asyncio.get_running_loop()
 

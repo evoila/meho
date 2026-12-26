@@ -322,7 +322,7 @@ the no-silently-lost contract. The run fire path (`agent/invocation.py`,
 `pending -> running`; the healthy worker bumps it forward via
 `heartbeat` (a `_heartbeat_loop` sidecar); the reaper scans for expired
 leases on a fixed cadence
-(`AGENT_RUN_REAPER_TICK_INTERVAL_SECONDS`, default 30s) and applies the
+(every 30 s) and applies the
 per-run `in_flight_policy`:
 
 - **`fail_into_audit`** — the conservative default. Transition the run
@@ -353,7 +353,7 @@ Shape mirrors the chassis's other lifespan-owned sweepers
   exactly what we're protecting against).
 - Postgres advisory lock (`pg_try_advisory_lock`) for single-flighting
   across replicas; SQLite (dev/test) treats it as no-op.
-- LIMIT bound (`AGENT_RUN_REAPER_MAX_PER_TICK`, default 50) so a
+- LIMIT bound (50 runs per tick) so a
   post-outage backlog drains across multiple ticks rather than
   pinning one Postgres backend.
 
@@ -364,18 +364,14 @@ transaction** — the chassis's shared writers each open their own
 session, which would split the reap across two commits and could
 leave a reaped run without an audit row if the second commit failed.
 
-Settings (all in `Settings`, all opt-out via env):
+The reaper always runs, and its values are fixed in the code:
 
-- `AGENT_RUN_REAPER_ENABLED` (default `true`) — disable the in-tree
-  reaper when running an external lease-reclaim mechanism (DBOS
-  Transact, a workflow engine).
-- `AGENT_RUN_REAPER_TICK_INTERVAL_SECONDS` (default 30, range 5-3600).
-- `AGENT_RUN_REAPER_MAX_PER_TICK` (default 50, range 1-1000).
-- `AGENT_RUN_LEASE_TTL_SECONDS` (default 60, range 10-3600) — the
-  initial lease window callers pass to `claim_lease`. With the
-  default 30s tick + 60s TTL, a worker has two heartbeat windows of
-  slack before reclaim — a transient 20s GC pause or network blip
-  does not cost a run.
+- `TICK_INTERVAL_SECONDS` in `agent/reaper.py`: 30 s.
+- `MAX_PER_TICK` in `agent/reaper.py`: 50 runs.
+- `RUN_LEASE_SECONDS` in `agent/limits.py`: 60 s, the lease window
+  callers pass to `claim_lease`. With a 30 s tick and a 60 s lease, a
+  worker has two heartbeat windows of slack before reclaim — a
+  transient 20s GC pause or network blip does not cost a run.
 
 ## Dependencies
 

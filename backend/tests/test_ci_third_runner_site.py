@@ -697,7 +697,9 @@ def test_the_pool_matrix_of_the_task_table() -> None:
     assert _shard_matrix(_JOB, _state_context(True, True, True)) == [4]
 
 
-@pytest.mark.parametrize("outputs", [{"single_connector": "vault"}, {"test_map": "true"}])
+@pytest.mark.parametrize(
+    "outputs", [{"single_connector": "vault"}, {"test_map": "true", "test_map_matrix": "[1]"}]
+)
 def test_one_leg_runs_stay_as_today(outputs: dict[str, str]) -> None:
     assert _shard_matrix(_SHARD_JOB, _context(third_site="on", **outputs)) == [1]
 

@@ -7,9 +7,10 @@ A pull request that changes only one connector folder does not need the
 whole unit suite. CI then runs one job with the tests that can break:
 
 * the tests of that connector, and of every connector that imports it;
-* a fixed contract set (:data:`CONTRACT_TESTS`): registry, catalog,
-  operation contract and app start tests that look at every connector,
-  and tests that scan the source of every connector or all docs.
+* a contract set (:func:`contract_tests`): registry, catalog, operation
+  contract and app start tests that look at every connector, and tests that
+  scan the source of every connector or all docs. A test file that walks a
+  folder tree is in it without a list entry.
 
 The merge queue and pushes to ``main`` always run the whole suite, so a
 test this tool leaves out still runs before the change lands on ``main``.
@@ -33,7 +34,8 @@ The short run is safe only when:
 
 * every changed file that is not ``.md`` is in one folder
   ``backend/src/meho_backplane/connectors/<name>/``, or is a test file of
-  that connector (``backend/tests/test_connectors_<name>_*.py``,
+  that connector (a Python file under ``backend/tests/connectors/<name>/``,
+  or flat ``backend/tests/test_connectors_<name>_*.py``,
   ``backend/tests/test_connectors_<name>.py``,
   ``backend/tests/_<name>_fixtures.py``);
 * the folder is a connector: not ``_shared`` or another folder that starts
@@ -44,7 +46,7 @@ The short run is safe only when:
 * no ``conftest.py`` of the unit tests names the connector.
 
 "Imports" means an ``import`` statement (absolute or relative) or the
-dotted name ``meho_backplane.connectors.<name>`` anywhere in the file, for
+dotted name ``meho_backplane.connectors.<name>`` in a string of the code, for
 example in a ``mock.patch`` target string.
 
 Test folders. ``CONTRACT_TESTS`` live in ``tests/cross/``. A connector
@@ -212,7 +214,84 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_untrusted_text_conformance.py",
 )
 
-_DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")
+# Unit test files that walk a folder tree, but not the backend package or
+# the docs, each with what it walks. They do not need to join every
+# one-connector run. A file that walks a tree and is in neither list counts as
+# a contract test (:func:`contract_tests`).
+WALKS_SOMETHING_ELSE: dict[str, str] = {
+    "tests/acceptance/test_g41_kb_canary.py": "a sample knowledge folder",
+    "tests/test_audit_client_identity.py": "the backend source for removed audit env vars",
+    "tests/test_chart_core_keycloak.py": "the Keycloak subchart login theme folder",
+    "tests/test_checks_events.py": "the backend source for removed CHECKS_AGENT_EVENTS",
+    "tests/test_connector_overlay_build.py": "a temp output folder of the overlay build",
+    "tests/connectors/azure/test_connectors_azure_spec_reconcile.py": "the azure spec files",
+    "tests/test_connectors_bind9_atomic.py": "a temp folder",
+    "tests/test_capture_secret_scan.py": "the saved test captures",
+    "tests/test_docs_site_links.py": "the docs site links in the backend and CLI source",
+    "tests/test_install_guides_zsh_safe.py": "the install guides under docs-site/install",
+    "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
+    "tests/test_kb_write_secret_check.py": "the kb package source files",
+    "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
+    "tests/test_keycloak_login_theme.py": "the Keycloak subchart login theme folder",
+    "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
+    "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
+    "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",
+    "tests/test_search_hit_call_hints.py": (
+        "the backend source for retired search hints, guidance, and group listing switches"
+    ),
+    "tests/test_search_typed_first.py": (
+        "the backend source for retired search discovery switches"
+    ),
+    "tests/test_ci_test_image_build.py": "the test files",
+    "tests/test_ci_test_images.py": "the test files",
+    "tests/test_ci_pull_test_images.py": "the integration test files",
+    "tests/test_integration_container_start_guard.py": "the integration test files",
+    "tests/test_runner_checks_count.py": "the backend source for removed RUNNER_CHECKS_ENABLED",
+    "tests/test_runner_commands_end_to_end.py": "a temp runner folder",
+    "tests/test_runner_entrypoint.py": "the backend source for removed runner and upload env vars",
+    "tests/test_runner_local_secrets.py": "a temp runner spool folder",
+    "tests/test_runner_spool_old_files.py": "a temp runner spool folder",
+    "tests/test_sensor_runner.py": "the backend source for removed work-loop env vars",
+    "tests/test_time_limits.py": "the test files",
+    "tests/test_ui_approvals_reason_in_body.py": "the UI templates",
+    "tests/test_ui_brand_theme.py": "the UI templates and static source",
+    "tests/test_ui_csrf_cookie.py": "the UI package source files",
+    "tests/test_ui_editor_theme_js.py": "the UI templates",
+    "tests/test_ui_error_bar.py": "the UI templates and static source",
+    "tests/test_ui_operator_lift.py": "the UI routes package source files",
+    "tests/test_ui_static_assets.py": "the UI templates",
+    "tests/test_ui_templates.py": "the UI templates",
+    "tests/test_ui_tenant_chip.py": "the UI templates",
+    "tests/test_memory_broadcast_secret_check.py": "the memory package source files",
+    "tests/test_ui_text_contrast.py": "the UI templates and UI route files",
+    "tests/test_ui_texts_name_no_second_approver.py": "the UI templates and UI source files",
+    "tests/test_unit_connector_select.py": "small fake trees",
+    "tests/test_unit_shard_split.py": "the test files",
+    "tests/test_unit_test_map.py": "the test files",
+    "tests/test_vendored_ui_files.py": "the vendored UI files",
+    "tests/test_yolo_mode_console.py": "the console templates folder",
+}
+
+# The text marks of a test file that walks a folder tree.
+_TREE_WALKS = ("rglob(", "os.walk(", 'glob("**')
+
+_DOTTED = re.compile(r"\b(?:meho_backplane|tests)(?:\.[A-Za-z0-9_]+)+")
+
+
+def contract_tests(backend_root: Path) -> frozenset[str]:
+    """Return ``CONTRACT_TESTS`` plus every other unit test that walks a folder tree.
+
+    Such a test may read every connector, so the safe side is to run it
+    always. Only an entry in ``WALKS_SOMETHING_ELSE`` takes a file out.
+    """
+    tests_root = backend_root / "tests"
+    walks = {
+        path.relative_to(backend_root).as_posix()
+        for path in tests_root.rglob("test_*.py")
+        if path.relative_to(tests_root).parts[0] not in ("integration", "migrations")
+        and any(mark in path.read_text(encoding="utf-8") for mark in _TREE_WALKS)
+    }
+    return frozenset(CONTRACT_TESTS) | (walks - WALKS_SOMETHING_ELSE.keys())
 
 
 def connector_names(src_connectors: Path) -> frozenset[str]:
@@ -231,8 +310,9 @@ def imported_names(text: str, module: str | None) -> set[str] | None:
     """Return the dotted module names that the Python source ``text`` uses.
 
     A name is used when an ``import`` statement (absolute or relative) names
-    it, or when the dotted name ``meho_backplane.<...>`` appears anywhere in
-    the text, for example in a ``mock.patch`` target string. For
+    it, or when the dotted name ``meho_backplane.<...>`` or ``tests.<...>``
+    appears in the code, for example in a ``mock.patch`` target string.
+    Comments and docstrings are not code, so names there do not count. For
     ``from a.b import c`` both ``a.b`` and ``a.b.c`` count, because ``c`` may
     be a module.
 
@@ -241,13 +321,21 @@ def imported_names(text: str, module: str | None) -> set[str] | None:
     Pass ``None`` for a file outside a package; its relative imports are
     then skipped. Returns ``None`` when Python cannot parse the text.
     """
-    found = set(_DOTTED.findall(text))
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return None
+    found: set[str] = set()
+    # A string that stands alone does nothing: a docstring, or a note in the code.
+    notes = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and id(node) not in notes:
+                found.update(_DOTTED.findall(node.value))
+        elif isinstance(node, ast.Attribute):
+            if dotted := _dotted_code(node):
+                found.update(_DOTTED.findall(dotted))
+        elif isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             base = _resolve_from(node, module)
@@ -256,6 +344,15 @@ def imported_names(text: str, module: str | None) -> set[str] | None:
             found.add(base)
             found.update(f"{base}.{alias.name}" for alias in node.names)
     return found
+
+
+def _dotted_code(node: ast.expr) -> str | None:
+    """Return ``a.b.c`` for the code ``a.b.c``; ``None`` for any other expression."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
 
 
 def referenced_connectors(text: str, module: str | None, names: frozenset[str]) -> set[str]:
@@ -342,8 +439,16 @@ def connector_closure(name: str, importers: dict[str, set[str | None]]) -> froze
     return frozenset(seen)
 
 
-def _test_owner(filename: str, names: frozenset[str]) -> str | None:
-    """Return the connector a test file name belongs to (longest name wins)."""
+def _test_owner(path: PurePosixPath, names: frozenset[str]) -> str | None:
+    """Return the connector a file under ``tests/`` belongs to, or ``None``.
+
+    ``path`` is relative to ``backend/``. The folder
+    ``tests/connectors/<name>/`` decides. For a file outside those folders
+    the file name decides (longest connector name wins).
+    """
+    if path.parts[:2] == ("tests", "connectors"):
+        return path.parts[2] if len(path.parts) > 3 and path.parts[2] in names else None
+    filename = path.name
     owners = [
         name
         for name in names
@@ -369,8 +474,11 @@ def detect(changed: Iterable[str], repo_root: Path) -> str:
         parts = pure.parts
         if path.startswith(f"{SRC_CONNECTORS}/") and len(parts) > 5:
             src_hits.add(parts[4])
-        elif len(parts) == 3 and parts[:2] == ("backend", "tests"):
-            owner = _test_owner(parts[2], names)
+        elif path.endswith(".py") and (
+            (len(parts) == 3 and parts[:2] == ("backend", "tests"))
+            or parts[:3] == ("backend", "tests", "connectors")
+        ):
+            owner = _test_owner(pure.relative_to("backend"), names)
             if owner is None:
                 return ""
             test_hits.add(owner)
@@ -415,8 +523,8 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
     if missing:
         raise ValueError(f"contract test files not found: {', '.join(missing)}")
 
-    # Helper modules (not test files) that use one of the connectors. A test
-    # that imports such a helper is selected too.
+    # Helper modules (not test files) that belong to one of the connectors or
+    # use one. A test that imports such a helper is selected too.
     tests_root = backend_root / "tests"
     helpers = {
         path.stem
@@ -424,7 +532,15 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
         if not path.name.startswith("test_")
         and path.name != "conftest.py"
         and "integration" not in path.relative_to(tests_root).parts[:1]
-        and referenced_connectors(path.read_text(encoding="utf-8"), None, names) & closure
+        and (
+            # The bare name of an __init__.py would match nearly every test.
+            (
+                path.name != "__init__.py"
+                and _test_owner(PurePosixPath(path.relative_to(backend_root).as_posix()), names)
+                in closure
+            )
+            or referenced_connectors(path.read_text(encoding="utf-8"), None, names) & closure
+        )
     }
     helper_pattern = (
         re.compile(r"\b(" + "|".join(re.escape(stem) for stem in sorted(helpers)) + r")\b")
@@ -432,9 +548,9 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
         else None
     )
 
-    selected = set(CONTRACT_TESTS)
+    selected = set(contract_tests(backend_root).intersection(files))
     for name in files:
-        if _test_owner(PurePosixPath(name).name, names) in closure:
+        if _test_owner(PurePosixPath(name), names) in closure:
             selected.add(name)
             continue
         text = (backend_root / name).read_text(encoding="utf-8")
@@ -493,8 +609,8 @@ def folder_problems(backend_root: Path) -> list[str]:
 
     * ``tests/cross/`` and ``tests/connectors/`` have an ``__init__.py``;
     * every ``CONTRACT_TESTS`` file is in ``tests/cross/``, and every test
-      file in ``tests/cross/`` is in ``CONTRACT_TESTS``: the one-connector
-      run runs exactly that list;
+      file in ``tests/cross/`` is a contract test (:func:`contract_tests`), so
+      the one-connector run runs it;
     * each folder ``tests/connectors/<name>/`` is named after a connector
       and has an ``__init__.py``;
     * no code outside the connector folders uses a connector that has a
@@ -502,10 +618,10 @@ def folder_problems(backend_root: Path) -> list[str]:
     * a Python file in ``tests/connectors/<a>/`` uses no other connector
       than ``a``, also not through a test helper it imports
       (:func:`helper_connectors`). A test that uses two or more connectors goes in
-      ``tests/cross/``, and so does a test that walks the source tree
-      (``test_every_tree_walking_test_is_in_the_contract_set`` checks that).
+      ``tests/cross/``, and so does a test that walks the source tree.
     """
     tests_root = backend_root / "tests"
+    contract = contract_tests(backend_root)
     problems = [
         f"{name} is not in tests/cross/"
         for name in CONTRACT_TESTS
@@ -515,7 +631,7 @@ def folder_problems(backend_root: Path) -> list[str]:
         problems.extend(
             f"{rel} is not in CONTRACT_TESTS"
             for path in sorted((tests_root / "cross").rglob("test_*.py"))
-            if (rel := path.relative_to(backend_root).as_posix()) not in CONTRACT_TESTS
+            if (rel := path.relative_to(backend_root).as_posix()) not in contract
         )
     for folder in ("cross", "connectors"):
         if (tests_root / folder).is_dir() and not (tests_root / folder / "__init__.py").is_file():
@@ -576,7 +692,7 @@ def _main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    contract = sum(1 for name in selected if name in CONTRACT_TESTS)
+    contract = len(contract_tests(args.backend_root).intersection(selected))
     print(
         f"connector {args.connector}: {len(selected)} test files "
         f"({contract} contract files, {len(selected) - contract} connector files)",

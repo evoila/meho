@@ -40,6 +40,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import meho_backplane.operations.result_query as result_query_core
+from meho_backplane import answer_limits
 from meho_backplane.api.v1.operations import router as operations_router
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -53,7 +54,7 @@ from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._dispatch import call_checks
 from meho_backplane.operations._errors import result_connector_not_found
 from meho_backplane.operations.result_query import MAX_LIMIT
-from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES, get_settings
+from meho_backplane.settings import get_settings
 from tests._result_store_helpers import MemoryResultStore
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -780,10 +781,9 @@ def test_post_call_refuses_undeliverable_receipt_before_dispatch(
     so it returns the same ``receipt_too_large`` envelope (HTTP 200, the
     dispatcher contract) and the dispatcher is never called.
     """
-    monkeypatch.setenv(
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES)
+    monkeypatch.setattr(
+        answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     )
-    get_settings.cache_clear()
     dispatch_mock = AsyncMock()
     monkeypatch.setattr("meho_backplane.operations.meta_tools.dispatch", dispatch_mock)
     key = make_rsa_keypair("kid-A")
@@ -803,8 +803,8 @@ def test_post_call_refuses_undeliverable_receipt_before_dispatch(
     body = response.json()
     assert body["status"] == "error"
     assert body["extras"]["error_code"] == "receipt_too_large"
-    assert body["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert body["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+    assert body["extras"]["receipt_bytes"] > answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    assert body["extras"]["delivery_max_bytes"] == answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
     assert body["audit_id"] is not None
     assert "did not run" in body["error"]
     dispatch_mock.assert_not_awaited()
@@ -1216,8 +1216,7 @@ def test_post_result_query_paging_over_budget_returns_422(
     The REST twin of the MCP tool's recoverable over-budget error and the same
     shape as the query branch's over-budget 422 (#3387).
     """
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "2048")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 2048)
     handle = uuid.uuid4()
     rows = [{"i": i, "blob": "x" * 5000} for i in range(50)]
     fake_result_store.seed(
@@ -1299,8 +1298,7 @@ def test_post_result_query_default_page_too_large_nested_rows_says_how_to_read(
     the shape (large nested objects), the largest ``limit`` that fits, and the
     top-level fields a ``select`` query can return.
     """
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "20000")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 20000)
     handle = uuid.uuid4()
     rows = [_nested_app_row(i, pad=1500) for i in range(43)]
     fake_result_store.seed(
@@ -1352,8 +1350,7 @@ def test_post_result_query_over_wire_ceiling_returns_422(
     ``detail.reason`` is ``output_too_large`` and ``detail.delivery`` is
     ``unavailable``: the read was refused whole, not cut.
     """
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "1024")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 1024)
     handle = uuid.uuid4()
     fake_result_store.seed(
         tenant_id=uuid.UUID(DEFAULT_TENANT_ID),
@@ -1775,8 +1772,7 @@ def test_post_result_query_path_over_wire_ceiling_returns_422(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A `path` read over the wire ceiling -> 422 output_too_large (#3641)."""
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "256")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 256)
     body = {"handle_id": str(uuid.uuid4()), "query": {"path": "/items"}}
     response = _post_document_read(client, monkeypatch, body)
     assert response.status_code == 422
@@ -1800,8 +1796,7 @@ def test_post_result_query_reads_a_large_text_value_in_parts(
         document={"config_xml": text},
     )
     monkeypatch.setattr(result_query_core, "get_result_handle_store", lambda: store)
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "2048")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 2048)
     key = make_rsa_keypair("kid-A")
     parts: list[str] = []
     offset = 0

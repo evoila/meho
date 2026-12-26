@@ -11,7 +11,7 @@ does not come from a console value page. Nothing is sent to the target.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 import structlog
 
@@ -56,6 +56,11 @@ from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
+
+#: After this time the shared Valkey frees a caller's running-call slot by
+#: itself. A finished call frees its slot at once; this is only for a copy
+#: of MEHO that crashed. One hour, so a long call does not lose its slot.
+SLOT_TTL_SECONDS: Final = 3600
 
 
 def _params_error(
@@ -176,7 +181,7 @@ async def stop_before_gate(
                 retry = await dispatch_slots_retry_after(tenant_id, sub, limit)
             else:
                 retry, slot_key = await acquire_dispatch_slot(
-                    tenant_id, sub, limit, settings.dispatch_concurrency_slot_ttl_seconds
+                    tenant_id, sub, limit, SLOT_TTL_SECONDS
                 )
         if retry is not None:
             limited = result_rate_limited(

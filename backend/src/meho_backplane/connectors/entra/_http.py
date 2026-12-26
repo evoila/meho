@@ -51,7 +51,6 @@ from meho_backplane.connectors.azure._http import (
     MAX_ATTEMPTS,
     MAX_WAIT_SECONDS,
     THROTTLE_BACKOFF_SECONDS,
-    NoRedirectClient,
     retry_after_seconds,
 )
 from meho_backplane.connectors.entra._errors import EntraUrlRefusedError, error_for_response
@@ -61,7 +60,7 @@ from meho_backplane.flight_recorder import capture as flight_recorder_capture
 if TYPE_CHECKING:
     from meho_backplane.connectors.entra.connector import EntraConnector
 
-__all__ = ["MAX_NEXT_LINK_LENGTH", "NoRedirectClient", "check_next_link", "send"]
+__all__ = ["MAX_NEXT_LINK_LENGTH", "check_next_link", "send"]
 
 #: Longest next-page link from Graph that MEHO follows. Graph puts the query of
 #: the first page and a page token into the link, which stays well below this.

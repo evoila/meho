@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from meho_backplane import answer_limits
 from meho_backplane.memory.schemas import MemoryEntrySearchHit, MemoryScope
 from meho_backplane.memory.snippet import SNIPPET_MAX_CHARS
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import DATA_NOTICE_KEY, with_data_notice, wrap_untrusted_text
 
 __all__ = ["SEARCH_OUTPUT_SCHEMA", "bounded_search_response", "hit_payload"]
@@ -118,11 +118,11 @@ def bounded_search_response(hits: list[dict[str, Any]]) -> dict[str, Any]:
 
     Measures the response the way the MCP encoder sends it (text block
     plus ``structuredContent``) against
-    ``result_complete_response_wire_max_bytes``. While it is over, the
+    ``answer_limits.COMPLETE_ANSWER_WIRE_BYTES``. While it is over, the
     lowest-ranked hit is left out and ``delivery`` becomes ``partial``.
     The limit's floor always fits the empty response.
     """
-    max_bytes = get_settings().result_complete_response_wire_max_bytes
+    max_bytes = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
     kept = list(hits)
     response = _search_response(kept, 0)
     while kept and measure_delivered_wire_bytes(response) > max_bytes:

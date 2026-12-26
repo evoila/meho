@@ -135,6 +135,7 @@ register_mcp_resource(
         ),
         mimeType="application/json",
         required_role=TenantRole.READ_ONLY,
+        profile_tools=(),
     ),
     handler=_tenant_info_handler,
     list_uris=_tenant_info_listed_uris,

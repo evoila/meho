@@ -170,7 +170,7 @@ shared core:
 
 - **Paging** (`handle_id` + `offset` + `limit`) — `read_result_window`
   returns a row window. Since #3387 the window is bounded by the same
-  `RESULT_QUERY_MAX_OUTPUT_BYTES` ceiling the query path applies: a page that
+  256 KB ceiling (`answer_limits.QUERY_BYTES`) the query path applies: a page that
   serializes past the budget raises the recoverable over-budget error
   rather than returning a multi-MB window, so no agent ever sees an
   over-budget page. Rows that are large nested objects (one full
@@ -244,11 +244,11 @@ like this:
 ### Bounds and coverage
 
 Every query result is bounded: output rows are capped at
-`RESULT_QUERY_MAX_OUTPUT_ROWS` (default 500) with an explicit
+500 (`answer_limits.QUERY_ROWS`) with an explicit
 `truncated` flag (grouped results capped identically); the serialized
-output is capped at `RESULT_QUERY_MAX_OUTPUT_BYTES` (default 256 KB)
+output is capped at 256 KB (`answer_limits.QUERY_BYTES`)
 **after** the row cap, with an actionable over-budget error; and the whole
-read runs under a `RESULT_QUERY_TIMEOUT_SECONDS` (default 10) wall-time
+read runs under a 10-second (`answer_limits.QUERY_SECONDS`) wall-time
 budget. The budget covers the store fetch and the worker job (decode of
 the stored record, catalog, compile, register, `SELECT`, encode, and the
 wire-size check on the finished response). On
@@ -257,19 +257,19 @@ error at once. Paging and `path` reads run under the same budget; their
 timeout error names the way out for that surface (a smaller `limit`, or a
 smaller part of the document).
 
-`RESULT_QUERY_MAX_OUTPUT_BYTES` is the query-domain shaping budget: it
+`answer_limits.QUERY_BYTES` is the query-domain shaping budget: it
 checks the `rows` before encoding. A second, terminal check (#3641) runs on
 the finished response of all three read modes (query, paging and `path`
-reads): `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES`
-(default 2 MiB) against the size the MCP `tools/call` wire really carries
+reads): `answer_limits.QUERY_WIRE_BYTES`
+(2 MiB) against the size the MCP `tools/call` wire really carries
 (text block plus `structuredContent`, escaping included, measured by
 `operations/delivery_budget.py`). A response over it is refused with the same
 recoverable `output_too_large` error, now carrying `delivery=unavailable`
 (MCP `data`, REST `detail`). Nothing is cut; the caller narrows the read.
 
-Because the spill itself is capped at `RESULT_HANDLE_MAX_SPILL_ROWS`, and
-one stored record is capped at `RESULT_HANDLE_MAX_RECORD_BYTES` (default
-16 MiB, measured on the encoded record), a query may run over a subset of
+Because the spill itself is capped at 10000 rows (`answer_limits.STORED_ROWS`), and
+one stored record is capped at 16 MiB (`MAX_RECORD_BYTES`, fixed,
+measured on the encoded record), a query may run over a subset of
 the true collection. Under the byte cap the store keeps the longest run of
 rows from the start that fits. It never skips a row in the middle, and
 `stored_rows` says how many it kept. The result carries
@@ -357,7 +357,7 @@ checks live in
    Valkey. Paging and query share one counter.
    `RESULT_QUERY_RATE_PER_MINUTE` (default `0` = off, no Valkey call).
 2. **Worker slot** — a process-wide gate sized to the dedicated worker
-   pool, `RESULT_QUERY_EXECUTOR_WORKERS` (default 4). It does not queue:
+   pool of 4 threads (`EXECUTOR_WORKERS`, fixed). It does not queue:
    when every slot is busy the read is refused at once.
 3. **Tenant lease** — at most `RESULT_QUERY_TENANT_CONCURRENCY` (default
    4) reads of one tenant at the same time in this process. It only binds
@@ -410,7 +410,7 @@ the reducer keeps it **whole** as a document record under a handle:
   cannot push the summary past its bound.
 - `drill_in.example_call` uses `query={"path": "/<first field>"}`.
 - The record is written whole or not at all. Over
-  `RESULT_HANDLE_MAX_RECORD_BYTES` it is not stored
+  `MAX_RECORD_BYTES` it is not stored
   (`reason=result_store_unavailable`); over the admission work limit it
   is not stored either (`reason=admission_limit_exceeded`).
 - Credential-class ops and reduces without an `op_id` pass through
@@ -499,7 +499,7 @@ string node is read as a window:
 - `offset` and `limit` count characters (Unicode code points), the
   same way they count items for an array node. `value` holds the part.
 - Without a `limit` the part is as much text as fits the output budget
-  (`RESULT_QUERY_MAX_OUTPUT_BYTES`), so a text that fits still comes
+  (256 KB, `answer_limits.QUERY_BYTES`), so a text that fits still comes
   back whole, as before. The budget measures JSON text, so a part full
   of escaped characters holds fewer characters than bytes.
 - A part is always inside the budget. When the asked window is too
@@ -602,11 +602,11 @@ is how to read the rows; the receipt is how to prove the call ran.
      skip, reason `no_tenant_context`;
    - `ResultHandleStore.spill()` reports `stored_rows == 0` (Valkey
      unreachable, write rejected, not even the first row fits
-     `RESULT_HANDLE_MAX_RECORD_BYTES`, or the guard `ttl/max_rows <= 0` /
+     `MAX_RECORD_BYTES`, or the guard `ttl/max_rows <= 0` /
      empty rows) → skip, reason `result_store_unavailable`;
    - otherwise → `stored_rows` is the longest run of rows from the start
-     that fits both `RESULT_HANDLE_MAX_SPILL_ROWS` and
-     `RESULT_HANDLE_MAX_RECORD_BYTES`.
+     that fits both `answer_limits.STORED_ROWS` (10000) and
+     `MAX_RECORD_BYTES`.
 3. `_assemble()` builds the inline summary + handle; the drill-in
    branch carries the outcome (`available` + `reason` + rationale).
 4. The tenant-context and store-unavailable spill skips log a structured
@@ -702,8 +702,9 @@ code-level diagnosis at `v0.13.0` (`f6ee330`):
 2. `result_store_unavailable` → check backplane logs for
    `result_handle_spill_failed` (carries the Valkey error and the
    `namespace`) and the health of the store it names: `v2` is the
-   dedicated result-cache store (`RESULT_CACHE_REDIS_URL`), `legacy` the
-   broadcast store (`BROADCAST_REDIS_URL`). A full result-cache store
+   result-cache store (`RESULT_CACHE_REDIS_URL`, or the broadcast store
+   when that is not set), `legacy` the broadcast store
+   (`BROADCAST_REDIS_URL`), which is only read. A full result-cache store
    (`noeviction` at `maxmemory`) shows as `OOM command not allowed` and a
    rising `result_cache_records_total{outcome="rejected"}`.
 3. `no_tenant_context` → the reduce ran outside an authenticated
@@ -723,17 +724,17 @@ approval waits) and has no byte ceiling. Result handles can live in their
 own Valkey instead (chart subchart `result-cache`, `maxmemory` +
 `noeviction`; see
 [devops.md](devops.md#result-cache-subchart-chartsresult-cache)). The
-store is off by default: until an operator turns on `resultCache.enabled`
-and then `resultCache.writerEnabled`, new handles go to the broadcast
-Valkey.
+store is off by default: until an operator turns on `resultCache.enabled`,
+new handles go to the broadcast Valkey.
 
-The move is reader-first, so it is safe during a rolling update:
+New handles are always written under the `v2` keys. Reads also look for the
+older keys, so handles written before an update stay readable until they
+expire:
 
-| Step | Reads | Writes |
+| Install | Reads | Writes |
 |---|---|---|
-| `RESULT_CACHE_REDIS_URL` unset | `v2` key, then legacy key — both on the broadcast client | legacy key, broadcast client |
-| URL set, `RESULT_CACHE_WRITER_ENABLED=false` | `v2` key on the dedicated client, then legacy key on the broadcast client | legacy key, broadcast client |
-| URL set, writer on | same | `meho:reshandle:v2:{tenant}:{handle}`, dedicated client |
+| `RESULT_CACHE_REDIS_URL` unset | `v2` key, then legacy key — both on the broadcast client | `meho:reshandle:v2:{tenant}:{handle}`, broadcast client |
+| URL set | `v2` key on the dedicated client, then legacy key on the broadcast client | `meho:reshandle:v2:{tenant}:{handle}`, dedicated client |
 
 - The fallback read uses the caller's own tenant id, so it never reads
   another tenant's record. The operator check still runs on whatever
@@ -741,7 +742,7 @@ The move is reader-first, so it is safe during a rolling update:
 - There is no dual write. Legacy keys drain by their own TTL; the store
   keeps both clients for that time.
 - Rows records and document records follow the same rule: both
-  `spill` and `spill_document` write where the writer flag says.
+  `spill` and `spill_document` write the `v2` key.
 - A failing dedicated client counts as a miss and the read falls back to
   the legacy key.
 - `RESULT_CACHE_REDIS_PASSWORD` is the dedicated store's `requirepass`.
@@ -750,14 +751,16 @@ The move is reader-first, so it is safe during a rolling update:
 Metrics (aggregate only, no row content, keys, or vendor totals):
 
 - `result_cache_records_total{outcome, namespace}` — writes `admitted` or
-  `rejected` (over the byte cap, refused, or failed), per `v2` / `legacy`.
+  `rejected` (over the byte cap, refused, or failed); `namespace` is always
+  `v2`.
 - `result_cache_reads_total{source}` — reads found in `v2`, found by the
   `legacy` fallback, or `miss`.
 - `result_cache_memory_bytes{kind}` — `used` and `max` memory of the
-  dedicated store, sampled from `INFO memory` after each `v2` write.
+  dedicated store, sampled from `INFO memory` after each write. Not sampled
+  without a dedicated store.
 
 A read checks the record's byte length against
-`RESULT_HANDLE_MAX_RECORD_BYTES` before it decodes it, so an older record
+`MAX_RECORD_BYTES` before it decodes it, so an older record
 over the cap is a "handle not readable" miss. Capacity numbers for this
 store and the telemetry rules are in [`result-delivery.md`](result-delivery.md).
 
@@ -821,23 +824,22 @@ expected value on purpose and say why in the commit.
   `BROADCAST_REDIS_URL`) for legacy keys, and a dedicated client from
   `RESULT_CACHE_REDIS_URL` for `v2` keys (the same client when the URL is
   unset). Both use 5 s socket timeouts and fail fast.
-- `RESULT_HANDLE_MAX_SPILL_ROWS` (default 10000, validated `> 0`) caps
-  the stored rows, and `RESULT_HANDLE_MAX_RECORD_BYTES` (default 16 MiB)
+- `answer_limits.STORED_ROWS` (10000, fixed) caps
+  the stored rows, and `MAX_RECORD_BYTES` (16 MiB, fixed)
   caps the size of one record; `ttl_seconds` (reducer default 3600) bounds
   lifetime server-side.
-- `RESULT_QUERY_MAX_OUTPUT_ROWS` (500) / `RESULT_QUERY_MAX_OUTPUT_BYTES`
-  (256 KB) / `RESULT_QUERY_TIMEOUT_SECONDS` (10) bound a single query's
-  output rows, serialized size, and wall time (#3366, #3640); all
-  validated `> 0`.
-- `RESULT_QUERY_EXECUTOR_WORKERS` (4) / `RESULT_QUERY_TENANT_CONCURRENCY`
-  (4), validated `> 0`, and `RESULT_QUERY_RATE_PER_MINUTE` (0 = off),
+- `answer_limits.QUERY_ROWS` (500) / `QUERY_BYTES` (256 KB) /
+  `QUERY_SECONDS` (10) bound a single query's output rows, serialized size,
+  and wall time. They are fixed in the code.
+- `EXECUTOR_WORKERS` (4, fixed), `RESULT_QUERY_TENANT_CONCURRENCY` (4),
+  validated `> 0`, and `RESULT_QUERY_RATE_PER_MINUTE` (0 = off),
   validated `>= 0`, bound how many result reads run at once and how often
   one principal may read (#3640).
-- `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES` (2 MiB) bounds a whole read-back
-  response on the wire (#3641); validated `> 0`.
-- `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (256 KiB) bounds a completed
-  `call_operation` response the same way (#3641); validated `>= 2048`
-  (`RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES`) so the receipt always fits.
+- `answer_limits.QUERY_WIRE_BYTES` (2 MiB, fixed) bounds a whole read-back
+  response on the wire.
+- `answer_limits.COMPLETE_ANSWER_WIRE_BYTES` (256 KiB, fixed) bounds a
+  completed `call_operation` response the same way. A test keeps it at or
+  above `COMPLETE_ANSWER_WIRE_FLOOR_BYTES` (2048), so the receipt always fits.
   A call whose receipt could not fit (an unusually long or non-ASCII
   `op_id`) is refused before it runs with `error_code="receipt_too_large"`.
   Over the ceiling, `delivery="partial"` keeps the handle only when its

@@ -45,6 +45,7 @@ import hashlib
 import time
 import uuid
 from datetime import UTC, datetime
+from typing import Final
 
 import structlog
 from sqlalchemy import select, update
@@ -58,7 +59,6 @@ from meho_backplane.memory.audit import (
 )
 from meho_backplane.metrics import note_loop_tick
 from meho_backplane.runner.satellite_tier import REMOTE_WRITE_SAFETY_LEVELS
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "GATEWAY_UNREPORTED_MINT_PATH",
@@ -67,6 +67,10 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+#: How often the sweep looks for unreported remote writes. Fixed: no install
+#: can turn this alarm off.
+TICK_INTERVAL_SECONDS: Final[int] = 60
 
 #: Canonical internal-audit ``path`` for an un-reported-mint security alarm.
 #: Distinct from the dead-man switch's ``gateway.runner.stale`` (liveness) so
@@ -209,28 +213,23 @@ async def _audit_alarms(
 
 async def _sweeper_loop() -> None:
     """The forever loop: sleep one cadence, sweep, repeat (dead-man mould)."""
-    interval = get_settings().gateway_unreported_mint_tick_interval_seconds
-    _log.info("gateway_unreported_mint_sweeper_started", interval_seconds=interval)
+    _log.info("gateway_unreported_mint_sweeper_started", interval_seconds=TICK_INTERVAL_SECONDS)
     while True:
-        await asyncio.sleep(get_settings().gateway_unreported_mint_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await _run_one_tick()
         except asyncio.CancelledError:
             raise
         except Exception:
             _log.warning("gateway_unreported_mint_tick_failed", exc_info=True)
-        note_loop_tick(
-            "gateway_unreported_mint",
-            get_settings().gateway_unreported_mint_tick_interval_seconds,
-        )
+        note_loop_tick("gateway_unreported_mint", TICK_INTERVAL_SECONDS)
 
 
 def start_gateway_unreported_mint_sweeper() -> asyncio.Task[None]:
     """Start the background alarm sweeper loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind
-    ``GATEWAY_UNREPORTED_MINT_ENABLED`` (default on). Returning the task keeps a
-    strong reference alive so it is not garbage-collected mid-flight.
+    Always started in :func:`meho_backplane.main.lifespan`. Returning the task
+    keeps a strong reference alive so it is not garbage-collected mid-flight.
     """
     return asyncio.create_task(_sweeper_loop(), name="gateway-unreported-mint-sweeper")
 

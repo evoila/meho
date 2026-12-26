@@ -55,8 +55,10 @@ __all__ = [
 #: The values ``Set-DnsServerPrimaryZone -DynamicUpdate`` accepts.
 DYNAMIC_UPDATE_VALUES: tuple[str, ...] = ("None", "Secure", "NonsecureAndSecure")
 
-#: Upper bound for the SOA minimum TTL (one day, the RFC 2308 advice).
-MAX_SOA_MINIMUM_TTL_SECONDS: int = 86400
+#: Upper bound for the SOA minimum TTL: the server stores it in 4 bytes
+#: (``dwMinimumTtl``). RFC 2308 advises at most one day.
+#: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dnsp/dcd3ec16-d6bf-4bb4-9128-6172f9e5f066
+MAX_SOA_MINIMUM_TTL_SECONDS: int = 4294967295
 
 
 def _zone_read_script(zone_literal: str) -> str:
@@ -260,7 +262,7 @@ ZONE_SETTINGS_OPS: tuple[WindowsDnsOp, ...] = (
                     "maximum": MAX_SOA_MINIMUM_TTL_SECONDS,
                     "description": (
                         "New SOA minimum TTL in seconds: how long resolvers keep a 'name "
-                        "does not exist' answer. 0 to 86400."
+                        "does not exist' answer. One day (86400) or less is the usual advice."
                     ),
                 },
             },
@@ -314,7 +316,7 @@ ZONE_SETTINGS_OPS: tuple[WindowsDnsOp, ...] = (
             "parameter_hints": {
                 "zone": "Required. The zone name.",
                 "dynamic_update": "Optional. None, Secure or NonsecureAndSecure.",
-                "soa_minimum_ttl_seconds": "Optional. 0 to 86400 seconds.",
+                "soa_minimum_ttl_seconds": "Optional. Seconds; 86400 (one day) or less is usual.",
             },
             "output_shape": "The windns.zone.get fields after the change, plus op_class 'write'.",
             "next_step": "Compare the returned values with what you asked for.",

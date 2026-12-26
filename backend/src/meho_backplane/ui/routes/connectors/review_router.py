@@ -24,10 +24,12 @@ The two ``GET`` reads are **operator-level** via
 :func:`~meho_backplane.ui.routes.connectors.operator.resolve_role_probe`
 (soft-hide of the edit controls -- the read drawer renders for any
 operator, with the per-op edit affordances hidden from non-admins). The
-``PATCH`` per-op edit is **tenant_admin-gated** via
-:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`
-(403 for an operator), mirroring the REST ``edit_op_endpoint``'s
-``_require_admin`` gate.
+``PATCH`` per-op edit needs a person who is a **tenant_admin** via
+:func:`~meho_backplane.ui.routes.connectors.operator.resolve_human_admin_or_403`
+(403 for an operator and for a login that is not a person), mirroring the
+REST ``edit_op_endpoint``'s ``require_admin_person`` gate. It refuses a form
+that names the risk level or approval
+(:func:`~meho_backplane.ui.routes.connectors.review_drawer.refuse_policy_edit`).
 
 Route-ordering contract (first-match-wins)
 ------------------------------------------
@@ -64,10 +66,9 @@ from meho_backplane.ui.auth.middleware import (
     require_ui_operator,
     require_ui_session,
 )
-from meho_backplane.ui.reason import MAX_REASON_CHARS
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
-    resolve_operator_or_403,
+    resolve_human_admin_or_403,
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.connectors.review_attributes import submit_confirm
@@ -82,6 +83,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     GROUP_KEY_MAX,
     _require_operator_role,
     name_op_in_audit_row,
+    refuse_policy_edit,
     render_group_body,
     render_review_drawer,
     submit_op_edit,
@@ -99,7 +101,7 @@ _require_operator_dep = Depends(require_ui_operator)
 #: The review routes check the role once the scope of the import is known.
 _require_session_dep = Depends(require_ui_session)
 _role_probe_dep = Depends(resolve_role_probe)
-_require_admin_dep = Depends(resolve_operator_or_403)
+_require_admin_dep = Depends(resolve_human_admin_or_403)
 #: The copy the person picked in the drawer (``tenant``, ``builtin``,
 #: ``legacy``): the ``prefer`` value of the REST review read. Left out, an id
 #: stored in more than one copy answers ``409``.
@@ -158,41 +160,33 @@ async def _edit_handler(
     # semantics (an empty body is rejected by the REST handler's own "at
     # least one field" rule, surfaced as a panel).
     custom_description: str | None = Form(default=None, max_length=_CUSTOM_DESCRIPTION_MAX),
-    safety_level: str | None = Form(default=None),
-    # The two toggles are read as TEXT, not ``bool``: FastAPI 0.147+ turns
-    # an omitted ``bool`` form field into ``False`` (unchecked-checkbox
-    # semantics), which would make a risk-level-only edit also clear the
-    # approval flag and disable the op. Each micro-form sends only its own
-    # field, so "omitted" must stay "no edit" (``None``).
-    requires_approval: str | None = Form(default=None),
+    # The toggle is read as TEXT, not ``bool``: FastAPI 0.147+ turns an
+    # omitted ``bool`` form field into ``False`` (unchecked-checkbox
+    # semantics), which would make a description-only edit also disable the
+    # op. Each micro-form sends only its own field, so "omitted" must stay
+    # "no edit" (``None``).
     is_enabled: str | None = Form(default=None),
-    # #4711: the reason a platform admin gives for turning approval off.
-    reason: str | None = Form(default=None, max_length=MAX_REASON_CHARS),
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``PATCH .../{connector_id}/review/operation`` -- one per-op edit."""
-    # FastAPI hands an EMPTY form value (``requires_approval=``) to the
+    # FastAPI hands an EMPTY form value (``is_enabled=``) to the
     # handler as ``None``, the same as an omitted field. The raw form
     # (already parsed and cached by Starlette) tells the two apart, so an
     # empty toggle is refused instead of being read as "no edit".
     form = await request.form()
+    refused = refuse_policy_edit(request, form)
+    if refused is not None:
+        return refused
     return await submit_op_edit(
         request,
         connector_id=connector_id,
         op_id=op_id,
         custom_description=custom_description,
-        safety_level=safety_level,
-        requires_approval=_parse_flag(
-            requires_approval,
-            submitted="requires_approval" in form,
-            field="requires_approval",
-        ),
         is_enabled=_parse_flag(is_enabled, submitted="is_enabled" in form, field="is_enabled"),
         session_ctx=session_ctx,
         operator=operator,
-        reason=reason,
         prefer=prefer,
     )
 

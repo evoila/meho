@@ -75,6 +75,10 @@ The two kinds of VMware Private AI Services are masked the same way
 model server of a ``ModelEndpoint``. The names of the fields and of the
 environment variables stay.
 
+A VM Service ``VirtualMachine`` (``vmoperator.vmware.com``) can hold a start
+script and settings with passwords in ``spec.bootstrap``. Every value in there
+is replaced, and the keys stay.
+
 Note on the current CR projection: ``custom_resource_row`` otherwise
 keeps only ``metadata`` + bounded ``.spec`` / ``.status`` excerpts and
 drops every other top-level field, and a ``Secret`` has no ``.spec`` --
@@ -106,6 +110,7 @@ __all__ = [
     "SECRET_DATA_FIELDS",
     "SECRET_KIND",
     "SECRET_LIST_KIND",
+    "VIRTUAL_MACHINE_KIND",
     "redact_kubernetes_payload",
     "redact_secret_value",
 ]
@@ -192,6 +197,11 @@ _PAIS_VALUE_FIELDS: frozenset[str] = frozenset(
 )
 _ENV_FIELDS: frozenset[str] = frozenset({"env", "envVars"})
 
+#: The virtual machine of VM Service and its API group. Its ``bootstrap`` can hold
+#: a cloud-init file, commands and OVF properties as plain text.
+VIRTUAL_MACHINE_KIND = "VirtualMachine"
+_VM_API_GROUP = "vmoperator.vmware.com"
+
 #: The ``kind`` of a kind-less item, by the ``kind`` of its list envelope.
 _LIST_ITEM_KINDS: dict[str, str] = {
     SECRET_LIST_KIND: SECRET_KIND,
@@ -202,6 +212,7 @@ _LIST_ITEM_KINDS: dict[str, str] = {
     "ClusterClassList": _CLUSTER_CLASS_KIND,
     "PAISConfigurationList": "PAISConfiguration",
     "ModelEndpointList": "ModelEndpoint",
+    "VirtualMachineList": VIRTUAL_MACHINE_KIND,
 }
 
 #: Fixed marker written in place of a Secret value. Non-empty (rather
@@ -250,7 +261,8 @@ def redact_kubernetes_payload(value: Any) -> Any:
     the last-applied annotation repeats the whole chart, values included.
     A VKS ``Cluster``, ``TanzuKubernetesCluster`` or ``ClusterClass`` gets its
     variable, proxy and patch values and its annotation values replaced, and a
-    Private AI Services object the fields of :data:`_PAIS_VALUE_FIELDS`.
+    Private AI Services object the fields of :data:`_PAIS_VALUE_FIELDS`. A VM
+    Service ``VirtualMachine`` gets every value of its ``bootstrap`` replaced.
     Every other value is walked so a ``Secret`` nested inside a
     ``List``-kind envelope or a ``k8s.cr.list`` ``items`` array is still
     caught. Scalars pass through unchanged. The input is never mutated --
@@ -267,7 +279,7 @@ def _walk(value: Any, *, implied_kind: str | None) -> Any:
             kind = implied_kind
         is_secret = kind == SECRET_KIND
         is_chart = kind in HELM_CHART_KINDS
-        mask_part = _vks_mask(value, kind) or _pais_mask(value, kind)
+        mask_part = _vks_mask(value, kind) or _pais_mask(value, kind) or _vm_mask(value, kind)
         out: dict[Any, Any] = {}
         for key, item in value.items():
             if is_secret and key in SECRET_DATA_FIELDS and isinstance(item, dict):
@@ -409,6 +421,26 @@ def _mask_pais(value: Any) -> Any:
         if key in _PAIS_VALUE_FIELDS
         else _mask_pais(item)
         for key, item in value.items()
+    }
+
+
+def _vm_mask(value: dict[Any, Any], kind: Any) -> Callable[[Any], Any] | None:
+    """The mask for the ``spec`` and ``status`` of a VM Service virtual machine, else ``None``.
+
+    Other products have this kind too. An object that does not say its API
+    group counts as one of VM Service.
+    """
+    api_version = value.get("apiVersion")
+    if isinstance(api_version, str) and api_version.split("/")[0] != _VM_API_GROUP:
+        return None
+    return _mask_vm if kind == VIRTUAL_MACHINE_KIND else None
+
+
+def _mask_vm(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: _mask_every_value(item) if key == "bootstrap" else item for key, item in value.items()
     }
 
 

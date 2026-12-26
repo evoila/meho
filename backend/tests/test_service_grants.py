@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, ServicePrincipalGrant, Target
+from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
 from meho_backplane.operations.service_grants import (
     GrantValidationError,
@@ -283,6 +284,7 @@ async def _seed_grant_row(op_id: str) -> None:
                 connector_id=_CONNECTOR,
                 reason="written before the rule existed",
                 created_by_sub=_CREATOR,
+                creator_role="Admin",
             )
         )
         await s.commit()
@@ -317,6 +319,8 @@ async def test_existing_grant_row_still_clears_an_ordinary_write() -> None:
         descriptor=descriptor,
         target=None,
         connector_id=_CONNECTOR,
+        level="caution",
+        policy=await load_approve_policy(_TENANT_ID),
     )
 
     assert grant_id is not None
@@ -356,6 +360,8 @@ async def test_decide_only_consult_reports_the_grant_but_records_no_use() -> Non
         descriptor=descriptor,
         target=None,
         connector_id=_CONNECTOR,
+        level="caution",
+        policy=await load_approve_policy(_TENANT_ID),
         record=False,
     )
 
@@ -865,6 +871,7 @@ async def test_a_selector_row_of_an_older_release_covers_nothing(
                 target_id=None,
                 reason="old selector grant",
                 created_by_sub=_CREATOR,
+                creator_role="Admin",
                 **selector,
             )
         )

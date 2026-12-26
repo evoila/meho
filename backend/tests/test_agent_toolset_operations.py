@@ -176,8 +176,6 @@ def test_include_raw_is_always_present_on_discovery_tools(
     monkeypatch.setenv("SEARCH_TYPED_FIRST", "false")
     monkeypatch.setenv("K8S_APPLY_PREVIEW_DRY_RUN", "false")
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
-    monkeypatch.setenv("KB_WIKI_INTERLEAVE", "false")
-    monkeypatch.setenv("KB_SEARCH_WORD_HINT", "false")
     get_settings.cache_clear()
     tools = {t.name: t for t in toolset_mod.resolve_agent_tools({}, _operator())}
     for name in ("list_operation_groups", "search_operations"):

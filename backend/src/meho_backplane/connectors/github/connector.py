@@ -106,6 +106,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.credential_backend import needs_operator_token
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
@@ -319,7 +320,7 @@ class GitHubRestConnector(HttpConnector):
         ensures a primed token cannot leak to a system-initiated
         caller).
         """
-        if not operator.raw_jwt:
+        if needs_operator_token(target, operator):
             # No secret reference is a setup error, not a sign-in that needs a person.
             _require_secret_ref(target)
             raise OperatorTokenRequiredError(

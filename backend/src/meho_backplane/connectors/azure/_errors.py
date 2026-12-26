@@ -10,6 +10,9 @@ them into its usual result shape (``docs/codebase/error-message-shape.md``):
 
 * :class:`AzureNotFoundError` is a ``ConnectorResourceNotFoundError``, so the
   caller gets ``not_found``.
+* :class:`AzureUnauthorizedError` (401, also after a new login) is a
+  ``ConnectorAuthError``, so the caller gets ``connector_auth_failed`` with
+  Azure's code and message in ``extras.upstream_message``.
 * Every other error is an :class:`AzureApiError`, a ``ConnectorUpstreamError``.
   The caller gets ``connector_error`` with ``extras.exception_class`` (the
   kind of error), ``extras.http_status``, ``extras.upstream_message``
@@ -30,6 +33,7 @@ from typing import Any, Final
 
 import httpx
 
+from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.base import ConnectorResourceNotFoundError, ConnectorUpstreamError
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.resolver import get_default_policy
@@ -43,6 +47,7 @@ __all__ = [
     "AzureRequestError",
     "AzureServerError",
     "AzureThrottledError",
+    "AzureUnauthorizedError",
     "AzureUrlRefusedError",
     "azure_error_body",
     "clean_azure_text",
@@ -63,6 +68,11 @@ _MESSAGE_CAP: Final[int] = 2048
 _TEXT_WITHHELD: Final[str] = "<text from Azure withheld: the secret filter failed>"
 
 
+def _upstream_text(code: str | None, message: str | None) -> str | None:
+    """Azure's code and message as one text, or ``None`` when Azure sent neither."""
+    return ": ".join(part for part in (code, message) if part) or None
+
+
 class AzureApiError(ConnectorUpstreamError):
     """Azure answered with an error. The message is MEHO's own text."""
 
@@ -75,11 +85,32 @@ class AzureApiError(ConnectorUpstreamError):
         azure_message: str | None,
         remediation: str,
     ) -> None:
-        upstream = ": ".join(part for part in (azure_error_code, azure_message) if part) or None
-        super().__init__(message, http_status=http_status, upstream_message=upstream)
+        super().__init__(
+            message,
+            http_status=http_status,
+            upstream_message=_upstream_text(azure_error_code, azure_message),
+        )
         self.azure_error_code = azure_error_code
         self.azure_message = azure_message
         self.remediation = remediation
+
+
+class AzureUnauthorizedError(ConnectorAuthError):
+    """Azure answered 401 again after a new login. Keeps Azure's own code and message."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        azure_error_code: str | None,
+        azure_message: str | None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            message, upstream_message=_upstream_text(azure_error_code, azure_message), **kwargs
+        )
+        self.azure_error_code = azure_error_code
+        self.azure_message = azure_message
 
 
 class AzureThrottledError(AzureApiError):

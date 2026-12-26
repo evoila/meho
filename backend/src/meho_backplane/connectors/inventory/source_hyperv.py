@@ -36,7 +36,7 @@ refuses to take a checkpoint at all.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from meho_backplane.connectors.hyperv.ops import has_drive_letter
 from meho_backplane.connectors.inventory.adapter_kit import (
@@ -45,6 +45,7 @@ from meho_backplane.connectors.inventory.adapter_kit import (
     bytes_to_gb,
     bytes_to_mb,
     gather_limited,
+    os_family,
     read_child,
     record_with_reasons,
     rows_of,
@@ -75,19 +76,6 @@ _POWER: Final[dict[str, str]] = {
     "saved": "suspended",
     "paused": "suspended",
 }
-
-
-def os_family(name: str | None) -> Literal["windows", "linux", "other"] | None:
-    """``windows`` / ``linux`` / ``other`` from an OS name; ``None`` without a name."""
-    if not name:
-        return None
-    lowered = name.lower()
-    if "windows" in lowered:
-        return "windows"
-    linux_words = ("linux", "ubuntu", "debian", "red hat", "centos", "suse", "rocky", "alma")
-    if any(word in lowered for word in linux_words):
-        return "linux"
-    return "other"
 
 
 class _VmReads:

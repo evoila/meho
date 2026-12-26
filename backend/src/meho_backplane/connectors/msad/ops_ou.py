@@ -8,8 +8,8 @@ OU inventory / provisioning via the ``ActiveDirectory`` module cmdlets
 over the shared PowerShell-over-SSH transport. ``create`` is ``caution``
 (recoverable — an OU can be removed). ``move`` is ``dangerous``: it is
 recoverable, but the object takes the inherited rights of its new parent, so
-it changes rights (``changes_rights=True``). OU deletion is out of scope for
-this connector cut.
+it changes rights (``changes_rights=True``). The delete of an empty OU is in
+:mod:`~meho_backplane.connectors.msad.ops_ou_delete`.
 
 PowerShell injection safety
 ---------------------------

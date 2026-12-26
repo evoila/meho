@@ -16,10 +16,9 @@ Design
 Mirrors the sibling governance-surface expiry sweepers
 (:mod:`meho_backplane.agents.grant_expiry`, the G11.2-T6 grant sweeper,
 and :mod:`meho_backplane.memory.expiry`): an ``asyncio.Task`` the FastAPI
-lifespan owns, a fixed tick cadence
-(``APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS``, default 300s), sleep-then-
-sweep ordering, and a per-tick ``try/except`` so one bad tick never kills
-the loop.
+lifespan owns, a fixed 300 s cadence (:data:`TICK_INTERVAL_SECONDS`),
+sleep-then-sweep ordering, and a per-tick ``try/except`` so one bad tick
+never kills the loop.
 
 Why a dedicated sweeper (not the agent-trigger scheduler tick):
 ``expire_stale_requests`` is **tenant-scoped** — it takes an
@@ -27,9 +26,8 @@ Why a dedicated sweeper (not the agent-trigger scheduler tick):
 ``operator.tenant_id`` — so the sweep has to enumerate tenants and act as
 a per-tenant system operator, exactly the shape
 :mod:`meho_backplane.topology.scheduler` already uses. Following the
-established per-surface-sweeper convention (each with its own
-``*_enabled`` opt-out + ``*_tick_interval_seconds`` cadence) keeps the
-approval sweep independent of the cron/one-off scheduler's advisory lock.
+established per-surface-sweeper convention (each with its own cadence)
+keeps the approval sweep independent of the cron/one-off scheduler's advisory lock.
 
 Per-tenant isolation
 --------------------
@@ -58,6 +56,7 @@ import contextlib
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Final
 
 import structlog
 from sqlalchemy import select
@@ -83,6 +82,9 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+#: How often the sweep runs. Fixed: a waiting request always ends on time.
+TICK_INTERVAL_SECONDS: Final[int] = 300
 
 
 async def _sweep_one_tenant(
@@ -187,8 +189,7 @@ async def expire_approvals_from_older_release() -> int:
     sweep, and an ``approval.expired`` step event is recorded after commit.
 
     Does nothing when the running build has no release identity (a local
-    development run). Runs whether or not ``APPROVAL_EXPIRY_ENABLED`` is
-    set: it is part of the approval rule, not the TTL clean-up.
+    development run). It is part of the approval rule, not the TTL clean-up.
     """
     release_id = running_release_id()
     if release_id is None:
@@ -237,24 +238,23 @@ async def _sweeper_loop() -> None:
     ``CancelledError`` propagates so lifespan shutdown can stop the task
     cleanly; any other per-tick failure is logged and the loop continues.
     """
-    interval = get_settings().approval_expiry_tick_interval_seconds
-    _log.info("approval_expiry_sweeper_started", interval_seconds=interval)
+    _log.info("approval_expiry_sweeper_started", interval_seconds=TICK_INTERVAL_SECONDS)
     while True:
-        await asyncio.sleep(get_settings().approval_expiry_tick_interval_seconds)
+        await asyncio.sleep(TICK_INTERVAL_SECONDS)
         try:
             await sweep_expired_approvals()
         except asyncio.CancelledError:
             raise
         except Exception:
             _log.warning("approval_expiry_tick_failed", exc_info=True)
-        note_loop_tick("approval_expiry", get_settings().approval_expiry_tick_interval_seconds)
+        note_loop_tick("approval_expiry", TICK_INTERVAL_SECONDS)
 
 
 def start_approval_expiry_sweeper() -> asyncio.Task[None]:
     """Start the background sweeper loop and return its task handle.
 
-    Registered in :func:`meho_backplane.main.lifespan` behind the
-    ``APPROVAL_EXPIRY_ENABLED`` setting. The returned task is cancelled on
+    Always started in :func:`meho_backplane.main.lifespan`. The returned
+    task is cancelled on
     lifespan shutdown; the caller awaits the cancellation so the loop
     unwinds cleanly. Returning the task (rather than fire-and-forgetting)
     keeps a strong reference alive — an un-referenced ``asyncio.Task`` can

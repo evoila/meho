@@ -84,7 +84,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     # A configured profile is read-only unless it says otherwise.
     profiles = {"watch": {"tools": "operate", "connectors": ["offstep"]}}
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
@@ -251,6 +250,7 @@ def _turn(op_id: str, *, enabled: bool, connector_id: str = _CONNECTOR) -> None:
         tenant_id=str(_TENANT),
         tenant_role="tenant_admin",
         fresh_sign_in=True,
+        extra_claims={"azp": "meho-cli"},
     )
     clear_jwks_cache()
     with respx.mock(assert_all_called=False) as router:

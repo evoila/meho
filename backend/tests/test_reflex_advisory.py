@@ -99,7 +99,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
-    monkeypatch.setenv("REFLEX_ADVISORY_WINDOW_MINUTES", "30")
     get_settings.cache_clear()
     reset_broadcast_client_for_testing()
     yield
@@ -289,28 +288,8 @@ class _FakeNxPipeline:
 
 
 # ---------------------------------------------------------------------------
-# Disable knob + session-scoping
+# Session-scoping
 # ---------------------------------------------------------------------------
-
-
-async def test_window_zero_short_circuits_no_session_no_io(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``0`` disables the feature before any session resolution or I/O."""
-    monkeypatch.setenv("REFLEX_ADVISORY_WINDOW_MINUTES", "0")
-    get_settings.cache_clear()
-    db_stub = MagicMock(side_effect=AssertionError("DB must not be touched"))
-    set_stub = MagicMock(side_effect=AssertionError("Valkey must not be touched"))
-    with (
-        patch("meho_backplane.broadcast.reflex.get_sessionmaker", new=db_stub),
-        patch.object(get_broadcast_client(), "set", new=set_stub),
-        _bound_session(_SESSION),
-    ):
-        advisory = await build_reflex_advisory(
-            _operator(), op_class="credential_read", target_name=None
-        )
-    assert advisory == {}
-    db_stub.assert_not_called()
 
 
 async def test_no_agent_session_yields_empty_and_no_io() -> None:

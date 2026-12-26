@@ -22,7 +22,7 @@ import pytest
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.inventory import adapter_kit
-from meho_backplane.connectors.inventory.adapter_kit import read_child
+from meho_backplane.connectors.inventory.adapter_kit import os_family, read_child
 from meho_backplane.connectors.inventory.azure_migrate_csv import inventory_to_csv
 from meho_backplane.connectors.inventory.contracts import (
     InventoryEnvelope,
@@ -981,6 +981,22 @@ def _k8s_children() -> FakeChildren:
             _k(pods, namespace="shop", label_selector="app=db", limit=500): "denied",
         }
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "family"),
+    [
+        ("Windows Server 2022 Datacenter", "windows"),
+        ("Ubuntu 24.04 LTS", "linux"),
+        ("Red Hat Enterprise Linux 9", "linux"),
+        ("FreeBSD 14", "other"),
+        (" ", "other"),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_os_family_of_an_os_name(name: str | None, family: str | None) -> None:
+    assert os_family(name) == family
 
 
 async def test_k8s_inventory(store: ResultHandleStore) -> None:

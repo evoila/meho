@@ -200,11 +200,7 @@ _NOT_A_PROMISE_PUBLISHED: Final[dict[str, str]] = {
 }
 
 #: The switches that change a tool text about the flag.
-_TEXT_SWITCHES: Final[tuple[str, ...]] = (
-    "MCP_SHORT_TOOL_TEXTS",
-    "MCP_OWN_REQUEST_STATUS",
-    "MCP_RUN_APPROVED_REQUEST",
-)
+_TEXT_SWITCHES: Final[tuple[str, ...]] = ("MCP_OWN_REQUEST_STATUS",)
 
 
 def _sentences(text: str) -> list[str]:
@@ -655,8 +651,7 @@ async def test_every_tool_text_about_the_flag_says_the_rule(
             assert promises_a_value(text) == [], name
             # The rule itself, or its shorter form, from the constant.
             assert REVEAL_RULE_TEXT in text or REVEAL_FLAG_SHORT_TEXT in text, f"{name}: {text}"
-    rule = REVEAL_FLAG_SHORT_TEXT if switches[0] else REVEAL_FLAG_TEXT
-    assert any(rule in text for text in about_the_flag["call_operation"])
+    assert any(REVEAL_FLAG_SHORT_TEXT in text for text in about_the_flag["call_operation"])
     # Opening the value page runs nothing: the text names the button that does.
     assert any(SHOW_VALUE_STEP in text for text in about_the_flag["meho_approvals_get"])
     # meho_approvals_get has no short text: it says the full sentence.

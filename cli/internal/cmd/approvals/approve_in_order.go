@@ -77,6 +77,7 @@ const (
 
 type inOrderOpts struct {
 	WorkRef           string
+	Exclude           []string
 	Reason            string
 	JSONOut           bool
 	BackplaneOverride string
@@ -116,8 +117,11 @@ type stepStop struct {
 
 // approveArgs checks the positional args against --filter-work-ref/--in-order:
 // one or more ids for an approve, none for an in-order run.
-func approveArgs(workRef *string, inOrder *bool) cobra.PositionalArgs {
+func approveArgs(workRef *string, inOrder *bool, exclude *[]string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
+		if len(*exclude) > 0 && !*inOrder {
+			return errors.New("--exclude needs --in-order; to approve some requests only, pass their ids")
+		}
 		if *inOrder {
 			if strings.TrimSpace(*workRef) == "" {
 				return errors.New("--in-order needs --filter-work-ref <change ticket>")
@@ -140,6 +144,14 @@ func approveArgs(workRef *string, inOrder *bool) cobra.PositionalArgs {
 // runInOrder approves the pending requests of one change ticket, oldest
 // first, and stops at the first step that does not end OK (#3597).
 func runInOrder(cmd *cobra.Command, opts inOrderOpts) error {
+	exclude := make([]uuid.UUID, 0, len(opts.Exclude))
+	for _, raw := range opts.Exclude {
+		id, err := parseRequestID(raw)
+		if err != nil {
+			return output.RenderError(cmd.ErrOrStderr(), output.Usage(err.Error()), opts.JSONOut)
+		}
+		exclude = append(exclude, id)
+	}
 	backplaneURL, err := backplane.Resolve(opts.BackplaneOverride)
 	if err != nil {
 		return output.RenderError(cmd.ErrOrStderr(), backplane.ClassifyError(err), opts.JSONOut)
@@ -173,9 +185,15 @@ func runInOrder(cmd *cobra.Command, opts inOrderOpts) error {
 		)
 	}
 
+	if items, err = withoutExcluded(items, exclude); err != nil {
+		return output.RenderError(cmd.ErrOrStderr(), output.Usage(err.Error()), opts.JSONOut)
+	}
 	res := inOrderResult{WorkRef: opts.WorkRef, Warnings: groupWarnings(items)}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", output.SafeText(w))
+	}
+	if handled, err := approveChangeAsList(cmd, client, backplaneURL, opts, items, exclude, res); handled {
+		return err
 	}
 	r := &inOrderRunner{
 		cmd: cmd, client: client, opts: opts, in: bufio.NewReader(cmd.InOrStdin()),

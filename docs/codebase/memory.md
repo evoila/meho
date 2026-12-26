@@ -300,8 +300,8 @@ Contract for `meho://memory/id/{document_uuid}`:
   `body` inside the untrusted-text envelope. The legacy
   `meho://memory/{scope}/{slug}` read returns the same shape.
 * The read is never cut. When the encoded `resources/read` text block
-  is over the shared read limit `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES`
-  (default 2 MiB, measured with `measure_delivered_wire_bytes`), the
+  is over the shared read limit `answer_limits.QUERY_WIRE_BYTES`
+  (2 MiB, fixed, measured with `measure_delivered_wire_bytes`), the
   read fails with `-32602` and `error.data =
   {"reason": "output_too_large", "delivery": "unavailable"}`, the same
   data a too-large `result_query` read returns. The message names the
@@ -436,21 +436,19 @@ What each front sends for the same search:
   * `snippet_max_chars`: the snippet bound (240);
   * `remediation`: present only when `partial`.
 
-  The tool declares an `outputSchema`, so the response goes on the wire
-  twice: as `content[0].text` and as `structuredContent`. Both are the
-  same object.
+  The response goes on the wire once, as `content[0].text`.
 
 The two fronts agree on every hit field once the envelope is removed;
 they are not byte-identical. `test_rest_and_mcp_return_the_same_eligible_hits`
 pins this.
 
 **Size limit.** The MCP response is measured with
-`measure_delivered_wire_bytes` (text block plus `structuredContent`)
+`measure_delivered_wire_bytes` (it counts the result twice, to be safe)
 against the shared completed-call limit
-`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (default 256 KiB, at least
-2048). While it is over, the lowest-ranked hit is dropped. Fifty hits
-with full snippets stay far below the default, so `partial` shows up
-only with a lowered limit or very long slugs or target names. There is
+`answer_limits.COMPLETE_ANSWER_WIRE_BYTES` (256 KiB, fixed).
+While it is over, the lowest-ranked hit is dropped. Fifty hits
+with full snippets stay far below the limit, so `partial` shows up
+only with very long slugs or target names. There is
 no Memory-specific store, handle, or query grammar: the next step after
 a hit is always the selected read on its `locator`.
 

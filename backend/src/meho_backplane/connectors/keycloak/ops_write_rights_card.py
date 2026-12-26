@@ -31,7 +31,8 @@ write can give platform admin rights, so a platform admin must approve it.
 Secret values are hidden on both sides: first by the Keycloak list of
 secret fields (a client ``secret``, an SMTP ``password``), then by the same
 two passes as the generic params echo (secret-named keys and
-secret-shaped text).
+secret-shaped text). When a client's secret comes from a reference, the
+card shows the reference (``client_secret_ref``, ``client_secret_mount``).
 
 When MEHO cannot read the object (no live connection, an unknown client,
 an error), the card says ``current_values_available: false`` (or
@@ -42,10 +43,11 @@ The approval request a person reads (the approval card and the approvals
 API) always shows these cards. What the caller gets back from
 ``preview_operation`` is behind the switch ``KEYCLOAK_RIGHTS_CHANGE_CARDS``
 (``Settings.keycloak_rights_change_cards``, off by default). Off, that
-preview of ``keycloak.client.update``, ``keycloak.protocol_mapper.create``,
-``keycloak.client.create`` and ``keycloak.client_scope.create`` is the
-generic params echo, and the one
-of ``keycloak.realm.update`` is the realm card of
+preview of ``keycloak.protocol_mapper.create`` and
+``keycloak.client_scope.create`` is the generic params echo. The preview of
+``keycloak.client.update`` and ``keycloak.client.create`` is the card
+without ``current_values`` and ``grant``, and MEHO reads nothing from
+Keycloak for it; the one of ``keycloak.realm.update`` is the realm card of
 :mod:`.ops_write_realm_smtp` without ``current_values``. The MCP approval
 tools (``meho_approvals_get`` and ``meho_approvals_list``) give the caller
 the same answers while the switch is off
@@ -54,13 +56,14 @@ the same answers while the switch is off
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.connectors.keycloak._paths import (
     _ADMIN_REALM_PATH,
     _CLIENT_PATH,
     fill_path,
 )
+from meho_backplane.connectors.keycloak.ops_write_client_secret import client_secret_card_fields
 from meho_backplane.connectors.keycloak.ops_write_platform_reach import with_platform_facts
 from meho_backplane.connectors.keycloak.ops_write_realm_smtp import (
     REALM_UPDATE_OP_ID,
@@ -222,8 +225,27 @@ def _stored_client_id(client: dict[str, Any] | None) -> str | None:
     return _text(client.get("clientId")) if client is not None else None
 
 
+def _requested_client_card(ctx: PreviewContext) -> dict[str, Any]:
+    """What the caller gets back while the switch is off: only what the call says.
+
+    Nothing is read from Keycloak. ``client_id`` is shown only when the call
+    has no ``id``: with an ``id``, the ``client_id`` does not pick the client.
+    """
+    client_uuid = _text(ctx.params.get("id"))
+    return {
+        "resource": "client",
+        "id": client_uuid,
+        "client_id": _text(ctx.params.get("client_id")) if client_uuid is None else None,
+        "realm": _managed_realm(ctx),
+        "new_values": _hide(ctx, _representation(ctx)),
+        **client_secret_card_fields(ctx.params),
+    }
+
+
 async def _client_update_card(ctx: PreviewContext) -> dict[str, Any] | None:
     """Card for ``keycloak.client.update``: the client, its values now, the new values."""
+    if ctx.agent_preview and not _cards_on():
+        return _requested_client_card(ctx)
     requested = _representation(ctx)
     client_uuid, current = await _read_client(ctx)
     card: dict[str, Any] = {
@@ -232,6 +254,7 @@ async def _client_update_card(ctx: PreviewContext) -> dict[str, Any] | None:
         "client_id": _stored_client_id(current),
         "realm": _managed_realm(ctx),
         "new_values": _hide(ctx, requested),
+        **client_secret_card_fields(ctx.params),
     }
     return _add_current_values(card, ctx, current, requested)
 
@@ -276,13 +299,24 @@ def _new_object_card(resource: str) -> PreviewBuilder:
     """Card for a write that makes a client or client scope: the realm and the new values."""
 
     async def _card(ctx: PreviewContext) -> dict[str, Any] | None:
-        return {
+        card = {
             "resource": resource,
             "realm": _managed_realm(ctx),
             "new_values": _hide(ctx, _representation(ctx)),
         }
+        # Only a client write takes the reference of a client secret.
+        return {**card, **client_secret_card_fields(ctx.params)} if resource == "client" else card
 
     return _card
+
+
+#: The writes that can send a secret (class ``credential_write``). MEHO never
+#: shows the generic params echo of such an op, so its card has no switch:
+#: while the switch is off, the caller gets the card without these keys.
+_CREDENTIAL_WRITES: Final = frozenset(
+    {REALM_UPDATE_OP_ID, CLIENT_UPDATE_OP_ID, CLIENT_CREATE_OP_ID}
+)
+_PERSON_ONLY_KEYS: Final = frozenset({"current_values", "current_values_available", "grant"})
 
 
 def _register() -> None:
@@ -294,13 +328,10 @@ def _register() -> None:
         (CLIENT_SCOPE_CREATE_OP_ID, _new_object_card("client_scope")),
     ):
         register_preview_builder(op_id, with_platform_facts(op_id, builder, agent_switch=_cards_on))
-        if op_id != REALM_UPDATE_OP_ID:
+        if op_id in _CREDENTIAL_WRITES:
+            register_person_only_preview_keys(op_id, _cards_on, _PERSON_ONLY_KEYS)
+        else:
             register_preview_builder_switch(op_id, _cards_on)
 
 
 _register()
-register_person_only_preview_keys(
-    REALM_UPDATE_OP_ID,
-    _cards_on,
-    frozenset({"current_values", "current_values_available", "grant"}),
-)

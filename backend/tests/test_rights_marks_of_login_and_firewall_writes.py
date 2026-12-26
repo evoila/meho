@@ -273,6 +273,7 @@ async def _seed_grant(connector_id: str, op_id: str, target_id: uuid.UUID) -> No
                 target_id=target_id,
                 reason="fixture: standing grant",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

@@ -46,7 +46,10 @@ internal imports):
 * `wrap_untrusted_text(text)` — returns
   `BLOCK_START\nGUARD_PREFIX\n\n<neutralised text>\nBLOCK_END`.
 * `wrap_untrusted_strings(value)` — wraps every string leaf of a nested
-  dict / list and leaves other values and the shape as they are.
+  dict / list and leaves other values and the shape as they are. A dict
+  key gets no envelope, but a delimiter inside it is rewritten. If two
+  keys become equal that way, the later one gets a number, so no entry
+  is lost.
 * `VENDOR_VALUE_START` / `VENDOR_VALUE_END`, `wrap_vendor_text(text)` and
   `wrap_vendor_strings(value)` — the envelope of one free-text value of an
   operation result (see "Declared free-text fields"). `neutralise_delimiters`
@@ -242,6 +245,7 @@ only; the REST and CLI answers of the same operations do not carry it.
 | `search_operations` (ranked and exact-op mode) | `mcp/tools/operations.py::_search_operations_handler` | `summary` / `description` come from an ingested spec |
 | `search_knowledge` (search, `slug` read and history), `add_to_knowledge` when it lists similar entries, `meho://kb/{slug}`, `meho://kb/id/{entry}/revision/{revision}`, `meho://kb/id/{entry}/revisions` | `mcp/tools/knowledge.py`, `mcp/resources/kb.py`; the search answer is measured with the notice | kb slugs, metadata and wiki hits are agent- or person-written |
 | `search_memory`, `meho://memory/...` | `mcp/tools/_memory_evidence.py::_search_response` and `mcp/resources/memory.py::_render_entry`, both before the wire limit check | memory slugs and metadata are agent-written |
+| `meho://retrieve/{query}` | `mcp/resources/retrieve.py::_bounded_answer`, before the wire limit check; `body` and every text value in `doc_metadata` also get the envelope | the hits are stored knowledge and memory text |
 | `search_docs`, `ask_docs`, `read_docs`, `meho://docs/...` | `mcp/tools/docs.py`, `mcp/resources/docs.py` | ids, links and fields come from an external corpus |
 | `list_doc_collections` | `mcp/tools/doc_collections.py` | keys, vendor and products are admin-written |
 | `query_topology` (every kind) | `mcp/tools/topology.py::_query_topology_handler`; the bounded closure / history answers get it in `_topology_answer.py::_finished`, before the answer is measured against the wire ceiling | node names and `properties` are operator- or probe-written |

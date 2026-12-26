@@ -237,7 +237,10 @@ through):
   `PUT /api/v1/checks/assignment/{runner}` (`api/v1/checks.py`), which
   needs a person with the `tenant_admin` role (a service, agent or runner
   login gets 403 `human_principal_required`); a non-`safe` item gets 422
-  `assignment_op_not_safe` and nothing is stored.
+  `assignment_op_not_safe` and nothing is stored. An item whose operation
+  waits for approval on every call (its own row, or `approvals.operations` of
+  the install's or the tenant's policy file) gets 422
+  `assignment_op_requires_approval`.
 - **Edge executor** — `_screen_item` (`runner/executor.py`): re-screens the
   delivered item independently, refusing `EXCLUDED` outright and any item
   whose principal is in another tenant than its target, verifying the
@@ -423,8 +426,8 @@ Stage-3 gate** — so the write tier does not reach steady state without it.
 The revocation check is a **separate central gate** from the composed
 `evaluate_remote_write_gate` (which composes the four mechanisms; #3189 wires
 it): revocation is its own Stage-3 term, enforced live off the runner
-principal's `revoked` column, **scoped to the `remote-write` tier only** so
-the read path's coarse kill switch is untouched.
+principal's `revoked` column. The mint checks it for the `remote-write` tier
+only; the claim of a queued command checks it for every tier.
 
 - **No new mint to a revoked runner** — `mint_gateway_command`
   (`operations/gateway_commands.py`): in the `REMOTE_WRITE` branch, a DB read
@@ -432,17 +435,18 @@ the read path's coarse kill switch is untouched.
   `MintRefusalCode.RUNNER_REVOKED` **before** the composed gate, so a revoked
   runner reads the specific refusal and no command row is written. A `safe`
   mint never reaches this branch.
-- **No delivery of an already-minted write** (the materialisation half) —
-  `claim_next_command` (`gateway/queue.py`): the poll route reads the live
-  `revoked` flag off the scope-gate row (once per poll) and threads
-  `runner_revoked` into the claim, which narrows to `safety_level NOT IN
-  REMOTE_WRITE_SAFETY_LEVELS`. So a `remote-write` command minted *before*
-  revocation is never handed to the runner post-revocation (it stays
-  `pending` and expires under its capability TTL), while a queued `safe`
-  command still delivers. This needs the op's `safety_level` denormalised
-  onto the command row at mint (migration `0091`) — the same "bind at mint,
-  check at delivery without a re-lookup" discipline as `params_hash` /
-  `expires_at`.
+- **No delivery to a revoked runner** — `claim_next_command`
+  (`gateway/queue.py`): a revoked runner claims no queued command, of any
+  risk level. Each claim attempt reads the runner row again, so a revoke
+  during an open long-poll counts at the next attempt (about one second) and
+  the poll ends with 204. The read is in the transaction of the claim and
+  takes a `FOR SHARE` lock on the row, so a claim and a revoke take turns:
+  after a revoke is committed no command is handed out. The `UPDATE` that
+  hands the command out has the same condition, so this also holds on SQLite,
+  which has no row locks. The command stays
+  `pending` and expires under its TTL. A runner name with no row in the
+  tenant claims nothing either. The claim takes the lock only when there is a
+  command to hand out, so an idle poll locks nothing.
 - **At the edge** — `_screen_item` (`runner/executor.py`): the DB-free edge
   cannot itself read `revoked`, but it already fail-closes on **every**
   `remote-write` item through the unprovisioned composed gate
@@ -529,6 +533,39 @@ fails closed) and optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise); the
 unwrap timeout is fixed at 10 s. Wrapped brokering is a Vault
 feature; a Vault-free (`gsm`) deployment has no wrapped-brokering path yet.
 
+## Passwords kept at the site — `local:<name>`
+
+The decision is in `docs/decisions/satellite-write-path.md`, "Change on
+18 November 2026". The operator steps are in
+`docs-site/guides/satellite-gateway.md`, "Passwords kept at the site".
+
+- **Backend** (`connectors/_shared/local_creds.py`, kind `local` on the shared
+  credential seam). It reads one JSON file from the folder
+  `MEHO_RUNNER_LOCAL_SECRETS_DIR` and returns its fields. No connector changes:
+  `load_basic_credentials` and `load_vault_secret_data` reach it.
+- **Runner only.** It reads for an operator with `in_code_kind="runner"`, which
+  only `executor._build_operator` sets. Every other caller gets
+  `LocalSecretKeptAtSiteError`, also when the setting and the file are there.
+  The hourly topology refresh counts that error as an expected skip.
+- **No token needed.** A connector asks `credential_backend.needs_operator_token`
+  before it uses a kept login. A runner's read of a `local:` reference is the
+  one call with no person's token that may go on. A connector package that
+  still checks `operator.raw_jwt` itself refuses the call
+  (`OperatorTokenRequiredError`) until it uses this function.
+- **Fails closed.** A bad name, a link out of the folder, a file that others can
+  use, a file over 1 MiB, content that is not a JSON object, or a field with no
+  value raises `LocalSecretError`. No error text holds a value from the file.
+- **A missing file** gives the result the `error_code` `local_secret_missing`.
+  Central shows the check as `unknown` with the reason "password missing at the
+  site" (`gateway/runner_checks.py::_outcome_for`).
+- **The value stays at the site.** `executor._invoke` opens the call's list of
+  secrets, as the central dispatcher does, and takes the login secret out of the
+  answer and the error text. So a system that repeats the password does not
+  bring it into a log line, the retry spool or a post.
+- **Reads only.** A `remote-write` item with a `local:` reference is refused by
+  `screen_remote_write_credential`. An operation parameter may not name a
+  `local:` reference (`check_param_secret_ref`).
+
 ## Store-and-forward effect audit + un-reported-mint alarm — mechanism 4 (#3193)
 
 Mechanism 4 of the composed write-tier gate (decision
@@ -607,9 +644,8 @@ one-way `gateway_command.unreported_alarm_at` latch (migration `0094`) under a
 This is a **security** monitor, deliberately **distinct** from the #2501 dead-man
 switch's **liveness** flip (`gateway.runner.stale`): a runner can be perfectly
 live and still execute-but-not-report one write — the exact gap the liveness
-monitor cannot see. Gated on `GATEWAY_UNREPORTED_MINT_ENABLED` (default on),
-cadence `GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS` (default 60), registered
-in `main.lifespan` alongside the dead-man sweeper.
+monitor cannot see. It always runs, every 60 s; no setting turns it off. It is
+started in `main.lifespan` alongside the dead-man sweeper.
 
 **Residual (bounded, not eliminated).** A fully compromised runner holds its own
 genesis and can fabricate a *self-consistent* alternate chain. Tamper evidence
@@ -841,18 +877,14 @@ per flip (`method='INTERNAL'`, `path='gateway.runner.stale'`, payload
 advisory lock is a no-op or two replicas race, and make an immediate
 second tick a natural no-op.
 
-**Threshold.** `threshold_seconds = gateway_runner_stale_after_multiplier
-× GATEWAY_LONGPOLL_MAX_WAIT_SECONDS` — the multiplier (default 3) times the
-gateway queue's exported `GATEWAY_LONGPOLL_MAX_WAIT_SECONDS` (30 s), i.e. a
-default 90 s. The number is never re-hardcoded here; it is imported from the
-gateway queue package. What 90 s must clear is the runner's real idle
-cadence: the satellite runner is a sweep-then-sleep interval-tick loop
-(`runner/loop.py`) that fetches its assignment every `tick_interval_seconds`
-(#2499, default 60 s) — an authenticated request that re-stamps
-`last_seen_at` — even when idle. A runner without a verification key does not
-long-poll, so the 30 s unit is a convenient multiplicand, not the runner cadence.
-**Invariant:** keep `multiplier × GATEWAY_LONGPOLL_MAX_WAIT_SECONDS ≥ runner
-tick_interval_seconds` (90 s ≥ 60 s) or a healthy idle runner false-trips.
+**Threshold.** A runner counts as silent 90 seconds after its last request.
+The value is fixed in the code: `gateway/deadman.py::STALE_AFTER_SECONDS`,
+three times the gateway queue's `GATEWAY_LONGPOLL_MAX_WAIT_SECONDS` (30 s).
+It must stay above the time between two requests of a healthy idle runner,
+or such a runner is flagged: the runner loop (`runner/loop.py`) fetches its
+assignment every `tick_interval_seconds` (#2499, default 60 s), and each
+fetch stamps `last_seen_at`. A runner without a verification key does not
+long-poll, so the 30 s are not the pace of the runner.
 
 **Recovery is data-driven, never sweeper-driven.** The sweeper only ever
 *sets* `stale_at`. An accepted result ingestion (`POST /checks/results`
@@ -876,7 +908,8 @@ A Sensor with `runner_name = <runner>` is a check of that runner:
   items. `check_ref` is the Sensor id. `runner_op_refusal` decides whether
   the runner may run the op: an enabled, safe, handler-backed descriptor
   whose *effective* policy (`lookup_descriptor`, operator overrides applied)
-  needs no approval, that is not a safe write and not a call that waits for
+  needs no approval, that `approvals.operations` of the install's and the
+  tenant's stored policy file does not name, that is not a safe write and not a call that waits for
   a person. Else the item is dropped with a warning; hand-written items use
   the same check. An op that needs approval by a rule set after the Sensor was
   created leaves the runner's list too. Create, edit and the Dashboard file
@@ -976,7 +1009,7 @@ A Sensor with `runner_name = <runner>` is a check of that runner:
   `ConnectorAuthError`, or an `httpx.HTTPStatusError` with a status that
   `is_auth_failed_status` counts (`401`, `440`). The
   centre counts it with `checks/auth_park.py::count_auth_outcome`, like a
-  central check, pauses the Sensor at `SENSOR_AUTH_FAILURE_PARK_THRESHOLD`
+  central check, pauses the Sensor after 3 in a row (`AUTH_FAILURE_LIMIT`)
   and sends the pause mail. A paused Sensor leaves the runner's list.
 - **Time.** The time of a counted result is the central clock, read after
   the runner's row lock is held, and always later than the Sensor's
@@ -1135,11 +1168,9 @@ ORM row via `from_attributes`, so the CLI `runner-principal list` /
 `GET /api/v1/runner-principals` responses carry it too. Read-only: register
 / revoke stay on `meho runner-principal` (#2502).
 
-**Settings.** `GATEWAY_DEADMAN_ENABLED` (default `true` — that is what
-"mandatory" means: a runner cannot opt out of heartbeating because the
-stamp is a request side effect, and central enforcement is on by
-default), `GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS` (default 30),
-`GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER` (default 3).
+**Always on.** The dead-man check always runs, every 30 s, and no setting
+turns it off or changes the 90 seconds. A runner cannot opt out either,
+because the stamp is a side effect of each request.
 
 ## Runner login with a key pair made at the site
 
@@ -1367,6 +1398,34 @@ ends, plus the 30 seconds of grace time that the token check adds to `exp`. The 
 ships is 300 seconds, so with that default a token issued just before the
 revoke works for about 330 seconds. Central does not read `revoked` on each
 request.
+
+## Packages: Helm chart and compose example
+
+- **Helm chart** `deploy/charts/meho-runner/`: one Deployment and one kept
+  volume. No Service, no port. One pod with the `Recreate` strategy, because
+  two pods with one spool would run each check twice.
+- **Compose example** `deploy/linux-server/runner/`: the same settings for one
+  Linux host with Docker.
+- **The volume is mounted at `/var/lib/meho`**, the parent of the key and the
+  spool folder. On the first mount Kubernetes gives the empty top folder the
+  `fsGroup` group. With `OnRootMismatch` it then changes nothing at later
+  mounts, so the key keeps mode `0600`. The runner never changes the top
+  folder.
+- **The enrollment code** comes from a Secret that the chart does not make. The
+  reference is optional, so the pod still starts after the used Secret is
+  deleted.
+- **A private CA** goes in through `SSL_CERT_FILE`, which `httpx` and Python's
+  `ssl` read. It replaces the public CAs.
+- **Passwords kept at the site** come in through `extraVolumes`,
+  `extraVolumeMounts` and `extraEnv`; the compose example has the same two
+  lines as comments. A render test reads the values from the guide.
+- **CI.** `.github/workflows/runner-packages.yml` starts both packages against
+  `scripts/ci/runner_test_centre.py`, a stand-in for a central MEHO that takes
+  the enrollment code for one key only. The job then takes the code away and
+  starts a new pod or container, which must sign in with the kept key. The
+  render tests are in `backend/tests/test_chart_meho_runner.py`.
+- **Not there yet:** the chart is not published to a registry. Operators
+  install it from the files of a release.
 
 ## Dependencies
 

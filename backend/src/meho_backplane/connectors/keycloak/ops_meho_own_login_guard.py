@@ -79,6 +79,10 @@ from meho_backplane.connectors.keycloak.ops_user_meho_access_guard import (
     MehoAccessRefusedError,
     is_meho_login_realm,
 )
+from meho_backplane.connectors.keycloak.ops_write_client_secret import (
+    client_secret_ref_problem,
+    requested_with_secret_mark,
+)
 from meho_backplane.connectors.keycloak.ops_write_delete_lookup import (
     CLIENT_DELETE_OP,
     find_client,
@@ -537,6 +541,10 @@ def _live_connector(ctx: PreviewContext) -> Any:
 
 def _client_park_check(op_id: str) -> ParkCheck:
     async def _check(ctx: PreviewContext) -> str | None:
+        if op_id == CLIENT_UPDATE_OP:
+            problem = client_secret_ref_problem(ctx.params)
+            if problem is not None:
+                return problem
         connector = _live_connector(ctx)
         if connector is None:
             return None
@@ -548,7 +556,6 @@ def _client_park_check(op_id: str) -> ParkCheck:
             return None
         if not found.present:
             return None
-        representation = ctx.params.get("representation")
         try:
             await refuse_own_client_write(
                 connector,
@@ -558,7 +565,7 @@ def _client_park_check(op_id: str) -> ParkCheck:
                 realm,
                 found.rep,
                 named=ctx.params.get("client_id"),
-                requested=representation if isinstance(representation, dict) else None,
+                requested=requested_with_secret_mark(ctx.params),
                 refuse_unread=False,
             )
         except MehoAccessRefusedError as exc:

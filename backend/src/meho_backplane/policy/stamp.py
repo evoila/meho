@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from uuid import UUID
 
 from meho_backplane.db.models import PermissionVerdict
 
@@ -56,8 +57,10 @@ class RuleStamp:
     on a stamp the shadow kept. ``shadow`` is set only on a ``gate`` stamp:
     the evaluator's rule when its answer was another one. ``level`` is the
     level in force the policy gate decided with, for the approval card
-    (``None`` when the card keeps the level of the operation's row). It is
-    not part of the label or of :meth:`as_json`.
+    (``None`` when the card keeps the level of the operation's row).
+    ``restrictions`` are the permission restrictions the gate checked the
+    call against: each must still hold when an approval request of the call
+    is stored. Both are not part of the label or of :meth:`as_json`.
     """
 
     source: str
@@ -68,6 +71,7 @@ class RuleStamp:
     verdict: str | None = None
     shadow: RuleStamp | None = None
     level: str | None = None
+    restrictions: tuple[UUID, ...] = ()
 
     def label(self) -> str:
         """The text for ``audit_log.policy_rule``, for example ``default:person.safe (shadow)``."""

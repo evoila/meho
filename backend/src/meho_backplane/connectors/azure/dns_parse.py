@@ -178,8 +178,24 @@ def _one(record_type: str, record: object) -> dict[str, Any]:
     return _object(record, ("flags", "tag", "value"), "CAA")
 
 
+def _metadata(params: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """The metadata part of the body: nothing when the call names no metadata."""
+    if "metadata" not in params:
+        return {}
+    metadata = params["metadata"]
+    if not isinstance(metadata, dict) or not all(
+        isinstance(name, str) and name and isinstance(value, str)
+        for name, value in metadata.items()
+    ):
+        raise ValueError("metadata must be an object of names, each with a text value.")
+    return {"metadata": dict(metadata)}
+
+
 def record_set_body(params: Mapping[str, Any], record_type: str) -> dict[str, Any]:
-    """Build the ``PUT`` body from ``ttl`` and ``records``. Raises ``ValueError`` when wrong."""
+    """Build the ``PUT`` body from ``ttl``, ``records`` and ``metadata``.
+
+    Raises ``ValueError`` when one of them is wrong.
+    """
     if record_type not in WRITE_RECORD_TYPES:
         raise ValueError(f"record_type must be one of: {', '.join(WRITE_RECORD_TYPES)}.")
     ttl = params.get("ttl")
@@ -194,4 +210,4 @@ def record_set_body(params: Mapping[str, Any], record_type: str) -> dict[str, An
         properties: dict[str, Any] = {"CNAMERecord": _name_text(records[0], "cname")}
     else:
         properties = {_PROPERTY[record_type]: [_one(record_type, record) for record in records]}
-    return {"properties": {"TTL": ttl, **properties}}
+    return {"properties": {"TTL": ttl, **properties, **_metadata(params)}}

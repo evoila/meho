@@ -34,7 +34,6 @@ from cryptography.fernet import Fernet
 from pydantic import ValidationError
 
 from meho_backplane.settings import (
-    RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES,
     Settings,
     get_settings,
 )
@@ -228,6 +227,7 @@ _OTHER_SECRET_SETTINGS = (
     ("metrics_auth_token", "METRICS_AUTH_TOKEN"),
     ("corpus_service_token", "CORPUS_SERVICE_TOKEN"),
     ("web_push_vapid_private_key", "WEB_PUSH_VAPID_PRIVATE_KEY"),
+    ("otel_export_bearer_token", "OTEL_EXPORT_BEARER_TOKEN"),
 )
 
 
@@ -353,72 +353,8 @@ def test_checks_notify_suppression_window_env_override_takes_effect(
         get_settings.cache_clear()
 
 
-def test_sensor_runner_stall_after_ticks_defaults_when_env_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unset ``SENSOR_RUNNER_STALL_AFTER_TICKS`` → the 6-tick default (#2763)."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("SENSOR_RUNNER_STALL_AFTER_TICKS", raising=False)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().sensor_runner_stall_after_ticks == 6
-    finally:
-        get_settings.cache_clear()
-
-
-def test_sensor_runner_stall_after_ticks_env_override_takes_effect(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``SENSOR_RUNNER_STALL_AFTER_TICKS`` flows through ``get_settings()``.
-
-    The same inert-mapping trap the suppression-window round-trip pins:
-    ``Settings`` is a plain pydantic ``BaseModel``, so a field declared
-    without its hand-mapped env read would leave the documented watchdog
-    knob (#2763) a silent no-op.
-    """
-    _base_env(monkeypatch)
-    monkeypatch.setenv("SENSOR_RUNNER_STALL_AFTER_TICKS", "12")
-    get_settings.cache_clear()
-    try:
-        assert get_settings().sensor_runner_stall_after_ticks == 12
-    finally:
-        get_settings.cache_clear()
-
-
-def test_result_handle_max_spill_rows_defaults_when_env_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unset ``RESULT_HANDLE_MAX_SPILL_ROWS`` → the 10000 field default."""
-    _base_env(monkeypatch)
-    monkeypatch.delenv("RESULT_HANDLE_MAX_SPILL_ROWS", raising=False)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().result_handle_max_spill_rows == 10000
-    finally:
-        get_settings.cache_clear()
-
-
-def test_result_handle_max_spill_rows_env_override_takes_effect(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``RESULT_HANDLE_MAX_SPILL_ROWS`` flows through ``get_settings()``.
-
-    Regression guard for the wiring gap where the field was declared on
-    :class:`Settings` but never read from the environment, so the
-    documented operator override was a silent no-op and the 10000 default
-    always won.
-    """
-    _base_env(monkeypatch)
-    monkeypatch.setenv("RESULT_HANDLE_MAX_SPILL_ROWS", "250000")
-    get_settings.cache_clear()
-    try:
-        assert get_settings().result_handle_max_spill_rows == 250000
-    finally:
-        get_settings.cache_clear()
-
-
 # ---------------------------------------------------------------------------
-# #3639 — dedicated result-cache store URL, password, and writer gate
+# #3639 — dedicated result-cache store URL and password
 # ---------------------------------------------------------------------------
 
 
@@ -426,7 +362,6 @@ def _clear_result_cache_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "RESULT_CACHE_REDIS_URL",
         "RESULT_CACHE_REDIS_PASSWORD",
-        "RESULT_CACHE_WRITER_ENABLED",
         "BROADCAST_REDIS_URL",
         "BROADCAST_REDIS_PASSWORD",
     ):
@@ -436,7 +371,7 @@ def _clear_result_cache_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_result_cache_falls_back_to_broadcast_store_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unset ``RESULT_CACHE_REDIS_URL`` → broadcast URL and password, writer off."""
+    """Unset ``RESULT_CACHE_REDIS_URL`` → broadcast URL and password."""
     _base_env(monkeypatch)
     _clear_result_cache_env(monkeypatch)
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379/0")
@@ -447,7 +382,6 @@ def test_result_cache_falls_back_to_broadcast_store_when_unset(
         assert s.result_cache_redis_url == s.broadcast_redis_url
         assert s.result_cache_redis_password is not None
         assert s.result_cache_redis_password.get_secret_value() == "bc-pass"
-        assert s.result_cache_writer_enabled is False
     finally:
         get_settings.cache_clear()
 
@@ -455,18 +389,16 @@ def test_result_cache_falls_back_to_broadcast_store_when_unset(
 def test_result_cache_env_overrides_take_effect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A set URL uses its own password (not the broadcast one) and the gate parses."""
+    """A set URL uses its own password (not the broadcast one)."""
     _base_env(monkeypatch)
     _clear_result_cache_env(monkeypatch)
     monkeypatch.setenv("BROADCAST_REDIS_PASSWORD", "bc-pass")
     monkeypatch.setenv("RESULT_CACHE_REDIS_URL", "redis://result-cache.test:6379/0")
-    monkeypatch.setenv("RESULT_CACHE_WRITER_ENABLED", "true")
     get_settings.cache_clear()
     try:
         s = get_settings()
         assert s.result_cache_redis_url == "redis://result-cache.test:6379/0"
         assert s.result_cache_redis_password is None
-        assert s.result_cache_writer_enabled is True
     finally:
         get_settings.cache_clear()
     monkeypatch.setenv("RESULT_CACHE_REDIS_PASSWORD", "rc-pass")
@@ -938,7 +870,7 @@ def test_vault_check_runner_role_blank_normalises_to_none(
 def test_result_query_bounds_default_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unset → the documented defaults (500 rows / 256 KB / 10 s / 4 / 4 / 0).
+    """Unset → the documented defaults (4 / 0).
 
     ``Settings`` is a plain ``BaseModel``, so a field only reads its env var
     if ``get_settings`` hand-maps it. This pins that each knob's default flows
@@ -946,27 +878,15 @@ def test_result_query_bounds_default_when_unset(
     """
     _base_env(monkeypatch)
     for var in (
-        "RESULT_QUERY_MAX_OUTPUT_ROWS",
-        "RESULT_QUERY_MAX_OUTPUT_BYTES",
-        "RESULT_QUERY_TIMEOUT_SECONDS",
-        "RESULT_QUERY_EXECUTOR_WORKERS",
         "RESULT_QUERY_TENANT_CONCURRENCY",
         "RESULT_QUERY_RATE_PER_MINUTE",
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES",
     ):
         monkeypatch.delenv(var, raising=False)
     get_settings.cache_clear()
     try:
         settings = get_settings()
-        assert settings.result_query_max_output_rows == 500
-        assert settings.result_query_max_output_bytes == 262144
-        assert settings.result_query_timeout_seconds == 10
-        assert settings.result_query_executor_workers == 4
         assert settings.result_query_tenant_concurrency == 4
         assert settings.result_query_rate_per_minute == 0
-        assert settings.result_complete_response_wire_max_bytes == 262144
-        assert settings.result_query_response_wire_max_bytes == 2097152
     finally:
         get_settings.cache_clear()
 
@@ -981,25 +901,13 @@ def test_result_query_bounds_read_from_env(
     the constructed ``Settings``.
     """
     _base_env(monkeypatch)
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_ROWS", "250")
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "131072")
-    monkeypatch.setenv("RESULT_QUERY_TIMEOUT_SECONDS", "9")
-    monkeypatch.setenv("RESULT_QUERY_EXECUTOR_WORKERS", "8")
     monkeypatch.setenv("RESULT_QUERY_TENANT_CONCURRENCY", "2")
     monkeypatch.setenv("RESULT_QUERY_RATE_PER_MINUTE", "120")
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", "65536")
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "524288")
     get_settings.cache_clear()
     try:
         settings = get_settings()
-        assert settings.result_query_max_output_rows == 250
-        assert settings.result_query_max_output_bytes == 131072
-        assert settings.result_query_timeout_seconds == 9
-        assert settings.result_query_executor_workers == 8
         assert settings.result_query_tenant_concurrency == 2
         assert settings.result_query_rate_per_minute == 120
-        assert settings.result_complete_response_wire_max_bytes == 65536
-        assert settings.result_query_response_wire_max_bytes == 524288
     finally:
         get_settings.cache_clear()
 
@@ -1007,13 +915,7 @@ def test_result_query_bounds_read_from_env(
 @pytest.mark.parametrize(
     "field",
     [
-        "result_query_max_output_rows",
-        "result_query_max_output_bytes",
-        "result_query_timeout_seconds",
-        "result_query_executor_workers",
         "result_query_tenant_concurrency",
-        "result_complete_response_wire_max_bytes",
-        "result_query_response_wire_max_bytes",
     ],
 )
 def test_result_query_bounds_reject_non_positive(field: str) -> None:
@@ -1025,56 +927,6 @@ def test_result_query_bounds_reject_non_positive(field: str) -> None:
             vault_addr="https://vault.test",
             database_url="sqlite+aiosqlite:///:memory:",
             **{field: 0},
-        )
-
-
-@pytest.mark.parametrize("value", [1, 64, RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES - 1])
-def test_complete_response_ceiling_below_floor_is_rejected(value: int) -> None:
-    """A ceiling the completed-operation receipt cannot fit fails at startup (#3641)."""
-    with pytest.raises(ValidationError, match="receipt of a completed operation"):
-        Settings(
-            keycloak_issuer_url="https://keycloak.test/realms/meho",
-            keycloak_audience="meho-backplane",
-            vault_addr="https://vault.test",
-            database_url="sqlite+aiosqlite:///:memory:",
-            result_complete_response_wire_max_bytes=value,
-        )
-
-
-def test_complete_response_ceiling_at_floor_is_accepted() -> None:
-    settings = Settings(
-        keycloak_issuer_url="https://keycloak.test/realms/meho",
-        keycloak_audience="meho-backplane",
-        vault_addr="https://vault.test",
-        database_url="sqlite+aiosqlite:///:memory:",
-        result_complete_response_wire_max_bytes=RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES,
-    )
-    assert settings.result_complete_response_wire_max_bytes == 2048
-
-
-@pytest.mark.parametrize(("value", "expected"), [(None, 16777216), ("4096", 4096)])
-def test_result_handle_max_record_bytes_default_and_override(
-    monkeypatch: pytest.MonkeyPatch, value: str | None, expected: int
-) -> None:
-    _base_env(monkeypatch)
-    if value is None:
-        monkeypatch.delenv("RESULT_HANDLE_MAX_RECORD_BYTES", raising=False)
-    else:
-        monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", value)
-    get_settings.cache_clear()
-    try:
-        assert get_settings().result_handle_max_record_bytes == expected
-    finally:
-        get_settings.cache_clear()
-
-
-@pytest.mark.parametrize("value", [0, -1])
-def test_result_handle_max_record_bytes_rejects_nonpositive_values(value: int) -> None:
-    """The per-record bound is always positive in validated settings."""
-    with pytest.raises(ValidationError):
-        Settings(
-            **_settings_kwargs("sqlite+aiosqlite:///:memory:"),
-            result_handle_max_record_bytes=value,
         )
 
 

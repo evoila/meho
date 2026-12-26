@@ -35,6 +35,12 @@ class ApprovalSettings(BaseModel):
         this time; after it the challenge is void and the person clicks
         Approve again. Default ``120`` (two minutes), from 30 to 600. Set
         via ``APPROVAL_PRESENCE_TOUCH_VALID_SECONDS``.
+    approval_batch_max_lines:
+        How many steps of one change one passkey touch may approve as a
+        shown list. Default ``50``, from 1 to 50: never more than 50. A
+        longer list is split by the person. Lists work only with
+        ``APPROVAL_PRESENCE_TOUCH=required``. Set via
+        ``APPROVAL_BATCH_MAX_LINES``.
     approval_presence_touch:
         Whether a console approve of a ``dangerous`` or ``destructive``
         request also runs a passkey touch (#6215). ``off`` (the default):
@@ -109,16 +115,6 @@ class ApprovalSettings(BaseModel):
         the tool has no text about this and refuses the input. The
         measurement that must come before it goes on is tracked in
         evoila/meho#6803. Env ``MCP_OWN_REQUEST_STATUS``.
-    mcp_run_approved_request:
-        Off by default. When on, ``call_operation`` on MCP takes
-        ``run_approved_request``: the one who asked for an operation whose
-        answer has a field only the caller gets runs the approved request
-        once, and only they get the answer
-        (:mod:`meho_backplane.mcp.tools._call_operation_run_approved`). When
-        off, the tool has no text about this and refuses the input; the
-        answer of such a call names the command line and REST ways. The
-        issue "measure the MCP input that runs an approved call, then decide
-        its default" tracks the measurement. Env ``MCP_RUN_APPROVED_REQUEST``.
     mcp_approval_exit_code:
         Off by default. When on, the ``resume_outcome`` of an approval on the
         MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has
@@ -173,14 +169,6 @@ class ApprovalSettings(BaseModel):
         Env ``REDIRECT_ON_CHANGE_RESULT``.
     """
 
-    # G11.2-T6 #819 — grant-expiry sweeper knobs. ``GRANT_EXPIRY_ENABLED``
-    # follows the same opt-out shape as ``MEMORY_EXPIRY_ENABLED``.
-    # ``GRANT_EXPIRY_TICK_INTERVAL_SECONDS`` defaults to 300 (5 minutes)
-    # so a change-window elevation expires within one tick of its nominal
-    # end time — much tighter than the 24-hour memory-expiry cadence because
-    # elevation windows are typically hours, not days.
-    grant_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
-    grant_expiry_enabled: bool = True
     # Test mode for a test install: the named robot login approves in the
     # console, and no fresh sign-in is asked from it. Both read at boot only.
     yolo_mode: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -190,6 +178,8 @@ class ApprovalSettings(BaseModel):
     # #6215 -- does a console approve of a dangerous or destructive
     # request also run a passkey touch? off | observe.
     approval_presence_touch: str = "off"
+    # How many steps one touch may approve as a shown list; never over 50.
+    approval_batch_max_lines: int = Field(default=50, ge=1, le=50)
     # #6218 -- per-person limits on approval steps, on every install:
     # started touches per window, and decision calls (approve, reject,
     # decide) per 60 seconds. 0 turns a limit off.
@@ -208,23 +198,13 @@ class ApprovalSettings(BaseModel):
     # approval. The default TTL is the single knob -- there is deliberately
     # no per-op TTL policy (substrate minimalism, #1177). The periodic
     # sweeper (``operations.approval_expiry``) drives
-    # ``expire_stale_requests`` per tenant on its own cadence; gated on
-    # APPROVAL_EXPIRY_ENABLED so an operator running an external sweep does
-    # not double-expire, and the 300s (5 min) default cadence matches the
-    # sibling GRANT_EXPIRY sweeper so a just-past-deadline row leaves the
-    # pending view within one tick.
+    # ``expire_stale_requests`` per tenant every 5 minutes.
     approval_default_ttl_seconds: int = Field(default=14 * 24 * 3600, ge=60)
-    approval_expiry_enabled: bool = True
-    approval_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
-    # #5026 -- an approved run that started and stored no result after this
-    # many minutes is listed for operators to check ("outcome unknown").
-    approval_outcome_unknown_after_minutes: int = Field(default=15, ge=1, le=1440)
     # An approved secret reveal runs only when the person who asked fetches
     # the value, once, and only within this many seconds after the approval
     # (``operations.approved_reveal``).
     approval_reveal_fetch_window_seconds: int = Field(default=900, ge=60, le=86400)
     mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    mcp_run_approved_request: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_same_call_reuse: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     approval_retry_own_audit_row: bool = Field(default=True, json_schema_extra=AGENT_FACING)
@@ -269,12 +249,6 @@ def _chatops_hosts_env() -> tuple[tuple[str, str, str], ...]:
 def approval_env() -> dict[str, Any]:
     """Read the fields of :class:`ApprovalSettings` from the environment."""
     return env_kwargs(
-        grant_expiry_tick_interval_seconds=int(
-            os.environ.get("GRANT_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
-        ),
-        grant_expiry_enabled=parse_bool_env(
-            os.environ.get("GRANT_EXPIRY_ENABLED", "true"),
-        ),
         # Test mode is off unless YOLO_MODE is set; the boot step in
         # ``meho_backplane.yolo_mode`` refuses an empty robot login.
         yolo_mode=parse_bool_env(os.environ.get("YOLO_MODE", "false")),
@@ -286,6 +260,7 @@ def approval_env() -> dict[str, Any]:
         # #6215 -- the passkey touch of a console approve: off | observe.
         approval_presence_touch=os.environ.get("APPROVAL_PRESENCE_TOUCH", "").strip().lower()
         or "off",
+        approval_batch_max_lines=_whole_number_env("APPROVAL_BATCH_MAX_LINES", 50),
         # #6218 -- per-person limits on approval steps.
         approval_touch_start_limit=_whole_number_env("APPROVAL_TOUCH_START_LIMIT", 10),
         approval_touch_window_seconds=_whole_number_env("APPROVAL_TOUCH_WINDOW_SECONDS", 60),
@@ -300,25 +275,12 @@ def approval_env() -> dict[str, Any]:
         approval_chatops_private_ranges=tuple(
             _tenant_entries_env("APPROVAL_CHATOPS_PRIVATE_RANGES")
         ),
-        # #2322 — approval-TTL default + sweeper knobs.
+        # #2322 — approval-TTL default.
         approval_default_ttl_seconds=int(
             os.environ.get("APPROVAL_DEFAULT_TTL_SECONDS", str(14 * 24 * 3600)),
         ),
-        approval_expiry_enabled=parse_bool_env(
-            os.environ.get("APPROVAL_EXPIRY_ENABLED", "true"),
-        ),
-        approval_expiry_tick_interval_seconds=int(
-            os.environ.get("APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS", "300"),
-        ),
-        # #5026 -- when a started run with no result counts as outcome unknown.
-        approval_outcome_unknown_after_minutes=int(
-            os.environ.get("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", "15"),
-        ),
         mcp_own_request_status=parse_bool_env(
             os.environ.get("MCP_OWN_REQUEST_STATUS"),
-        ),
-        mcp_run_approved_request=parse_bool_env(
-            os.environ.get("MCP_RUN_APPROVED_REQUEST"),
         ),
         mcp_approval_exit_code=parse_bool_env(
             os.environ.get("MCP_APPROVAL_EXIT_CODE"),

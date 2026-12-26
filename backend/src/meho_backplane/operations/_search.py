@@ -70,7 +70,7 @@ from meho_backplane.operations._search_call_hints import required_param_names
 from meho_backplane.operations._search_typed_first import TYPED_KINDS
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.operations.switch_params import visible_parameter_schema
-from meho_backplane.retrieval.embedding import get_embedding_service
+from meho_backplane.retrieval.embedding import get_embedding_service, query_text
 from meho_backplane.retrieval.retriever import CANDIDATE_LIMIT, RRF_K
 
 if TYPE_CHECKING:
@@ -403,7 +403,7 @@ async def _hybrid_search_pg(
     """
     installed = sorted(installed_connector_package_names())
     left_out_keys = left_out_sql_keys()
-    query_embedding = await get_embedding_service().encode_one(query)
+    query_embedding = await get_embedding_service().encode_one(query_text(query))
     embedding_literal = "[" + ", ".join(f"{x:.7f}" for x in query_embedding) + "]"
 
     bm25_result = await session.execute(
@@ -493,7 +493,9 @@ async def _hybrid_search_fallback(
     if not rows:
         return []
     try:
-        query_embedding: list[float] | None = await get_embedding_service().encode_one(query)
+        query_embedding: list[float] | None = await get_embedding_service().encode_one(
+            query_text(query)
+        )
     except Exception:
         # Embedding service unavailable in this test context. Fall back
         # to substring-only ranking; test fixtures supply summaries that

@@ -26,8 +26,8 @@ shows it unprompted today — see
 - `CHECKS_ADVISORY_EXTRAS_KEY = "checks_alert_advisory"` — the extras
   key, sibling of `broadcast.target_advisory.ADVISORY_EXTRAS_KEY`
   (`target_activity_advisory`, #2550).
-- `settings.checks_alert_advisory_window_minutes` — dedupe window,
-  default `30`, `ge=0`; `0` disables the feature before any I/O.
+- `WINDOW_MINUTES` — the time in which one caller hears about one
+  Dashboard state at most once: 30 minutes, fixed.
 
 ## Control flow
 
@@ -35,9 +35,6 @@ shows it unprompted today — see
 _dispatch.reduce_answer._reduce_and_audit_success(...)   # after audit + broadcast
   → build_target_activity_advisory(...)     # 2550 fragment (write-gated)
   → build_checks_alert_advisory(operator)   # this fragment (all classes)
-      [gate — returns {} without any I/O when:]
-        · settings.checks_alert_advisory_window_minutes == 0
-      [otherwise:]
         → SELECT id, name, last_rollup_state FROM check_dashboards
           WHERE tenant_id = :t AND last_rollup_state IN
           ('degraded','critical')            # check_dashboard_tenant_idx

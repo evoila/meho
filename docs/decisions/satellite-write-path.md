@@ -219,5 +219,6 @@ credential for each work item. The rest of this record stands.
   The password for an approved change at a site is decided before that work
   starts. No change runs at a site until then.
 - **Status of the code.** The `local:<name>` reference and the runner's
-  read of the site folder are planned. They are not in the code yet. The
-  signed-item parts listed on line 4 are in the code.
+  read of the site folder are in the code, for reads. No change uses a
+  password of the site folder. The signed-item parts listed on line 4 are in
+  the code.

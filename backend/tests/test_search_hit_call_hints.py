@@ -33,7 +33,8 @@ from meho_backplane.api.v1 import operations as operations_api
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.mcp.registry import get_tool, tool_for_settings
+from meho_backplane.mcp.registry import get_tool
+from meho_backplane.mcp.tools._search_call_hints_schema import call_hints_schema_for_settings
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._search_call_hints import (
@@ -236,7 +237,7 @@ def test_output_schema_always_includes_call_hints(monkeypatch: pytest.MonkeyPatc
     get_settings.cache_clear()
     registered = get_tool("search_operations")
     assert registered is not None
-    definition = tool_for_settings(registered[0], _operator())
+    definition = call_hints_schema_for_settings(registered[0])
     assert definition.outputSchema is not None
     ranked, exact = definition.outputSchema["oneOf"]
     assert set(ranked["properties"]["hits"]["items"]["properties"]) >= CALL_HINT_FIELDS
@@ -315,7 +316,7 @@ def test_switch_on_output_schema_names_the_fields(monkeypatch: pytest.MonkeyPatc
     _switch_on(monkeypatch)
     registered = get_tool("search_operations")
     assert registered is not None
-    definition = tool_for_settings(registered[0], _operator())
+    definition = call_hints_schema_for_settings(registered[0])
     assert definition.outputSchema is not None
     ranked, exact = definition.outputSchema["oneOf"]
     hit_properties = ranked["properties"]["hits"]["items"]["properties"]

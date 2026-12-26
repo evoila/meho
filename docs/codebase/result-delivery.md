@@ -25,9 +25,8 @@ numbers and the telemetry rules.
 **What it is.** Result handles hold the full rows of a large result for
 one TTL (default 3600 s). They can live in their own Valkey 9.x instance,
 the chart subchart `result-cache`. This store is off by default
-(`resultCache.enabled: false` and `resultCache.writerEnabled: false` in
-`deploy/charts/meho/values.yaml`). While the writer is off, new handles go
-to the broadcast Valkey; reads check the result cache first, then the
+(`resultCache.enabled: false` in `deploy/charts/meho/values.yaml`). While
+it is off, new handles go to the broadcast Valkey; reads check the result cache first, then the
 broadcast Valkey (Valkey 9.x is the store chosen in
 ADR 0005; see [`devops.md`](devops.md) and [`broadcast.md`](broadcast.md)).
 Its `valkey.conf` sets an explicit `maxmemory` (chart
@@ -48,14 +47,14 @@ refused write as "rows not stored": the call still returns its inline
 sample, and the handle says the rows cannot be read
 (`reason=result_store_unavailable`).
 
-**Moving to it safely (reader-first).** Reads check the new `v2` key on
-the result cache first, then the old key on the broadcast store. Writes
-move only when `RESULT_CACHE_WRITER_ENABLED` is turned on, after every
-backplane replica runs the reader code. The steps are in
+**Moving to it safely.** Reads check the `v2` key on the result cache
+first, then the old key on the broadcast store. Writes always use the `v2`
+key on the result cache, or on the broadcast store when the install has no
+result cache. The details are in
 [`result-spill.md`](result-spill.md#dedicated-result-cache-store-3639).
 
 **Record size cap.** One stored record is capped at
-`RESULT_HANDLE_MAX_RECORD_BYTES` (default 16 MiB) when it is written. A
+16 MiB (`MAX_RECORD_BYTES`, fixed) when it is written. A
 read checks the same cap **before** it decodes anything
 (`ResultHandleStore.fetch_record`). Older code capped rows only, so an
 old record can be larger. Such a record is a miss: the caller gets the
@@ -67,8 +66,7 @@ returned.
 ## Bounded executor for result reads
 
 **What it is.** Every result read (paging, query, and `path` read) runs
-on a dedicated thread pool, `RESULT_QUERY_EXECUTOR_WORKERS` threads
-(default 4). The code is in `operations/result_read_admission.py` and
+on a dedicated pool of 4 threads (`EXECUTOR_WORKERS`, fixed). The code is in `operations/result_read_admission.py` and
 `operations/result_query.py`.
 
 **Admission comes first.** A read must pass three checks before the
@@ -83,8 +81,8 @@ store is read. A refused read makes no Valkey `GET`.
 MCP answers a refused read with the recoverable rate-limited error and a
 `retry_after_seconds`. REST answers `429` with `Retry-After`.
 
-**One deadline for the whole read.** `RESULT_QUERY_TIMEOUT_SECONDS`
-(default 10) covers the store `GET` and the whole worker job: decode,
+**One deadline for the whole read.** A limit of 10 seconds
+(`answer_limits.QUERY_SECONDS`) covers the store `GET` and the whole worker job: decode,
 shaping, and the wire check. When it passes, the caller gets a
 recoverable timeout error at once, and a running DuckDB query is
 interrupted.
@@ -102,21 +100,25 @@ in the benchmark table below.
 There are two kinds of size checks. Shaping budgets run before encoding
 and cut the work down. Wire ceilings run last, on the encoded response.
 
-| Check | Setting (default) | Applies to | When over |
+The sizes are fixed in the code (`answer_limits.py`), so an agent sees the
+same part of a large answer on every install.
+
+| Check | Value (constant in `answer_limits.py`) | Applies to | When over |
 |---|---|---|---|
-| Inline sample budget | `JSONFLUX_SAMPLE_BYTE_BUDGET` (4096) | Sample rows on a reduced response | Fewer sample rows |
-| Rows budget | `RESULT_QUERY_MAX_OUTPUT_ROWS` (500), `RESULT_QUERY_MAX_OUTPUT_BYTES` (256 KiB) | `rows` of a read | `output_too_large` error |
-| Completed-call wire ceiling | `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (256 KiB, at least 2048) | A finished `call_operation` (also the stored result of an async run); a `search_memory` response; a `query_topology` answer (it names `delivery_cap` in its `completeness`) | `delivery="partial"` or `"unavailable"` |
-| Knowledge search wire ceiling | `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` (same value) | A `search_knowledge` response | lowest-ranked hits left out, `delivery="partial"`, `omitted_hits` |
-| Read wire ceiling | `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES` (2 MiB) | A `result_query` response; a Memory selected read (`meho://memory/id/{document_uuid}`) | `output_too_large` with `delivery=unavailable` |
+| Inline sample budget | 4096 bytes (`SAMPLE_BYTES`) | Sample rows on a reduced response | Fewer sample rows |
+| Rows budget | 500 rows (`QUERY_ROWS`), 256 KiB (`QUERY_BYTES`) | `rows` of a read | `output_too_large` error |
+| Completed-call wire ceiling | 256 KiB (`COMPLETE_ANSWER_WIRE_BYTES`) | A finished `call_operation` (also the stored result of an async run); a `search_memory` response; a `query_topology` answer (it names `delivery_cap` in its `completeness`) | `delivery="partial"` or `"unavailable"` |
+| Knowledge search wire ceiling | 256 KiB (`COMPLETE_ANSWER_WIRE_BYTES`) | A `search_knowledge` response | lowest-ranked hits left out, `delivery="partial"`, `omitted_hits` |
+| Read wire ceiling | 2 MiB (`QUERY_WIRE_BYTES`) | A `result_query` response; a Memory selected read (`meho://memory/id/{document_uuid}`) | `output_too_large` with `delivery=unavailable` |
 
 **Measured on the real encoder.** Both wire ceilings use
 `measure_delivered_wire_bytes` (`operations/delivery_budget.py`). An MCP
-`tools/call` result goes on the wire twice: as the JSON text block (a JSON
+`tools/call` result goes on the wire once, as the JSON text block (a JSON
 string inside the JSON-RPC body, so quotes and non-ASCII characters are
-escaped again) and as `structuredContent`. The function runs the same
-encoders the transport runs and adds the lengths. It counts bytes, not
-tokens.
+escaped again). The function runs the same encoders the transport runs. For
+a tool that declares an `outputSchema` it adds a second copy of the
+result, as when MEHO also sent `structuredContent`. So the ceilings are on
+the safe side. It counts bytes, not tokens.
 
 The text block that is sent is compact JSON (no space after `,` and
 `:`). The ceilings still count the text with those spaces, as
@@ -124,10 +126,8 @@ The text block that is sent is compact JSON (no space after `,` and
 sent, and the ceilings decide exactly as they did before the text became
 compact: the same search hits fit, and the same results are `partial`.
 A `resources/read` text block still has the spaces, so for a Memory read
-the count is exact. `sent_wire_bytes` gives the real size in each mode.
-The ceilings count both copies also for a session that asked for
-`?results=structured` (see [`mcp.md`](mcp.md)), so every session gets the
-same result.
+the count is exact. `sent_wire_bytes` gives the real size of a
+`tools/call` result.
 
 **Delivery states of a completed call.** The operation already ran, so
 its status stays `ok`:
@@ -215,10 +215,10 @@ else `keep`. Decode time and heap depend on the machine.
 | Setting | Current default | Needed | Recommended | Action | Basis |
 |---|---:|---:|---:|---|---|
 | `resultCache.maxmemory` | 805,306,368 | 687,865,856 | 738,197,504 | keep | 32 records at the cap (20971520 bytes each in Valkey) + baseline |
-| `RESULT_REDUCTION_MAX_DECODED_BYTES` | 67,108,864 | 27,700,166 | 50,331,648 | keep | payload that fills the 16777216-byte record cap x 1.25 |
-| `RESULT_REDUCTION_MAX_NODES` | 2,000,000 | 2,126,026 | 2,750,000 | raise | payload that fills the 16777216-byte record cap x 1.25 |
-| `RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES` | 262,144 | 22,687 | 65,536 | lower | largest completed response x 1.25 |
-| `RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES` | 2,097,152 | 1,038,460 | 1,310,720 | keep | largest full read page x 1.25 |
+| `AdmissionGuard.max_decoded_bytes` | 67,108,864 | 27,700,166 | 50,331,648 | keep | payload that fills the 16777216-byte record cap x 1.25 |
+| `AdmissionGuard.max_nodes` | 2,000,000 | 2,126,026 | 2,750,000 | raise | payload that fills the 16777216-byte record cap x 1.25 |
+| `COMPLETE_ANSWER_WIRE_BYTES` | 262,144 | 22,687 | 65,536 | lower | largest completed response x 1.25 |
+| `QUERY_WIRE_BYTES` | 2,097,152 | 1,038,460 | 1,310,720 | keep | largest full read page x 1.25 |
 
 | Profile | Rows stored | Record bytes | Cache bytes | Nodes | Decoded bytes | Depth | Page rows | Page bytes | Page wire | Completed wire | Decode heap | Decode ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -258,7 +258,7 @@ Peak heap for 4 parallel decodes of the largest record: 212,287,304 bytes.
   profiles measured. A page of other text needs its own measurement.
 - **Worker memory.** Decoding one 16 MiB record takes about 53 MB of
   Python heap; four parallel decodes peak at about 212 MB. Size the
-  backplane pod memory for `RESULT_QUERY_EXECUTOR_WORKERS` times that.
+  backplane pod memory for that: at most 4 decodes run at once.
 - **Worker time.** Decoding a full 16 MiB record took under half a
   second, well inside the 10 s deadline.
 

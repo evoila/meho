@@ -248,7 +248,6 @@ async def _mark_other_high_risk() -> None:
 def _narrow_profile(monkeypatch: pytest.MonkeyPatch, connector: str) -> None:
     """The MCP profile of the one who asked: its connector list holds *connector* only."""
     profiles = {_NARROW: {"tools": "operate", "connectors": [connector], "read_only": False}}
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
     get_settings.cache_clear()
     reset_dispatcher_caches()

@@ -236,7 +236,7 @@ A site connects its company login system (an OpenID Connect server such as
 authentik, Entra ID, Okta or ADFS) with the values in
 `coreKeycloak.companyLogin`. People then log in on the company login page,
 with its own second login step, and come back with a MEHO token from
-Keycloak. MEHO still trusts only Keycloak, so the backplane needs no change.
+Keycloak. MEHO still trusts only Keycloak.
 Service accounts stay in Keycloak.
 
 Keycloak's identity broker does the work. The company login sends people
@@ -249,7 +249,8 @@ stage (`core/company_login.py`, `ensure_company_login`) does this, in order:
 2. **Provider.** Keycloak reads the discovery document itself
    (`POST identity-provider/import-config` with `fromUrl`), so it uses its
    own trusted CAs, including `caBundle`. The stage refuses a company login
-   that publishes no signing keys (`jwks_uri`). It then creates or updates
+   that publishes no signing keys (`jwks_uri`), and one whose addresses are
+   not allowed (see "The addresses" below). It then creates or updates
    one OpenID Connect provider: PKCE S256, signature check with the
    published keys, sync mode FORCE, "trust email" off, the first-login flow
    `first broker login` (Keycloak's default, so a company user is never
@@ -261,8 +262,14 @@ stage (`core/company_login.py`, `ensure_company_login`) does this, in order:
    address, the saved addresses stay, so an upgrade that turns
    `autoRedirect` off works while the company login is down. "Cannot be
    read" covers an error reply from Keycloak and a request to Keycloak that
-   times out while Keycloak waits for the company login.
-3. **Group rules.** One "Advanced Claim to Group" mapper
+   times out while Keycloak waits for the company login. The saved addresses
+   are checked too. An address that is not allowed stops the Job, also for a
+   login that works now, and Keycloak does not get the client secret again.
+   Nothing in Keycloak changes, so people still log in the old way until the
+   address is fixed.
+3. **The mark.** Everyone the company login creates gets the realm role
+   `meho-company-login-<alias>` (see "A company person's own password").
+4. **Group rules.** One "Advanced Claim to Group" mapper
    (`oidc-advanced-group-idp-mapper`, sync mode FORCE) per `groupMap` line,
    named `meho-group-<company group>`. It puts the person into the MEHO
    group when the `groupsClaim` field holds the company group. With FORCE,
@@ -279,7 +286,7 @@ stage (`core/company_login.py`, `ensure_company_login`) does this, in order:
    note when the people are out. So a run that stops in the middle of the
    cleanup, for example on a timeout, finishes it at the next run and
    nobody keeps an old group.
-4. **Auto-redirect.** With `autoRedirect: true`, the "Identity Provider
+5. **Auto-redirect.** With `autoRedirect: true`, the "Identity Provider
    Redirector" step of the realm's browser login flow gets the company
    login as its default (config alias `meho-company-login-redirect`), so
    Keycloak never shows its own login page. With `false`, that default is
@@ -291,8 +298,57 @@ stage (`core/company_login.py`, `ensure_company_login`) does this, in order:
    company login. Its output line is `auto-redirect (meho approval
    touch): ...`.
 
+**A company person's own password.** Every person in Keycloak can
+open the account page and set a password or a passkey, also one whom the
+company login created. Keycloak has no switch per person against that. With
+such a password the person would get in after the company turned their
+account off. So MEHO refuses it (`core/company_login_people.py`,
+`auth/company_login_claim.py`):
+
+- A mapper on the client scope `roles` writes the login that a session came
+  through into the claim `meho_login_via`.
+- A mapper on the provider gives the role `meho-company-login-<alias>` to
+  each person the company login creates. Its sync mode is IMPORT, so a local
+  account that links itself does not get the role.
+- A token with the role and without the matching `meho_login_via` gets 403
+  `company_login_required` on every door that takes a person's token: REST,
+  `/mcp` and the console.
+
+People from before the mark get the role from the stage at the next upgrade.
+A linked person who already has a password, a passkey or a directory account
+is left alone, because Keycloak does not say whether that is a local admin or
+a company person. The Job's output names them (`check these people: ...`).
+For a company person, delete the password and the passkeys in Keycloak and
+run the upgrade again. To make a company person a local one, take the role
+away from them and unlink the company login: while the link is there and the
+person has no password yet, the next upgrade gives the role back.
+
+**The addresses.** `core/company_login_address.py` checks the
+discovery address and the addresses in the discovery document before
+Keycloak saves them. All of them must be `https://`. Those that Keycloak
+calls itself (discovery, token, user info, keys, token check) must also be
+public or on the install's list of trusted networks, `config.targetSsrfAllowlist`
+([target-ssrf-guard.md](target-ssrf-guard.md)). The chart gives the Job the
+same list as the backplane when the company login is on. The addresses that
+only the browser opens may be private. A name that does not resolve is
+refused, so the Job also stops while the DNS name of the company login is
+gone. Keycloak looks a name up again later, so a DNS record that changes
+after the check is not caught.
+
+**Turning it off** (`turn_off_company_login`) takes the company login's
+people out of their MEHO groups and ends their logins. These are the people
+who are linked to it and the people with the mark, because a person can
+remove the link on the account page. Keycloak's `logout` keeps an offline
+login, and a token renewed in the same second still works after it. So the
+stage also removes each client's consent and offline login
+(`DELETE users/{id}/consents/{clientId}`).
+
 What is not done:
 
+- A customer's own Keycloak gets no mark. The stage runs only with the
+  built-in one.
+- A changed `companyLogin.alias` makes a new provider with a new role. The
+  people of the old one stay marked for the old one.
 - Turning `companyLogin.enabled` off does not remove the provider. The
   stage then does not touch the company login at all. On install forms 1
   and 2, `meho-host company-login off` disables the provider
@@ -363,7 +419,9 @@ and groups with `manage-users`.
   a running realm (see "The sign-in look").
 - `backend/src/meho_backplane/core/company_login.py` — the company login:
   `CompanyLoginPlan` (the `company_login` part of the plan, only rendered
-  when on) and `ensure_company_login`.
+  when on) and `ensure_company_login`. `core/company_login_people.py` marks
+  the people and signs them out; `core/company_login_address.py` checks the
+  addresses.
 - `backend/src/meho_backplane/core/company_login_host.py` — the same steps
   for `meho-host company-login`, run in the core pod.
   `core/company_login_audit.py` writes its audit rows.
@@ -659,7 +717,8 @@ nothing.
   realm from before the approval sign-in flow gets the flow from the
   stage, and that with the company login as the default the approval
   sign-in of `meho-cli-approve` still asks for the password and the
-  one-time code at Keycloak, and its token passes MEHO's approval check.
+  one-time code at Keycloak, and its token passes MEHO's approval check. It
+  also proves that MEHO refuses a password a company person set.
 
 ## References
 

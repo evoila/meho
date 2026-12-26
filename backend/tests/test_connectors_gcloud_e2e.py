@@ -753,6 +753,7 @@ async def test_gcloud_e2e_all_ops_have_op_id_registered() -> None:
         "gcloud.storage.buckets.update_settings",
         "gcloud.storage.buckets.read",
         "gcloud.storage.buckets.access.add",
+        "gcloud.storage.buckets.access.remove",
         "gcloud.iam.service_accounts.create",
     }
     registered_op_ids = {op.op_id for op in GCLOUD_OPS}

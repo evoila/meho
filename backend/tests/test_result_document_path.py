@@ -32,6 +32,7 @@ import pytest
 from pydantic import ValidationError
 
 import meho_backplane.operations.result_query as rq
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.result_handle_store import (
     ResultHandleStore,
@@ -272,8 +273,7 @@ async def test_document_over_the_record_cap_is_not_stored(
     redis: _FakeRedis,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", "5000")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.connectors.result_handle_store.MAX_RECORD_BYTES", 5000)
     payload = {"blob": "q" * 20_000, "name": "big"}
 
     reduced, handle = await _document_handle(result_reducer_cls, store, payload)
@@ -663,8 +663,7 @@ async def test_rationale_does_not_promise_a_path_read_the_store_dropped(
     kept beside them. The drill-in rationale must say so instead of naming a
     ``path`` read that fails.
     """
-    monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", "2000")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.connectors.result_handle_store.MAX_RECORD_BYTES", 2000)
     reducer = result_reducer_cls(store=store)
     payload = {
         "stdout": [{"line": f"l{i}"} for i in range(60)],
@@ -718,8 +717,7 @@ async def test_path_read_of_another_operators_document_is_not_found(
 async def test_path_read_over_the_output_budget_is_recoverable(
     store: ResultHandleStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "64")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 64)
     handle_id = await _seed_document(store, {"big": {"w": "w" * 500}})
 
     with pytest.raises(ResultQueryOutputTooLargeError, match="Point `path`"):
@@ -735,8 +733,7 @@ async def test_large_text_value_is_read_in_parts(
     store: ResultHandleStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A text over the budget comes back part by part, each inside the budget."""
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "1000")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 1000)
     config = "".join(f"<line n='{i}'>{'x' * 20}</line>\n" for i in range(200))
     handle_id = await _seed_document(store, {"config_xml": config, "size": len(config)})
 
@@ -827,8 +824,7 @@ async def test_text_part_is_cut_on_escaped_json_bytes(
     store: ResultHandleStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The budget measures JSON text: a part full of escapes is cut shorter."""
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "100")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 100)
     text = "\n" * 300  # each newline is two bytes of JSON text
     handle_id = await _seed_document(store, {"text": text})
 
@@ -842,8 +838,7 @@ async def test_text_part_is_cut_on_escaped_json_bytes(
 async def test_budget_too_small_for_one_character_is_refused(
     store: ResultHandleStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("RESULT_QUERY_MAX_OUTPUT_BYTES", "2")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_BYTES", 2)
     handle_id = await _seed_document(store, {"text": "abc"})
 
     with pytest.raises(ResultQueryOutputTooLargeError, match="Point `path`"):

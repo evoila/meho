@@ -39,8 +39,9 @@ const touchHelp = "When MEHO needs a passkey touch for a dangerous or " +
 	"plus one minute, then prints how the request ended. It exits non-zero " +
 	"when the request was not approved: it was rejected, someone else " +
 	"decided it, or the link ended. With --no-wait (one id only) it prints " +
-	"the link and exits. With several ids and with --in-order, each such " +
-	"request gets its own link, in order. Safe and caution requests keep " +
+	"the link and exits. With several ids and with --in-order, one link can " +
+	"approve all of them (see below); else each such request gets its own " +
+	"link, in order. Safe and caution requests keep " +
 	"the approval sign-in."
 
 // touchPollInterval is how long approve waits between two reads of a

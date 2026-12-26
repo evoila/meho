@@ -593,7 +593,15 @@ async def _run_step(
     reason: str,
     confirmed: uuid.UUID | None,
     session_id: uuid.UUID,
+    amend_auth: _routes.AmendApprovalAuth | None = None,
+    result_wait_seconds: float | None = None,
 ) -> None:
+    """Approve and run one step; what happened is on *step*.
+
+    A list approved with one touch (:mod:`.approval_list`) passes
+    *amend_auth*, which puts its proof on the approve, and a longer
+    *result_wait_seconds* for a run that the waiting requester does.
+    """
     row = step.row
     if row.status == ApprovalRequestStatus.APPROVED.value:
         _settle_approved_step(step)
@@ -606,7 +614,9 @@ async def _run_step(
         step.outcome = "waiting"
         return
 
-    approved = await _approve_step(operator, step, reason=reason, session_id=session_id)
+    approved = await _approve_step(
+        operator, step, reason=reason, session_id=session_id, amend_auth=amend_auth
+    )
     if approved is None:
         return
     # The step is approved now: say so when it was the person's own change
@@ -643,7 +653,7 @@ async def _run_step(
             result_waiting_for_requester(approved).extras["next_step"],
         )
     elif status == "already_resumed":
-        await _wait_for_stored_result(step)
+        await _wait_for_stored_result(step, wait_seconds=result_wait_seconds)
     elif (getattr(result, "extras", None) or {}).get("execution_outcome") == UNCERTAIN_OUTCOME:
         step.outcome, step.detail = (
             "stopped",
@@ -656,7 +666,12 @@ async def _run_step(
 
 
 async def _approve_step(
-    operator: Operator, step: _Step, *, reason: str, session_id: uuid.UUID
+    operator: Operator,
+    step: _Step,
+    *,
+    reason: str,
+    session_id: uuid.UUID,
+    amend_auth: _routes.AmendApprovalAuth | None = None,
 ) -> ApprovalRequest | None:
     """Approve *step*; on a refusal say why on the step and return ``None``."""
     try:
@@ -667,7 +682,8 @@ async def _approve_step(
             reason=reason,
             # A passkey touch of this step that could not start in the
             # approval window goes on the audit row of this approve too.
-            amend_auth=failed_start_note(session_id, step.row.id, tenant_id=operator.tenant_id),
+            amend_auth=amend_auth
+            or failed_start_note(session_id, step.row.id, tenant_id=operator.tenant_id),
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
@@ -719,17 +735,18 @@ def _stop_on_run_status(step: _Step, status: object, error: object, extras: obje
     step.outcome, step.detail = "stopped", f"{ended}. {_ONE_USE}"
 
 
-async def _wait_for_stored_result(step: _Step) -> None:
+async def _wait_for_stored_result(step: _Step, *, wait_seconds: float | None = None) -> None:
     """Wait for the result of a step the waiting requester is running.
 
     ``already_resumed`` only says another caller claimed the run. The run
     may still be going, and it may fail. So the step counts as done only
     when the stored result on the row says ``ok``. A failed result stops
-    the run. No result within ``_RESULT_WAIT_SECONDS`` also stops it: the
+    the run. No result within *wait_seconds* (``_RESULT_WAIT_SECONDS``
+    when ``None``) also stops it: the
     outcome is unknown, and the steps after it may depend on it.
     """
     row = step.row
-    deadline = asyncio.get_running_loop().time() + _RESULT_WAIT_SECONDS
+    deadline = asyncio.get_running_loop().time() + (wait_seconds or _RESULT_WAIT_SECONDS)
     while True:
         async with get_sessionmaker()() as db_session:
             fresh = await get_request(db_session, tenant_id=row.tenant_id, request_id=row.id)

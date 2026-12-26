@@ -42,10 +42,10 @@ for example the handoff of ``secret.handoff.export``), asked without
 one other entry (:func:`run_approved_call_for_requester`): approving runs
 nothing, and the one who asked sends the same call once more with
 ``run_approved_request`` (``POST /api/v1/operations/call``,
-``meho operation call --approval <id>``, or MCP ``call_operation`` with
-``MCP_RUN_APPROVED_REQUEST`` on). A hosted agent run that still waits runs
-it in its wait. It runs once, under the login of the one who asked, and the
-whole answer goes only to them. Each try writes one
+``meho operation call --approval <id>``, or MCP ``call_operation``). A
+hosted agent run that still waits runs it in its wait. It runs once, under
+the login of the one who asked, and the whole answer goes only to them.
+Each try writes one
 ``approval.requester_run`` audit row that names the request. Every stored
 copy of the answer holds the fixed mark in place of the caller-only field.
 The stored request decides the way: a request stored with
@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.operator import PrincipalKind, is_human_principal
 from meho_backplane.connectors.schemas import OperationResult
@@ -659,7 +660,7 @@ async def _refuse_answer_over_limit(
     """The fixed receipt when the answer of a ``call`` run is over the response size limit.
 
     The limit is the one of every ``call_operation`` answer, on MCP and on
-    REST (``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES``). Over it, no part of
+    REST (``answer_limits.COMPLETE_ANSWER_WIRE_BYTES``). Over it, no part of
     the answer goes out: the receipt keeps ``status``, ``op_id``,
     ``audit_id`` and ``delivery="unavailable"``, with no handle, the two
     sizes and one ``next_step``. The try
@@ -668,7 +669,7 @@ async def _refuse_answer_over_limit(
     """
     from meho_backplane.operations.delivery_budget import measure_call_operation_bytes
 
-    limit = get_settings().result_complete_response_wire_max_bytes
+    limit = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
     if result.status != "ok":
         return None
     size = measure_call_operation_bytes(result)

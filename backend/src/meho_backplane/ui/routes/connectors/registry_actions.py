@@ -11,8 +11,8 @@ handler in-process** (the ``forms_router.py`` pattern) so the UI write
 and the Bearer-API write share one validation + state-machine +
 audit code path -- never an HTTP call back to ``/api/v1``.
 
-Route inventory (all ``tenant_admin``-gated server-side via
-:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`):
+Route inventory (all need a person who is a ``tenant_admin``, server-side via
+:func:`~meho_backplane.ui.routes.connectors.operator.resolve_human_admin_or_403`):
 
 * ``GET  /ui/connectors/registry/{connector_id}/enable``        -- confirm modal.
 * ``POST /ui/connectors/registry/{connector_id}/enable``        -- enable submit.
@@ -85,7 +85,7 @@ from meho_backplane.operations.ingest import (
 )
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import resolve_human_admin_or_403
 from meho_backplane.ui.routes.connectors.registry_list import render_registry_row
 from meho_backplane.ui.templating import get_templates
 
@@ -101,7 +101,7 @@ _CONNECTOR_ID_MAX = 256
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_session_dep = Depends(require_ui_session)
-_require_admin_dep = Depends(resolve_operator_or_403)
+_require_admin_dep = Depends(resolve_human_admin_or_403)
 
 
 def _validate_connector_id(connector_id: str) -> None:

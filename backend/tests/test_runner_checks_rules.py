@@ -25,7 +25,11 @@ import meho_backplane.checks.investigate as inv
 import meho_backplane.gateway.deadman as deadman
 import meho_backplane.gateway.runner_checks as runner_checks
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.checks.auth_park import AUTH_FAILED_ERROR_CODE, AUTH_PARK_REASON
+from meho_backplane.checks.auth_park import (
+    AUTH_FAILED_ERROR_CODE,
+    AUTH_FAILURE_LIMIT,
+    AUTH_PARK_REASON,
+)
 from meho_backplane.checks.dashboard_schemas import DashboardMemberView
 from meho_backplane.checks.runner_binding import SensorRunnerBindingError
 from meho_backplane.checks.schemas import SensorCreate, SensorRead
@@ -463,7 +467,7 @@ async def test_refused_logins_on_the_runner_pause_the_check(
         body.update(result=None, error="ConnectorAuthError: 401", error_code=AUTH_FAILED_ERROR_CODE)
         return body
 
-    for _ in range(get_settings().sensor_auth_failure_park_threshold):
+    for _ in range(AUTH_FAILURE_LIMIT):
         _post(client, _RUNNER_A_ID, "runner-a", refused_login())
 
     row = await _sensor(sensor_id)

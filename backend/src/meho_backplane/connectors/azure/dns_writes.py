@@ -373,12 +373,12 @@ async def upsert_card(ctx: PreviewContext) -> dict[str, Any] | None:
     card: dict[str, Any] = {
         "resource": "azure_dns_record_set",
         "current": _card(record_type, group, zone, name, current),
-        "proposed": {key: proposed[key] for key in ("ttl", "values")},
+        "proposed": {key: proposed[key] for key in ("ttl", "values", "metadata")},
         "mode": "create only" if etag is None else "change the version with this etag",
         "replaces": (
-            "A change replaces the whole record set: the TTL and the values above are "
-            "written, and anything on the current record set that is not listed under "
-            "proposed (for example metadata) is dropped."
+            "A change replaces the whole record set: the TTL, the values and the metadata "
+            "listed under proposed are written, and anything else on the current record set "
+            "is dropped. When proposed shows no metadata, the current metadata is dropped too."
         ),
     }
     if etag is not None and current is not None:

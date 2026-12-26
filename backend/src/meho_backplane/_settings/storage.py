@@ -75,12 +75,13 @@ class StorageSettings(BaseModel):
         :class:`~meho_backplane.retrieval.embedding.EmbeddingService`
         binds to (G0.4-T2 #259). Default ``BAAI/bge-small-en-v1.5`` —
         384-dim, Apache-2.0, English-optimised, matches v0.1-spec
-        L391's chosen model. Operators on non-English tenancies can
-        swap via ``RETRIEVAL_EMBEDDING_MODEL`` to another fastembed-
-        supported identifier. The ``documents.embedding`` column is
-        hard-pinned to ``vector(384)`` by migration ``0003``, so only a
-        model with 384 dimensions fits. **A model change also needs
-        ``python -m meho_backplane.retrieval.reembed``**: stored vectors
+        L391's chosen model. Operators on non-English tenancies can swap via
+        ``RETRIEVAL_EMBEDDING_MODEL``. The supported choice for more than one
+        language is ``intfloat/multilingual-e5-small``. The
+        ``documents.embedding`` column is hard-pinned to ``vector(384)`` by
+        migration ``0003``, so only a model with 384 dimensions fits. **A
+        model change also needs ``python -m
+        meho_backplane.retrieval.reembed``**: stored vectors
         stay from the old model until it has run, and until then
         searches compare new question vectors with old vectors. MEHO
         logs ``embedding_model_mismatch`` at start while they differ.
@@ -189,21 +190,13 @@ class StorageSettings(BaseModel):
         Connection URL for the dedicated result-cache Valkey that holds
         result-handle rows, apart from the broadcast store. Env
         ``RESULT_CACHE_REDIS_URL``. When unset, :func:`get_settings` uses
-        ``broadcast_redis_url`` (and its password), so reads and writes stay
-        on the broadcast store until the result-cache pod is deployed. Same
+        ``broadcast_redis_url`` (and its password), so results are stored in
+        the broadcast store. Same
         scheme rules as ``broadcast_redis_url``.
     result_cache_redis_password:
         Optional ``requirepass`` for the result-cache store. Env
         ``RESULT_CACHE_REDIS_PASSWORD`` (chart secretKeyRef). ``None`` means
         no auth.
-    result_cache_writer_enabled:
-        Writer gate for the result-cache move. ``False`` (default): new
-        result handles are written to the broadcast store under the old key.
-        ``True``: they are written to the result-cache store under the
-        ``meho:reshandle:v2`` keys. Reads always check the result-cache store
-        first and then the broadcast store, so turn this on only after every
-        backplane replica runs that reader code. Env
-        ``RESULT_CACHE_WRITER_ENABLED``.
     memory_user_default_ttl_days:
         Default time-to-live for user-scoped (``kind="memory-user"``)
         memory entries, in days. G5.2-T2 (#624) consumes this on the
@@ -339,10 +332,6 @@ class StorageSettings(BaseModel):
         (status and outcome) and says the answer was removed. The audit log
         is not touched. Default 30. ``0`` keeps stored answers for ever.
         Set via ``OPERATION_RESULT_RETENTION_DAYS``. Read once per run.
-    spaces_enabled:
-        Off by default. Turns on spaces (who owns which system inside a
-        tenant, :mod:`meho_backplane.spaces`). The tables always exist; with
-        this off, nothing in an install changes. Env ``SPACES_ENABLED``.
     """
 
     #: Test-only: when True, the start fails on purpose right after the
@@ -369,10 +358,13 @@ class StorageSettings(BaseModel):
         default=BAKED_MODEL_CACHE_DIR,
         min_length=1,
     )
-    # #6785 -- how many index groups the meaning half of the search looks
-    # into. 0 sets nothing and keeps the server default (1). Above 0, the
-    # vector query sets ``ivfflat.probes`` for its own transaction.
-    retrieval_ivfflat_probes: int = Field(default=0, ge=0, le=100, json_schema_extra=AGENT_FACING)
+    # #6785 -- how many of the 100 index groups the meaning half of the search
+    # looks into; the vector query sets ``ivfflat.probes`` for its own
+    # transaction. 100 (default) reads all groups, so the list is complete
+    # also on an index that was built on an empty table, as every new install
+    # has. A lower number is faster on a very large store but can miss
+    # entries. 0 sets nothing and keeps the server default (1).
+    retrieval_ivfflat_probes: int = Field(default=100, ge=0, le=100, json_schema_extra=AGENT_FACING)
     # L8 + L14 (#101) — root the server-side kb bulk-ingest is confined
     # to. The ingest ``directory`` argument is resolved (symlinks
     # followed) and rejected unless it lands within this root, so a
@@ -409,14 +401,11 @@ class StorageSettings(BaseModel):
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: SecretStr | None = None
-    result_cache_writer_enabled: bool = Field(default=False)
     memory_user_default_ttl_days: int = Field(default=7, ge=1, le=365)
     memory_expiry_tick_interval_seconds: int = Field(default=86400, ge=60, le=86400)
     memory_expiry_enabled: bool = True
     # Weekly knowledge upkeep and its report (lessons/upkeep.py).
     knowledge_upkeep_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # Spaces (spaces/); see the docstring.
-    spaces_enabled: bool = False
     # G9.3-T6 #858 — topology history retention prune knobs. ``days=0`` is
     # the opt-out sentinel ("keep forever"); ``enabled=False`` skips the
     # background task entirely. The two flags are deliberately distinct
@@ -539,7 +528,7 @@ def storage_env() -> dict[str, Any]:
             "RETRIEVAL_MODEL_CACHE_DIR",
             BAKED_MODEL_CACHE_DIR,
         ),
-        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "0")),
+        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "100")),
         kb_ingest_root=os.environ.get(
             "KB_INGEST_ROOT",
             "/opt/meho/kb-ingest",
@@ -561,9 +550,6 @@ def storage_env() -> dict[str, Any]:
         request_usage_retention_days=request_usage_retention_days,
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,
-        result_cache_writer_enabled=parse_bool_env(
-            os.environ.get("RESULT_CACHE_WRITER_ENABLED", "false"),
-        ),
         memory_user_default_ttl_days=int(
             os.environ.get("MEMORY_USER_DEFAULT_TTL_DAYS", "7"),
         ),
@@ -576,7 +562,6 @@ def storage_env() -> dict[str, Any]:
         knowledge_upkeep_enabled=parse_bool_env(
             os.environ.get("KNOWLEDGE_UPKEEP_ENABLED", "false"),
         ),
-        spaces_enabled=parse_bool_env(os.environ.get("SPACES_ENABLED", "false")),
         topology_history_retention_days=int(
             os.environ.get("TOPOLOGY_HISTORY_RETENTION_DAYS", "90"),
         ),

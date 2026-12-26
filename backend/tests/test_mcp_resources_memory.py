@@ -33,12 +33,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.mcp.resources.memory import _memory_entry_handler
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.memory.schemas import MemoryScope
 from meho_backplane.memory.service import MemoryService
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import (
     BLOCK_END,
     BLOCK_START,
@@ -713,8 +713,7 @@ async def test_resources_read_over_wire_limit_is_refused_not_cut(
     row = await MemoryService().remember(
         op, scope=MemoryScope.USER_TENANT, body="long note " * 500, slug="long-note"
     )
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "4096")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 4096)
 
     body = _read(client, f"meho://memory/id/{row.id}")
     assert "result" not in body

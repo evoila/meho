@@ -52,7 +52,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Final, Literal
 
 import structlog
@@ -70,6 +70,7 @@ __all__ = [
     "TOUCH_LEVEL_ACR",
     "WEB_FRESH_SIGN_IN_REMEDIATION",
     "ApprovalAuth",
+    "ApprovalListMark",
     "TouchBinding",
     "TouchPresence",
     "approval_method",
@@ -188,6 +189,21 @@ class TouchBinding:
 
 
 @dataclass(frozen=True)
+class ApprovalListMark:
+    """The place of one approve in a list that one passkey touch approved.
+
+    ``hash`` is the hash of the list the person saw
+    (:func:`meho_backplane.operations.approval_lists.compute_list_hash`),
+    ``position`` the place of the request in it (1 is the first) and
+    ``count`` the number of its lines.
+    """
+
+    hash: str
+    position: int
+    count: int
+
+
+@dataclass(frozen=True)
 class ApprovalAuth:
     """The proof of one approve: where it came from and which sign-in it used.
 
@@ -217,6 +233,9 @@ class ApprovalAuth:
     ``test_mode_robot`` is ``True`` when the robot login of test mode
     (``YOLO_MODE``) decided in the web console
     (:func:`test_mode_robot_auth`). The audit row says so.
+
+    ``approval_list`` is set only when one touch approved a shown list: the
+    hash of the list and the place of this request in it.
     """
 
     channel: ApprovalChannel
@@ -228,6 +247,7 @@ class ApprovalAuth:
     binding: TouchBinding | None = None
     presence_observe: Mapping[str, str] | None = None
     test_mode_robot: bool = False
+    approval_list: ApprovalListMark | None = None
 
     def sign_in_key(self, sub: str) -> str:
         """A short hash that names one sign-in of *sub*.
@@ -256,6 +276,8 @@ class ApprovalAuth:
             payload["binding"] = self.binding.audit_payload()
         if self.presence_observe is not None:
             payload["presence_observe"] = dict(self.presence_observe)
+        if self.approval_list is not None:
+            payload["list"] = asdict(self.approval_list)
         return payload
 
 

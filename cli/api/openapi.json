@@ -38,7 +38,7 @@
           "health"
         ],
         "summary": "Ready",
-        "description": "Readiness probe with deploy-time feature-gate visibility.\n\nThe verdict comes from :func:`readiness_snapshot` with the default\nwindow (:data:`DEFAULT_READINESS_TTL_S`): the probes run at most once\nper window, and every call inside it reads the cached verdict. The\nprobes do live network calls, and ``/ready`` needs no login, so a\ncaller must not be able to make them run on every call.\n``features`` is added per call, never cached.\n\nThe body depends on the ``METRICS_AUTH_TOKEN`` guard.\nWhen the token is unset, no caller gets the ``features`` block unless\n``METRICS_ALLOW_UNAUTHENTICATED`` is on. When it is set, only a caller\nwith the matching bearer token gets the ``features`` block; every other\ncaller (for example a kubelet\nreadiness probe, which cannot send a header from a Secret) gets just\n``status`` + ``checks`` with the same 200 / 503 status code. ``/ready``\nnever answers 401. See\n:func:`~meho_backplane.metrics_access.has_metrics_access`.\n\nReturns 200 with\n``{\"status\": \"ready\", \"checks\": [...], \"features\": {...}}`` when\nat least one probe is registered and every probe reports ``ok``.\nReturns 503 with\n``{\"status\": \"not_ready\", \"checks\": [...], \"features\": {...}}``\notherwise \u2014 including the fail-closed empty-registry case at the\nchassis stage. The empty case is handled explicitly because\n``all([])`` is vacuously ``True`` in Python, which would otherwise\nflip the chassis to \"ready\" with zero evidence.\n\nThe ``features`` block (G0.14-T7 #1148) enumerates the four gated\nfeatures and their configured-vs-missing-env state. It is emitted\non **both** branches \u2014 the operator's \"is this deploy correctly\nwired?\" question is independent of the probe-registry verdict.\nSee :func:`meho_backplane.features.build_features_block` for the\nblock's shape and the audit table in\n``docs/codebase/error-message-shape.md`` for why this surface\nexists (signals 16, 17).\n\nOnce the pod got its stop signal (#5024), ``/ready`` answers 503 with\n``{\"status\": \"draining\", \"checks\": []}`` and runs no probe, so no new\ntraffic is sent to a pod that is stopping.",
+        "description": "Readiness probe with deploy-time feature-gate visibility.\n\nThe verdict comes from :func:`readiness_snapshot` with the default\nwindow (:data:`DEFAULT_READINESS_TTL_S`): the probes run at most once\nper window, and every call inside it reads the cached verdict. The\nprobes do live network calls, and ``/ready`` needs no login, so a\ncaller must not be able to make them run on every call.\n``features`` is added per call, never cached.\n\nThe body depends on the ``METRICS_AUTH_TOKEN`` guard.\nWhen the token is unset, no caller gets the ``features`` block unless\n``METRICS_ALLOW_UNAUTHENTICATED`` is on. When it is set, only a caller\nwith the matching bearer token gets the ``features`` block; every other\ncaller (for example a kubelet\nreadiness probe, which cannot send a header from a Secret) gets just\n``status`` + ``checks`` with the same 200 / 503 status code. ``/ready``\nnever answers 401. See\n:func:`~meho_backplane.metrics_access.has_metrics_access`.\n\nReturns 200 with\n``{\"status\": \"ready\", \"checks\": [...], \"features\": {...}}`` when\nat least one probe is registered and every probe reports ``ok``.\nReturns 503 with\n``{\"status\": \"not_ready\", \"checks\": [...], \"features\": {...}}``\notherwise \u2014 including the fail-closed empty-registry case at the\nchassis stage. The empty case is handled explicitly because\n``all([])`` is vacuously ``True`` in Python, which would otherwise\nflip the chassis to \"ready\" with zero evidence.\n\nThe ``features`` block (G0.14-T7 #1148) enumerates the four gated\nfeatures and their configured-vs-missing-env state. It is emitted\non **both** branches \u2014 the operator's \"is this deploy correctly\nwired?\" question is independent of the probe-registry verdict.\nSee :func:`meho_backplane.features.build_features_block` for the\nblock's shape and the audit table in\n``docs/codebase/error-message-shape.md`` for why this surface\nexists (signals 16, 17).\n\nThe ``otel_export`` block has the same guard as ``features``. It is the\nstate of the export to an OpenTelemetry collector, read from memory\n(:func:`meho_backplane.otel_export.export_status`). It has no part in\nthe verdict: the collector holds a copy only, so MEHO is ready without it.\n\nOnce the pod got its stop signal (#5024), ``/ready`` answers 503 with\n``{\"status\": \"draining\", \"checks\": []}`` and runs no probe, so no new\ntraffic is sent to a pod that is stopping.",
         "operationId": "ready_ready_get",
         "responses": {
           "200": {
@@ -12513,7 +12513,7 @@
           "checks"
         ],
         "summary": "Put Assignment",
-        "description": "Replace runner *runner*'s assignment document (a person with ``tenant_admin``).\n\nValidates every authored item before storing; a failing item is a\nstructured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``\n/ ``assignment_op_not_safe``) and nothing is written.",
+        "description": "Replace runner *runner*'s assignment document (a person with ``tenant_admin``).\n\nValidates every authored item before storing; a failing item is a\nstructured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``\n/ ``assignment_op_not_safe`` / ``assignment_op_requires_approval``) and\nnothing is written.",
         "operationId": "put_assignment_api_v1_checks_assignment__runner__put",
         "parameters": [
           {
@@ -14282,6 +14282,114 @@
         }
       }
     },
+    "/api/v1/approvals/lists": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Make Approval List Link",
+        "description": "The console link of one passkey touch for the steps of one change.\n\nThe link approves nothing. The person opens it, checks the steps and the\nmatch code, and touches the passkey. MEHO then approves and runs the\nsteps one after the other, and stops at the first that does not end OK.\n\nHTTP status codes:\n\n* 200: the link, the match code and the steps of the list.\n* 403: not a person, or a role that may not decide approvals.\n* 404: a request of ``ids`` or ``exclude`` is not a request of this\n  tenant, or an ``exclude`` id does not wait in this change.\n* 409: no list. ``detail.detail`` is ``touch_not_required`` (the setting\n  is not ``required``, or no step is ``dangerous`` or ``destructive``:\n  approve as before), ``list_no_passkey``, ``list_empty``,\n  ``list_too_long``, ``list_not_one_change`` or ``list_refused``.\n  ``detail.message`` says why, ``detail.left_out`` names the steps.\n* 429: too many touch links in a short time. See ``Retry-After``.\n* 503: MEHO could not check something, so it made no link.",
+        "operationId": "make_approval_list_link_api_v1_approvals_lists_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalListBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListLinkView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/lists/{list_id}": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Show Approval List",
+        "description": "How the list goes, step by step.\n\nWhen the person took steps out on the console page, the answer is about\nthe new list: ``list_id`` and ``lines`` are those of the new one.\n\n404 when there is no such list, or another person made it. 409\n``list_step_missing`` when a step of the list is not stored any more.",
+        "operationId": "show_approval_list_api_v1_approvals_lists__list_id__get",
+        "parameters": [
+          {
+            "name": "list_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "List Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListRunView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "tags": [
@@ -14364,11 +14472,11 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "List only approved requests whose outcome MEHO does not know and that nobody marked as checked: the result says 'uncertain', or the latest run started more than APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES (default 15) ago and stored no result. When true, 'status' is ignored. Defaults to false.",
+              "description": "List only approved requests whose outcome MEHO does not know and that nobody marked as checked: the result says 'uncertain', or the latest run started more than 15 minutes ago and stored no result. When true, 'status' is ignored. Defaults to false.",
               "default": false,
               "title": "Outcome Unknown"
             },
-            "description": "List only approved requests whose outcome MEHO does not know and that nobody marked as checked: the result says 'uncertain', or the latest run started more than APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES (default 15) ago and stored no result. When true, 'status' is ignored. Defaults to false."
+            "description": "List only approved requests whose outcome MEHO does not know and that nobody marked as checked: the result says 'uncertain', or the latest run started more than 15 minutes ago and stored no result. When true, 'status' is ignored. Defaults to false."
           },
           {
             "name": "authorization",
@@ -21701,7 +21809,7 @@
             }
           },
           "403": {
-            "description": "Operator is not a tenant_admin. The re-probe verb is tenant_admin-only, mirroring the ``/api/v1/targets/{name}/probe`` REST route's posture.",
+            "description": "The caller is not a tenant_admin, or is not a person (``human_principal_required``).",
             "content": {
               "text/html": {}
             }
@@ -31921,6 +32029,275 @@
         "title": "ApprovalExpiredReason",
         "description": "Why an ``expired`` request expired (#5030).\n\nRead off the row, never stored, like :class:`ApprovalResultState`.\n\n* :attr:`DEADLINE_PASSED` -- the request waited past ``expires_at``\n  without a decision.\n* :attr:`RELEASE_CHANGED` -- MEHO started with a different release\n  while the request waited (:func:`expire_older_release_requests`).\n  Only this path expires a request before its deadline, so an\n  ``expired`` row with ``decided_at < expires_at`` is this case."
       },
+      "ApprovalListBody": {
+        "properties": {
+          "work_ref": {
+            "type": "string",
+            "nullable": true,
+            "title": "Work Ref",
+            "description": "The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused."
+          },
+          "ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "nullable": true,
+            "title": "Ids",
+            "description": "The requests of the list. All must belong to one change ticket."
+          },
+          "exclude": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Exclude",
+            "description": "Waiting requests of the change to leave out. Only with work_ref."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ApprovalListBody",
+        "description": "POST body: the steps of the list, as a change ticket or as request ids."
+      },
+      "ApprovalListGroupView": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "target": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target"
+          },
+          "risk_level": {
+            "type": "string",
+            "title": "Risk Level"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "removes": {
+            "type": "string",
+            "nullable": true,
+            "title": "Removes",
+            "description": "What the previews say is removed, for example vm."
+          }
+        },
+        "type": "object",
+        "required": [
+          "op_id",
+          "connector_id",
+          "risk_level",
+          "count"
+        ],
+        "title": "ApprovalListGroupView",
+        "description": "The steps with the same operation, target, risk level and kind of removed object."
+      },
+      "ApprovalListLineView": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "approval_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Approval Request Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "connector_id": {
+            "type": "string",
+            "title": "Connector Id"
+          },
+          "target": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target"
+          },
+          "risk_level": {
+            "type": "string",
+            "title": "Risk Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "approval_request_id",
+          "op_id",
+          "connector_id",
+          "risk_level"
+        ],
+        "title": "ApprovalListLineView",
+        "description": "One step of the list."
+      },
+      "ApprovalListLinkView": {
+        "properties": {
+          "list_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "List Id"
+          },
+          "touch_url": {
+            "type": "string",
+            "title": "Touch Url",
+            "description": "The path of the console page of the list, on the same server."
+          },
+          "match_code": {
+            "type": "string",
+            "title": "Match Code",
+            "description": "The 6 characters the console page shows for this list."
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds",
+            "description": "How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS)."
+          },
+          "list_hash": {
+            "type": "string",
+            "title": "List Hash",
+            "description": "SHA-256 over the steps and the summary."
+          },
+          "work_ref": {
+            "type": "string",
+            "title": "Work Ref"
+          },
+          "destructive": {
+            "type": "integer",
+            "title": "Destructive",
+            "description": "How many steps delete something. With any, only a phone can approve the list."
+          },
+          "more_waiting": {
+            "type": "integer",
+            "title": "More Waiting",
+            "description": "Waiting steps of the change that did not fit into this list."
+          },
+          "summary": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListGroupView"
+            },
+            "type": "array",
+            "title": "Summary"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListLineView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "list_id",
+          "touch_url",
+          "match_code",
+          "expires_in_seconds",
+          "list_hash",
+          "work_ref",
+          "destructive",
+          "more_waiting",
+          "summary",
+          "lines"
+        ],
+        "title": "ApprovalListLinkView",
+        "description": "Response for ``POST /api/v1/approvals/lists``."
+      },
+      "ApprovalListRunView": {
+        "properties": {
+          "list_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "List Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "ended",
+              "running",
+              "done",
+              "stopped"
+            ],
+            "title": "State",
+            "description": "waiting: no touch yet. ended: the link was not used in time. running, done: the steps run, or all ran OK. stopped: see stopped_at and detail; the steps after it were not approved."
+          },
+          "stopped_at": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Stopped At"
+          },
+          "detail": {
+            "type": "string",
+            "nullable": true,
+            "title": "Detail"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalListStepView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "list_id",
+          "state",
+          "lines"
+        ],
+        "title": "ApprovalListRunView",
+        "description": "Response for ``GET /api/v1/approvals/lists/{list_id}``."
+      },
+      "ApprovalListStepView": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "approval_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Approval Request Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "result_state": {
+            "type": "string",
+            "nullable": true,
+            "title": "Result State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "approval_request_id",
+          "op_id",
+          "status"
+        ],
+        "title": "ApprovalListStepView",
+        "description": "How one step of the list stands now."
+      },
       "ApprovalRequestStatus": {
         "type": "string",
         "enum": [
@@ -35436,26 +35813,10 @@
             "nullable": true,
             "title": "Custom Description"
           },
-          "safety_level": {
-            "type": "string",
-            "nullable": true,
-            "title": "Safety Level"
-          },
-          "requires_approval": {
-            "type": "string",
-            "nullable": true,
-            "title": "Requires Approval"
-          },
           "is_enabled": {
             "type": "string",
             "nullable": true,
             "title": "Is Enabled"
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 1024,
-            "nullable": true,
-            "title": "Reason"
           },
           "session_ctx": {
             "$ref": "#/components/schemas/UISessionContext",
@@ -42769,6 +43130,10 @@
             "$ref": "#/components/schemas/OperationCatalogStatus",
             "nullable": true
           },
+          "otel_export": {
+            "$ref": "#/components/schemas/OtelExportStatus",
+            "nullable": true
+          },
           "agent_model_spend": {
             "$ref": "#/components/schemas/AgentModelSpend",
             "nullable": true
@@ -42793,7 +43158,7 @@
           "mcp_session_id_capture"
         ],
         "title": "HealthResponse",
-        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode (always ``\"enforced\"``: every non-``initialize``\nMCP call requires a valid ``Mcp-Session-Id`` header, otherwise it is\nrejected with JSON-RPC ``-32600`` before any audit row is written).\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`). The handler always populates\nit; the ``None`` default keeps response decoders generated against\nthe pre-#2763 shape working.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
+        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode (always ``\"enforced\"``: every non-``initialize``\nMCP call requires a valid ``Mcp-Session-Id`` header, otherwise it is\nrejected with JSON-RPC ``-32600`` before any audit row is written).\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`). The handler always populates\nit; the ``None`` default keeps response decoders generated against\nthe pre-#2763 shape working.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``otel_export`` is the state of the export of audit events to an\nOpenTelemetry collector (:class:`OtelExportStatus`). The ``None``\ndefault keeps older response decoders working; the handler always\nfills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
       },
       "ImportedConnectorRow": {
         "properties": {
@@ -46023,6 +46388,28 @@
         ],
         "title": "OrderBy",
         "description": "One ``ORDER BY`` term: a known column plus a direction."
+      },
+      "OtelExportStatus": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "problems": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Problems",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "OtelExportStatus",
+        "description": "The state of the copy of audit events to an OpenTelemetry collector.\n\n``state`` is ``off``, ``starting`` (no answer of the collector yet),\n``ok`` or ``failing``. ``problems`` names the kind of the last failure by\nsignal, for example ``{\"logs\": \"http_401\"}``; never the address, the\ntoken or text of the collector. The counts of waiting and lost events\ncover all tenants, so they are only on ``/ready`` and ``/metrics``,\nbehind the metrics token. A failing export changes no readiness verdict\nand loses no audit row."
       },
       "OtherNode": {
         "properties": {
@@ -55103,6 +55490,11 @@
             "type": "boolean",
             "title": "Can Switch Tenant",
             "default": false
+          },
+          "session_kind": {
+            "type": "string",
+            "title": "Session Kind",
+            "default": "browser"
           },
           "client": {
             "additionalProperties": true,

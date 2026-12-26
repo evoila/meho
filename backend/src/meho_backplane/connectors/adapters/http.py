@@ -98,7 +98,6 @@ import contextvars
 import functools
 import hashlib
 import math
-import os
 import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
@@ -465,7 +464,7 @@ def json_payload_or_empty(resp: httpx.Response) -> dict[str, Any]:
     return resp.json()  # type: ignore[no-any-return]
 
 
-#: Default ceiling on a single vendor response body the shared dispatch
+#: Ceiling on a single vendor response body the shared dispatch
 #: transport will buffer, in bytes (100 MiB). Large enough for any realistic
 #: JSON listing — full vCenter inventory / event pulls are single-digit to
 #: low-tens of MiB, and set-shaped results are reduced to a handle *after*
@@ -476,32 +475,9 @@ def json_payload_or_empty(resp: httpx.Response) -> dict[str, Any]:
 #: streamed byte-cap idiom the spec-fetch (``openapi._MAX_SPEC_BYTES``) and
 #: event-ingest (``events_ingest._read_capped_body``) paths already enforce;
 #: this closes the same gap on the outbound-dispatch path.
-_DEFAULT_MAX_RESPONSE_BYTES = 100 * 1024 * 1024
-
-
-def _resolve_max_response_bytes() -> int:
-    """Resolve the response-body cap, honouring an operator env override.
-
-    ``MEHO_CONNECTOR_MAX_RESPONSE_BYTES`` (a positive integer byte count)
-    tunes the cap per deployment — a tighter-memory pod can lower it. An
-    unset, non-integer, or non-positive value falls back to
-    :data:`_DEFAULT_MAX_RESPONSE_BYTES` so a typo never silently disables
-    the guard.
-    """
-    raw = os.environ.get("MEHO_CONNECTOR_MAX_RESPONSE_BYTES")
-    if raw is None:
-        return _DEFAULT_MAX_RESPONSE_BYTES
-    try:
-        value = int(raw)
-    except ValueError:
-        return _DEFAULT_MAX_RESPONSE_BYTES
-    return value if value > 0 else _DEFAULT_MAX_RESPONSE_BYTES
-
-
-#: Resolved once at import; the streaming guard reads the module global by
-#: name at call time, so a test (or a reload after an env change) can rebind
-#: it to a small value without allocating a real over-cap body.
-_MAX_RESPONSE_BYTES = _resolve_max_response_bytes()
+#: The guard reads this name at call time, so a test can set a small value
+#: without building a real 100 MiB body.
+_MAX_RESPONSE_BYTES: Final = 100 * 1024 * 1024
 
 
 def _reject_oversize_content_length(resp: httpx.Response) -> None:

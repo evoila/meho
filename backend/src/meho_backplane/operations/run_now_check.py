@@ -41,6 +41,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Final
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.operations._dispatch.approval_card import needs_preview_first
@@ -51,7 +52,6 @@ from meho_backplane.operations.delivery_budget import refuse_undeliverable_recei
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
 from meho_backplane.policy.explain_checks import refusal_after_gate
 from meho_backplane.policy.explain_models import Answer
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "AMBIGUOUS_TARGET",
@@ -219,10 +219,7 @@ async def run_now(
     descriptor, connector_id = found
     if _params_error(descriptor, op_id, {}, 0.0) is not None:
         return RunNow(False, FAILS_INPUT_CHECK)
-    if (
-        refuse_undeliverable_receipt(op_id, get_settings().result_complete_response_wire_max_bytes)
-        is not None
-    ):
+    if refuse_undeliverable_receipt(op_id, answer_limits.COMPLETE_ANSWER_WIRE_BYTES) is not None:
         return RunNow(False, CANNOT_RUN)
     fields, _gate = await governance_and_gate(
         operator=operator,

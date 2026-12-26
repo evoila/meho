@@ -195,7 +195,9 @@ async def test_a_re_run_names_a_decision_with_no_recorded_role(
     await _without_the_approver_role(request_id)
 
     response = await ac.post(
-        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=lv._headers(key, "person-1")
+        f"/api/v1/approvals/{request_id}/rerun",
+        json={},
+        headers=lv._headers(key, "person-1", fresh=False),
     )
 
     assert response.status_code == 409, response.text
@@ -366,7 +368,9 @@ async def test_a_re_run_names_the_policy_reason(client: tuple[httpx.AsyncClient,
     await _store_tenant_policy("policy: v1\napprovals:\n  levels:\n    caution: Admin\n")
 
     response = await ac.post(
-        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=lv._headers(key, "person-1")
+        f"/api/v1/approvals/{request_id}/rerun",
+        json={},
+        headers=lv._headers(key, "person-1", fresh=False),
     )
 
     assert response.status_code == 409, response.text

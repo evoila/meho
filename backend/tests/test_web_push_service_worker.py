@@ -63,7 +63,7 @@ async function click(url) {
 
 (async () => {
   const message = { title: "An approval waits", body: "Tenant A. Request r-1.",
-                    tag: "approval-r-1", url: "/ui/approvals" };
+                    tag: "approval-r-1", url: "/ui/approvals?open=r-1" };
   await push({ json: () => message });
   await push({ json: () => { throw new SyntaxError("not json"); } });
   await push(null);
@@ -74,7 +74,7 @@ async function click(url) {
   await click("/\\elsewhere.example/phish");
   await click("/\\\\elsewhere.example/phish");
   await click(undefined);
-  await click("/ui/approvals?id=r-1#top");
+  await click("/ui/approvals?open=r-1");
   process.stdout.write(JSON.stringify({ shown, opened, closed }));
 })();
 """
@@ -103,7 +103,7 @@ def test_a_push_message_shows_its_title_body_and_tag(run: dict[str, Any]) -> Non
     assert first["options"]["body"] == "Tenant A. Request r-1."
     # The same tag makes the decision message replace this one.
     assert first["options"]["tag"] == "approval-r-1"
-    assert first["options"]["data"] == {"url": "/ui/approvals"}
+    assert first["options"]["data"] == {"url": "/ui/approvals?open=r-1"}
 
 
 def test_a_message_that_cannot_be_read_still_shows_a_plain_notification(
@@ -122,4 +122,4 @@ def test_a_foreign_address_in_a_message_is_replaced(run: dict[str, Any]) -> None
 
 def test_a_click_opens_only_a_page_of_this_meho(run: dict[str, Any]) -> None:
     assert run["closed"] is True
-    assert run["opened"] == ["/ui/approvals"] * 6 + ["/ui/approvals?id=r-1#top"]
+    assert run["opened"] == ["/ui/approvals"] * 6 + ["/ui/approvals?open=r-1"]

@@ -715,13 +715,11 @@ async def _count_auth_outcome(
     the pause and the event commit together with the result. Returns the
     warning mail to send once that transaction commits, or ``None``.
     """
-    settings = get_settings()
     parked = await count_auth_outcome(
         session,
         snap.id,
         auth_failed=outcome.evidence.get("error_code") == AUTH_FAILED_ERROR_CODE,
         dispatch_ok=_dispatch_was_ok(outcome),
-        threshold=settings.sensor_auth_failure_park_threshold,
     )
     if not parked or row is None:
         return None

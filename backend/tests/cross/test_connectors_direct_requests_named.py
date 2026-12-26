@@ -39,7 +39,7 @@ _NOT_THE_POOLED_CLIENT: dict[str, str] = {
     "adapters/http.py::_stream_capped_json_response": (
         "the send of _request_json, _post_json and _send_traced: the operation's own request"
     ),
-    "azure/_http.py::send": "Azure's own client, which follows no redirect",
+    "_shared/no_redirect_client.py::send": "the client that follows no redirect: its own send",
     "_shared/microsoft_login.py::fetch_client_credentials_token": (
         "a new httpx client of its own, which follows no redirect"
     ),

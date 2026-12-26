@@ -3,7 +3,7 @@
 
 """Tests for the gcloud operations that set up a backup bucket and its service account.
 
-Covers the five operations in
+Covers the six operations in
 :mod:`meho_backplane.connectors.gcloud.ops_backup_bucket`:
 
 * bucket create: URL and body (uniform access, public access blocked), a
@@ -19,6 +19,9 @@ Covers the five operations in
 * access add: adds only the named member, sends the etag it read, keeps a
   member that is already there, refuses a stale etag, public members and
   a policy without an etag;
+* access remove: takes out only the named member, undoes an access add,
+  and refuses what the add refuses, a member held only through a condition
+  and the service account MEHO signs in with;
 * service account create: no key, an ID already used, bad values;
 * the parameter schemas and the safety levels.
 
@@ -29,13 +32,16 @@ target and helpers come from ``test_connectors_gcloud_workload_identity``.
 from __future__ import annotations
 
 import json
+import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import respx
 
-from meho_backplane.connectors.gcloud import GcloudConnector
+from meho_backplane.connectors.gcloud import GcloudConnector, session
 from meho_backplane.connectors.gcloud.ops import GCLOUD_OPS
+from meho_backplane.connectors.gcloud.session import GcloudImpersonationNotAllowedError
 from meho_backplane.connectors.gcloud.workload_identity import GcloudPolicyChangedError
 from meho_backplane.operations._validate import validate_params
 from tests._gcloud_impersonation import allow_every_service_account
@@ -653,6 +659,226 @@ async def test_access_add_fails_when_the_project_cannot_be_read(
 
 
 # ---------------------------------------------------------------------------
+# Bucket access remove
+# ---------------------------------------------------------------------------
+
+_REMOVE = {"bucket": _BUCKET, "role": _ROLE, "member": _WRITER}
+
+
+def _with_writer(**extra: Any) -> dict[str, Any]:
+    """The policy after an access add of ``_WRITER``."""
+    policy = _policy()
+    policy["bindings"][0]["members"].append(_WRITER)
+    return {**policy, **extra}
+
+
+async def test_access_remove_puts_back_the_policy_from_before_an_add(
+    connector: GcloudConnector,
+) -> None:
+    with respx.mock() as mock:
+        _in_project(mock)
+        mock.get(_IAM_URL).respond(200, json=_policy())
+        put = mock.put(_IAM_URL).respond(200, json={"etag": "CAI="})
+        await connector.gcloud_bucket_access_add(_OPERATOR, _TARGET, params=_REMOVE)
+        after_add = {**json.loads(put.calls[0].request.content), "etag": "CAI="}
+        read = mock.get(_IAM_URL).respond(200, json=after_add)
+        mock.put(_IAM_URL).respond(200, json={"etag": "CAM="})
+        result = await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+
+    sent = json.loads(put.calls[-1].request.content)
+    assert read.calls[-1].request.url.params["optionsRequestedPolicyVersion"] == "3"
+    assert sent == {**_policy(), "etag": "CAI="}
+    assert result == {
+        "bucket": _BUCKET,
+        "role": _ROLE,
+        "member": _WRITER,
+        "removed": True,
+        "members_with_role": 1,
+        "still_has_role_with_condition": False,
+        "etag": "CAM=",
+    }
+
+
+async def test_access_remove_drops_a_binding_left_empty(connector: GcloudConnector) -> None:
+    with respx.mock() as mock:
+        _in_project(mock)
+        mock.get(_IAM_URL).respond(
+            200, json={"etag": "CAE=", "bindings": [{"role": _ROLE, "members": [_WRITER]}]}
+        )
+        put = mock.put(_IAM_URL).respond(200, json={"etag": "CAI="})
+        result = await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+    assert json.loads(put.calls[0].request.content)["bindings"] == []
+    assert result["members_with_role"] == 0
+
+
+async def test_access_remove_says_when_a_condition_still_gives_the_role(
+    connector: GcloudConnector,
+) -> None:
+    conditional = {
+        "role": _ROLE,
+        "members": [_WRITER],
+        "condition": {"title": "t", "expression": "x"},
+    }
+    policy = _with_writer()
+    policy["bindings"].append(conditional)
+    with respx.mock() as mock:
+        _in_project(mock)
+        mock.get(_IAM_URL).respond(200, json=policy)
+        put = mock.put(_IAM_URL).respond(200, json={"etag": "CAI="})
+        result = await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+    assert conditional in json.loads(put.calls[0].request.content)["bindings"]
+    assert result["removed"] is True
+    assert result["still_has_role_with_condition"] is True
+
+
+@pytest.mark.parametrize("policy", [_policy(), {"etag": "CAE="}])
+async def test_access_remove_of_an_absent_member_sends_nothing(
+    connector: GcloudConnector, policy: dict[str, Any]
+) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        _in_project(mock)
+        mock.get(_IAM_URL).respond(200, json=policy)
+        put = mock.put(_IAM_URL)
+        result = await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+    assert put.call_count == 0
+    assert result["removed"] is False
+    assert result["etag"] == "CAE="
+
+
+_CONDITION = {"title": "t", "expression": "x"}
+
+
+@pytest.mark.parametrize(
+    ("policy", "message"),
+    [
+        (
+            {
+                "etag": "CAE=",
+                "bindings": [{"role": _ROLE, "members": [_WRITER], "condition": _CONDITION}],
+            },
+            "only through a binding with a condition",
+        ),
+        (
+            {
+                "etag": "CAE=",
+                "bindings": [
+                    {"role": _ROLE, "members": [_WRITER]},
+                    {"role": f"{_ROLE}_withcond_1a2b", "members": [_OTHER]},
+                ],
+            },
+            "hides the conditions",
+        ),
+        (_with_writer(etag=None), "without an etag"),
+        ({"etag": "CAE=", "bindings": "x"}, "odd 'bindings' field"),
+        ({"etag": "CAE=", "bindings": [None]}, "odd 'bindings' field"),
+    ],
+    ids=["conditional-only", "hidden-condition", "no-etag", "text-bindings", "null-binding"],
+)
+async def test_access_remove_refuses_a_policy_it_cannot_change_safely(
+    connector: GcloudConnector, policy: dict[str, Any], message: str
+) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        _in_project(mock)
+        mock.get(_IAM_URL).respond(200, json=policy)
+        put = mock.put(_IAM_URL)
+        with pytest.raises(ValueError, match=message):
+            await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+    assert put.call_count == 0
+
+
+@pytest.mark.parametrize("status", [409, 412])
+async def test_access_remove_refuses_a_stale_etag_without_retry(
+    connector: GcloudConnector, status: int
+) -> None:
+    with respx.mock() as mock:
+        _in_project(mock)
+        mock.get(_IAM_URL).respond(200, json=_with_writer())
+        put = mock.put(_IAM_URL).respond(status, json={})
+        with pytest.raises(GcloudPolicyChangedError, match="changed after MEHO read it"):
+            await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+    assert put.call_count == 1
+
+
+@pytest.mark.parametrize("fails", ["read", "write"])
+async def test_access_remove_does_not_hide_a_google_error(
+    connector: GcloudConnector, fails: str
+) -> None:
+    import httpx
+
+    with respx.mock(assert_all_called=False) as mock:
+        _in_project(mock)
+        mock.get(_IAM_URL).mock(
+            return_value=_forbidden()
+            if fails == "read"
+            else httpx.Response(200, json=_with_writer())
+        )
+        put = mock.put(_IAM_URL).mock(return_value=_forbidden())
+        with pytest.raises(httpx.HTTPStatusError):
+            await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+    assert put.call_count == (0 if fails == "read" else 1)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"member": "allUsers"},
+        {"member": "allAuthenticatedUsers"},
+        {"member": f"deleted:{_WRITER}?uid=123"},
+        {"member": f"serviceAccount:{_TARGET.gcp_impersonate_sa}"},
+        {"member": f"serviceAccount:{_TARGET.gcp_impersonate_sa.upper()}"},
+        {"member": ""},
+        {"member": None},
+        {"role": "storage.objectAdmin"},
+        {"bucket": "../other"},
+    ],
+)
+async def test_access_remove_refuses_bad_values_before_any_call(
+    connector: GcloudConnector, change: dict[str, Any]
+) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        read = mock.get(url__regex=".*")
+        with pytest.raises(ValueError):
+            await connector.gcloud_bucket_access_remove(
+                _OPERATOR, _TARGET, params={**_REMOVE, **change}
+            )
+    assert read.call_count == 0
+
+
+@pytest.mark.parametrize("bucket", _ELSEWHERE)
+async def test_access_remove_refuses_a_bucket_of_another_project(
+    connector: GcloudConnector, bucket: dict[str, Any]
+) -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        _in_project(mock, bucket)
+        iam = mock.get(_IAM_URL)
+        put = mock.put(_IAM_URL)
+        with pytest.raises(ValueError, match="not in the project"):
+            await connector.gcloud_bucket_access_remove(_OPERATOR, _TARGET, params=_REMOVE)
+    assert iam.call_count == 0
+    assert put.call_count == 0
+
+
+async def test_access_remove_is_refused_for_a_second_tenant(
+    connector: GcloudConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The second tenant's target names the service account of the first tenant.
+    first, second = uuid.uuid4(), uuid.uuid4()
+    account = _TARGET.gcp_impersonate_sa
+
+    class _Settings:
+        def gcloud_impersonation_sas(self, tenant_id: object) -> frozenset[str]:
+            return frozenset({account}) if tenant_id == first else frozenset()
+
+    monkeypatch.setattr(session, "get_settings", _Settings)
+    target = SimpleNamespace(**{**vars(_TARGET), "tenant_id": second})
+    with respx.mock(assert_all_called=False) as mock:
+        anything = mock.route(url__regex=".*")
+        with pytest.raises(GcloudImpersonationNotAllowedError):
+            await connector.gcloud_bucket_access_remove(_OPERATOR, target, params=_REMOVE)
+    assert anything.call_count == 0
+
+
+# ---------------------------------------------------------------------------
 # Service account create
 # ---------------------------------------------------------------------------
 
@@ -741,6 +967,7 @@ _LEVELS = {
     "gcloud.storage.buckets.update_settings": ("dangerous", True),
     "gcloud.storage.buckets.read": ("safe", False),
     "gcloud.storage.buckets.access.add": ("dangerous", True),
+    "gcloud.storage.buckets.access.remove": ("dangerous", True),
     "gcloud.iam.service_accounts.create": ("dangerous", True),
 }
 
@@ -771,6 +998,11 @@ def test_examples_validate(op_id: str) -> None:
         (
             "gcloud.storage.buckets.access.add",
             {"bucket": _BUCKET, "role": _ROLE, "member": "allUsers2"},
+        ),
+        ("gcloud.storage.buckets.access.remove", {"bucket": _BUCKET, "role": _ROLE}),
+        (
+            "gcloud.storage.buckets.access.remove",
+            {"bucket": _BUCKET, "role": _ROLE, "member": None},
         ),
         ("gcloud.iam.service_accounts.create", {"account_id": _SA_ID, "create_key": True}),
     ],

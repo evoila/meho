@@ -24,6 +24,7 @@ import jsonschema
 import pytest
 from fastapi.testclient import TestClient
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
@@ -74,7 +75,7 @@ def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
     assert "error" not in body, body
     result = body["result"]
     assert result["isError"] is is_error, result
-    structured: dict[str, Any] = result["structuredContent"]
+    structured: dict[str, Any] = json.loads(result["content"][0]["text"])
     assert structured == json.loads(result["content"][0]["text"])
     entry = mcp_registry.get_tool("call_operation")
     assert entry is not None
@@ -214,7 +215,7 @@ async def test_finished_run_near_the_ceiling_stays_within_the_limit(
 ) -> None:
     """The run details the poll adds must not push the answer over the wire limit."""
     client, _op = client_with_operator
-    limit = get_settings().result_complete_response_wire_max_bytes
+    limit = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
     stored = _stored_ok_result_just_under_the_ceiling(limit)
     run_id = await _insert_run(status=OperationRunStatus.SUCCEEDED, result=stored)
 

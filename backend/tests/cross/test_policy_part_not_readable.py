@@ -236,7 +236,7 @@ def _import(scope: str, text: str) -> uuid.UUID:
             params={"scope": scope} if scope == "install" else None,
             content=text.encode(),
             headers={
-                "Authorization": f"Bearer {person.rest_token()}",
+                "Authorization": f"Bearer {person.login_token()}",
                 "Content-Type": "application/yaml",
             },
         )
@@ -414,7 +414,7 @@ def _preview_import(text: str) -> dict[str, Any]:
             params={"preview": "true"},
             content=text.encode(),
             headers={
-                "Authorization": f"Bearer {person.rest_token()}",
+                "Authorization": f"Bearer {person.login_token()}",
                 "Content-Type": "application/yaml",
             },
         )

@@ -25,6 +25,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.inventory import azure_migrate_csv
 from meho_backplane.connectors.inventory import ops as inventory_ops
@@ -1041,7 +1042,7 @@ async def test_large_csv_is_read_back_in_pages_through_result_query(
         [ServerRecord.model_validate(_small_server(n)) for n in range(10_000)]
     )
     assert export.row_count == 10_000
-    assert len(_file_text(export)) > get_settings().result_query_max_output_bytes
+    assert len(_file_text(export)) > answer_limits.QUERY_BYTES
 
     # Stored the way a dispatch stores it: default thresholds, real reducer.
     _reduced, handle = await JsonFluxReducer(store=store).reduce(

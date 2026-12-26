@@ -372,9 +372,6 @@ operator raised by hand.
 
 - [`connector-ingestion.md`](connector-ingestion.md) — the ingest runbook
   this catalog feeds.
-- [`docs/codebase/connector-release-readiness.md`](../codebase/connector-release-readiness.md)
-  — the three-state (composite / dispatch-catalog / loader-wired) rubric
-  the catalog operationalises.
 - [Broadcom Developer Portal](https://developer.broadcom.com/xapis) —
   vSphere, NSX, SDDC Manager OpenAPI references.
 - [Harbor swagger](https://github.com/goharbor/harbor/blob/main/api/v2.0/swagger.yaml).

@@ -91,6 +91,7 @@ def _token(*, tenant_id: uuid.UUID, platform_admin: bool = False) -> tuple[Any, 
         tenant_role="tenant_admin",
         platform_admin=platform_admin,
         fresh_sign_in=True,  # the group confirm asks for a recent sign-in
+        extra_claims={"azp": "meho-cli"},
     )
     return key, token
 

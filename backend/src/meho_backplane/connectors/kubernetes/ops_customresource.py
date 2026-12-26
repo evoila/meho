@@ -79,6 +79,7 @@ from meho_backplane.connectors.kubernetes.redaction import (
     LAST_APPLIED_ANNOTATION,
     PAIS_KINDS,
     SECRET_KIND,
+    VIRTUAL_MACHINE_KIND,
     redact_kubernetes_payload,
 )
 from meho_backplane.operations import register_untrusted_text_fields
@@ -343,8 +344,9 @@ def custom_resource_row(obj: dict[str, Any], fields: list[str] | None = None) ->
     function (``list_items``), so a ``HelmChartList`` or
     ``HelmChartConfigList`` item is masked as well. The two kinds of VMware
     Private AI Services go through the walk too: their database login and
-    the environment of their servers are placeholders. Any other CR gets no
-    ``data`` field.
+    the environment of their servers are placeholders. So does a VM Service
+    ``VirtualMachine``, for every value in its ``bootstrap``. Any other CR gets
+    no ``data`` field.
 
     For every kind, the values under secret-shaped key names in ``spec``
     and ``status`` (numbers included), and the secret-named fields inside
@@ -364,10 +366,9 @@ def custom_resource_row(obj: dict[str, Any], fields: list[str] | None = None) ->
     kind = obj.get("kind")
     is_secret = kind == SECRET_KIND
     is_chart = kind in HELM_CHART_KINDS
-    if is_secret or is_chart or kind in PAIS_KINDS:
-        # Only a Secret, a Helm chart or a Private AI Services object carries
-        # values to scrub; redacting a copy (never the caller's dict) keeps
-        # the walk off every other CR.
+    if is_secret or is_chart or kind in PAIS_KINDS or kind == VIRTUAL_MACHINE_KIND:
+        # Only these kinds carry values to scrub; redacting a copy (never the
+        # caller's dict) keeps the walk off every other CR.
         obj = redact_kubernetes_payload(obj)
     reveal = reveal_requested()
     hidden = _with_hidden_blocks(obj, is_chart=is_chart)

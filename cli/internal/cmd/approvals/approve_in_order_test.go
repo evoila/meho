@@ -763,6 +763,8 @@ func TestApproveArgs(t *testing.T) {
 		{"in-order", []string{"--filter-work-ref", inOrderRef, "--in-order"}, ""},
 		{"in-order without ref", []string{"--in-order"}, "needs --filter-work-ref"},
 		{"in-order with id", []string{"--filter-work-ref", inOrderRef, "--in-order", stubID}, "takes no request id"},
+		{"exclude with in-order", []string{"--filter-work-ref", inOrderRef, "--in-order", "--exclude", stubID}, ""},
+		{"exclude with ids", []string{"--exclude", stubID, inOrderID(2)}, "--exclude needs --in-order"},
 		{"ref without in-order", []string{"--filter-work-ref", inOrderRef, stubID}, "needs --in-order"},
 	}
 	for _, tc := range cases {

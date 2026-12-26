@@ -59,10 +59,10 @@ eager-imported at boot like every other connector subpackage.
 
 | Op (`op_id` after ingest) | Purpose | Safety tier |
 |---|---|---|
-| `POST:/api/v1/runs` | Launch a run | `caution` (no approval park) |
-| `POST:/api/v1/blueprints/{blueprint_id}/validate` | Validate a blueprint (read-side dry-run) | `caution` (no approval park) |
-| `POST:/api/v1/runs/{run_id}/gates/{node_id}/decision` | Decide an in-run gate | `caution` (no approval park) |
-| `POST:/api/v1/runs/{run_id}/nodes/{node_id}/resume` | Re-check or re-run a failed run node (agent nudge; `action` = `recheck`\|`rerun`) | `caution` (no approval park) |
+| `POST:/api/v1/runs` | Launch a run | `caution` ([who waits](#who-waits-for-an-approval)) |
+| `POST:/api/v1/blueprints/{blueprint_id}/validate` | Validate a blueprint (read-side dry-run) | `caution` ([who waits](#who-waits-for-an-approval)) |
+| `POST:/api/v1/runs/{run_id}/gates/{node_id}/decision` | Decide an in-run gate | `caution` ([who waits](#who-waits-for-an-approval)) |
+| `POST:/api/v1/runs/{run_id}/nodes/{node_id}/resume` | Re-check or re-run a failed run node (agent nudge; `action` = `recheck`\|`rerun`) | `caution` ([who waits](#who-waits-for-an-approval)) |
 | `GET:/api/v1/runs/{run_id}` | Read a single run (carries `awaiting_decision_nodes` + per-node states — the authoritative terminality / gate-readiness source) | `safe` |
 | `GET:/api/v1/runs` | List runs (set-shaped) | `safe` |
 | `GET:/api/v1/blueprints` | List the blueprints an agent can run (set-shaped) | `safe` |
@@ -125,14 +125,12 @@ classifies each `caution` by default (#3563). The connector-owned floor
 re-ingest — or a future change to the verb heuristic — cannot silently drift
 them:
 
-- launch + gate → `caution`, **`requires_approval=False`** (no backplane
-  approval park);
+- launch + gate → `caution`, **`requires_approval=False`**;
 - validate → `caution`, **`requires_approval=False`**. Validate is a
   read-side dry-run that dispatches nothing, but an ingested POST never sits
-  below the `caution` floor, so it rides `caution` too. `caution` executes
-  immediately with no approval park, so the tier is operationally identical
-  to a lower one here; pinning it `caution` keeps the decided tier the same
-  whether or not the floor registration is in force at ingest time.
+  below the `caution` floor, so it rides `caution` too. Pinning it
+  `caution` keeps the decided tier the same whether or not the floor
+  registration is in force at ingest time.
 - run-node resume → `caution`, **`requires_approval=False`** (#3707). An agent
   nudge that re-checks or re-runs a failed node on the add-on's own run,
   audited synchronously; the add-on's in-run gate nodes remain the human
@@ -147,13 +145,39 @@ must be a subset of the catalog allowlist (a pinned op must be persistable),
 and the allowlist's only extra entries are exactly these three GET reads
 (`test_operations_ingest_catalog.py`).
 
-**Security note — launch executes without a backplane park.** Launch is a
-potentially destructive lifecycle operation, but this connector does **not**
-park it for a MEHO-side approval. That is a deliberate operator decision
+### Who waits for an approval
+
+`requires_approval=False` does not mean that a call runs at once. MEHO's
+policy decides each call of the four writes by who calls
+([policy.md](policy.md), "The decision of a call").
+
+After the import, none of these calls runs at once, also not in the web
+console: the call waits for a person, and no standing grant and no run
+approval covers it. On a target marked high risk, MEHO refuses the call.
+This lasts until a person confirms the facts of the operation's group
+(`meho connector confirm-group`, see [spec-ingestion.md](spec-ingestion.md)).
+
+After the confirmation, with the facts of an ordinary change and the default
+policy:
+
+| Caller | What happens |
+|---|---|
+| A person in the web console | runs at once |
+| A person's call with a token (MCP, the command line, REST) | waits for approval |
+| An agent login | refused when no grant matches or the matching grant refuses the call; else waits for approval |
+| A service login | waits for approval, unless a standing grant or a run approval covers the call |
+| Anyone with the Reader role | refused |
+
+A tenant's own agent rules (`agents` in the policy file) can let a token,
+agent or service call run at once, up to the outer limit in the install's
+policy file (`limits`, `safe` when not set).
+
+**Security note.** Launch is a potentially destructive lifecycle operation.
+It has no approval flag of its own by a deliberate operator decision
 (governed-launch design T-dec-4): the add-on's own **in-run gate nodes** are
-the human control point, so a second backplane-side approval on the launch
-call would be redundant. Enabling a launch-capable connector, and the first
-live launch, remain operator-gated actions. The gate-decision op is exposed
+the human control point inside a run. Enabling a launch-capable connector,
+and the first live launch, remain operator-gated actions. The gate-decision
+op is exposed
 as an ordinary `caution` op here (the add-on's gate model is the human
 control); MEHO's own approval-decision verbs
 (`meho_approvals_approve/reject`) are unrelated and remain human-only with no

@@ -1095,11 +1095,11 @@ The variables an installer gives, and what each add-on needs, are in
   request in the console's approval window also runs a passkey touch and
   records it; the sign-in check decides. See
   `docs/codebase/approvals.md`, "Passkey touch in the console".
-- **`OTEL_EXPORTER_OTLP_ENDPOINT`** (via `extraEnv`) — the base address of
-  an OpenTelemetry collector (OTLP over HTTP). When set, MEHO sends it a
-  scrubbed copy of each saved audit row. Empty (the default) sends nothing.
-  A value MEHO cannot use stops the start. Copies are lost in a long outage
-  or a restart; the audit rows are not. See `docs/codebase/otel-export.md`.
+- **`otelExport.*`** → `OTEL_EXPORTER_OTLP_ENDPOINT` and
+  `OTEL_EXPORT_BEARER_TOKEN`, with **`networkPolicy.extraEgress`** — a
+  scrubbed copy of each saved audit row for an OpenTelemetry collector.
+  Empty (the default) sends nothing. See
+  [Audit export: collector, network and SIEM](#audit-export-collector-network-and-siem).
 - **`API_DOCS_ENABLED`** (via `extraEnv`) — the API docs pages
   (`/openapi.json`, `/docs`, `/redoc`) are off unless this is `true`. They
   need no login, so turn them on only on an instance where that is fine.
@@ -1197,6 +1197,246 @@ Without one of these, leave the network closed. A test message then fails
 with a clear text, and approvals work as before.
 
 The checks of the address are in [chatops.md](codebase/chatops.md).
+
+## Audit export: collector, network and SIEM
+
+MEHO can send a scrubbed copy of each saved audit row to an OpenTelemetry
+collector. The collector passes it on to your SIEM. The MEHO database stays
+the record: copies are lost in a long outage of the collector or a restart,
+the audit rows are not. What leaves and what never leaves:
+[the decision record](decisions/2026-12-23-otlp-export.md).
+
+### Turn it on
+
+`otelExport.endpoint` is the switch. The collector must accept OTLP over HTTP
+with JSON (port 4318 by default). gRPC (port 4317) does not work.
+
+With `networkPolicy.enabled: true` (the default), the chart blocks the
+collector until you open it. **Open the collector only, on its one port.** Do
+not open `0.0.0.0/0` or `::/0` for it: MEHO could then reach every address on
+that port. Only the collector needs a way to the SIEM; MEHO does not.
+
+**A collector in the same cluster:**
+
+<!-- otel-egress-in-cluster -->
+```yaml
+otelExport:
+  endpoint: http://otel-collector.monitoring.svc:4318
+networkPolicy:
+  extraEgress:
+    # The collector pods, by namespace and label, and one port.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opentelemetry-collector
+      ports:
+        - port: 4318
+          protocol: TCP
+```
+
+**A collector outside the cluster, with a token:**
+
+<!-- otel-egress-outside -->
+```yaml
+otelExport:
+  endpoint: https://otel.example.com:4318
+  bearerToken:
+    # Your own Secret in the namespace of MEHO, with the token in the key "token".
+    secretName: meho-otel-token
+networkPolicy:
+  extraEgress:
+    # The collector, one address and one port.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.50/32
+      ports:
+        - port: 4318
+          protocol: TCP
+```
+
+- The port in the rule is the port of the pod, not of the Service.
+- `extraEgress` is a list. A later values file replaces the whole list, so
+  add the entry to the ones you have.
+- MEHO sends the token only to an `https://` address. With `http://` and a
+  token, the chart stops the render, and MEHO does not start.
+- For a certificate of your own CA, set `SSL_CERT_FILE` as in the
+  `extraVolumes` / `extraEnv` example above.
+- MEHO reads the token when it starts. After you change it in the Secret,
+  restart the MEHO pod.
+- An address MEHO cannot use stops the start. A collector that is down does not.
+
+### Check that it works
+
+`GET /ready` with the metrics token shows the state under `otel_export`:
+
+```json
+{
+  "state": "failing",
+  "problems": {"logs": "http_401"},
+  "waiting": 0,
+  "dropped": {"queue_full": 0, "refused": 12, "invalid": 0, "shutdown": 0}
+}
+```
+
+| `state` | Meaning |
+|---|---|
+| `off` | No endpoint is set. |
+| `starting` | The collector gave no answer yet. |
+| `ok` | The collector took the last events and counts. |
+| `failing` | It did not. `problems` names the kind for each signal. |
+
+| `problems` | What to check |
+|---|---|
+| `ConnectError`, `ConnectTimeout` | The `extraEgress` rule, the address, the port and the certificate. |
+| `http_401`, `http_403` | The token. |
+| `not_an_otlp_answer` | The address: this server is not an OTLP collector. |
+
+**A collector that is down never makes MEHO not ready.** `/ready` keeps
+answering 200, and no operation waits. `meho_status` shows `state` and
+`problems` too, without the counts, because the counts cover all tenants.
+Neither shows the address or the token. For an alert, use
+`meho_otel_export_dropped_total` on `/metrics`.
+
+### Recipes for a SIEM
+
+MEHO talks to the collector only. The login of the SIEM stays in the
+collector. The recipes need the **contrib** collector. They pass
+`otelcol-contrib validate` of version 0.167.0; older versions can use other
+names. They were not run against a real Splunk, Sentinel or ClickHouse.
+
+Each recipe adds one exporter to this base. MEHO also sends a few counts as
+metrics. The base takes and drops them, so that the state is `ok`; without a
+`metrics` pipeline, MEHO shows `"metrics": "http_404"`. To keep the counts, use
+an exporter that takes metrics there.
+
+<!-- otel-collector-base -->
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  nop: {}
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      exporters: [nop]
+```
+
+To ask MEHO for a token, add this to the collector, with TLS (with Sentinel,
+list both extensions under `service`):
+
+<!-- otel-collector-token -->
+```yaml
+extensions:
+  bearertokenauth:
+    token: ${env:MEHO_OTEL_TOKEN}
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: bearertokenauth
+        tls:
+          cert_file: /etc/otel/tls/tls.crt
+          key_file: /etc/otel/tls/tls.key
+service:
+  extensions: [bearertokenauth]
+```
+
+**Splunk** (HTTP Event Collector). Make the index and a HEC token for it first.
+
+<!-- otel-recipe-splunk -->
+```yaml
+exporters:
+  splunk_hec:
+    endpoint: https://splunk.example.com:8088/services/collector
+    token: ${env:SPLUNK_HEC_TOKEN}
+    index: meho_audit
+    sourcetype: meho:audit
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [splunk_hec]
+```
+
+Denied operations by person:
+
+```text
+index=meho_audit sourcetype="meho:audit" "meho.policy_decision"=deny
+| dedup "meho.audit_id" | stats count by "meho.principal_sub", "meho.op_id"
+```
+
+**Microsoft Sentinel** (the Log Analytics workspace that Sentinel uses). Make
+an Application Insights resource on that workspace with **OTLP support** on,
+and copy the logs address from its overview page. Give the identity of the
+collector the role **Monitoring Metrics Publisher** on the data collection
+rule. Microsoft describes each step in
+[Ingest OTLP data into Azure Monitor](https://learn.microsoft.com/en-us/azure/azure-monitor/containers/opentelemetry-protocol-ingestion).
+
+<!-- otel-recipe-sentinel -->
+```yaml
+extensions:
+  azure_auth:
+    use_default: true
+    scopes: [https://monitor.azure.com/.default]
+exporters:
+  otlp_http/sentinel:
+    logs_endpoint: ${env:SENTINEL_OTLP_LOGS_ENDPOINT}
+    auth:
+      authenticator: azure_auth
+service:
+  extensions: [azure_auth]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [otlp_http/sentinel]
+```
+
+The events are in the table
+[`OTelLogs`](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otellogs):
+
+```text
+OTelLogs
+| where tostring(Attributes["meho.policy_decision"]) == "deny"
+| summarize arg_max(TimeGenerated, *) by AuditId = tostring(Attributes["meho.audit_id"])
+| summarize count() by tostring(Attributes["meho.principal_sub"])
+```
+
+**ClickHouse.** The exporter makes the table `otel_logs` by itself.
+
+<!-- otel-recipe-clickhouse -->
+```yaml
+exporters:
+  clickhouse:
+    endpoint: tcp://clickhouse.example.com:9440?secure=true
+    database: meho_audit
+    username: otel
+    password: ${env:CLICKHOUSE_PASSWORD}
+    ttl: 2160h  # keep for 90 days
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [clickhouse]
+```
+
+```sql
+SELECT LogAttributes['meho.principal_sub'] AS person,
+       uniqExact(LogAttributes['meho.audit_id']) AS denied
+FROM meho_audit.otel_logs
+WHERE LogAttributes['meho.policy_decision'] = 'deny'
+GROUP BY person ORDER BY denied DESC
+```
+
+An event can arrive twice, so the queries count each `meho.audit_id` once.
 
 ## In-cluster webhook senders
 

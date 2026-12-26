@@ -471,6 +471,7 @@ All commands run as `admin` with `sudo`.
 | `sudo meho-host target-networks <list>` | Changes the networks of the systems that MEHO manages. See [Change the target networks](form-2-linux-server.md#change-the-target-networks). From v0.49.0. |
 | `sudo meho-host log-server <host>` | Sends the logs of the appliance to your log server. See below. |
 | `sudo meho-host reset-second-factor <user>` | For a person who lost the one-time code app and the recovery codes. See [A person lost the one-time code app](form-2-linux-server.md#a-person-lost-the-one-time-code-app). |
+| `sudo meho-host reset-second-factor --passkeys <user>` | For a person who lost a passkey, for example with a phone. See [I lost my passkey](../guides/i-lost-my-passkey.md). |
 | `sudo meho-host keycloak-console on` | Opens the Keycloak admin console, where you add people. See [Add more people](#add-more-people). From v0.52.0. |
 | `sudo meho-host keycloak-console off` | Closes the Keycloak admin console again. From v0.52.0. |
 | `sudo meho-host company-login on` | Lets people log in with Entra ID or authentik. `status` shows the settings, and `off` turns it off. See [Connect Entra ID or authentik](#connect-entra-id-or-authentik). From v0.53.0. |

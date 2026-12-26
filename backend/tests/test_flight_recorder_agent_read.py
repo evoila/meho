@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import meho_backplane.flight_recorder.agent_read as agent_read_mod
 import meho_backplane.operations.result_query as result_query_core
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
@@ -369,7 +370,7 @@ async def test_first_span_with_a_60kb_body_gets_a_small_preview_and_full_read(
     handle = await materialize_agent_trace_handle(operator=operator, audit_id=audit_id, store=store)
     assert handle is not None
     assert handle.sample_rows is not None
-    budget = get_settings().jsonflux_sample_byte_budget
+    budget = answer_limits.SAMPLE_BYTES
     assert _mcp_size(handle.model_dump(mode="json")["sample_rows"]) <= budget
     window = await read_result_window(operator, handle.handle_id, offset=0, limit=5)
     assert window["rows"][0]["attributes"]["response_body"] == body
@@ -380,53 +381,47 @@ async def test_agent_trace_handle_advertises_the_real_byte_capped_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Trace mint and result_query both expose only the persisted byte prefix."""
-    monkeypatch.setenv("RESULT_HANDLE_MAX_RECORD_BYTES", "5000")
-    get_settings.cache_clear()
-    try:
-        store, _fake = shared_store
-        tenant_id = await _new_tenant(slug="fr-ar-bytecap", enabled=True)
-        audit_id = uuid.uuid4()
-        started = datetime(2026, 8, 31, 9, 0, 0, tzinfo=UTC)
-        spans = [
-            SpanInput(
-                span_kind="vendor_call",
-                name=f"GET /rest/big/{i}",
-                started_at=started,
-                status="200",
-                attributes={"redacted_body": "x" * 2000, "marker": i},
-            )
-            for i in range(5)
-        ]
-        await record_trace(audit_id=audit_id, tenant_id=tenant_id, spans=spans)
-
-        operator = _operator(tenant_id)
-        handle = await materialize_agent_trace_handle(
-            operator=operator, audit_id=audit_id, store=store
+    monkeypatch.setattr("meho_backplane.connectors.result_handle_store.MAX_RECORD_BYTES", 5000)
+    store, _fake = shared_store
+    tenant_id = await _new_tenant(slug="fr-ar-bytecap", enabled=True)
+    audit_id = uuid.uuid4()
+    started = datetime(2026, 8, 31, 9, 0, 0, tzinfo=UTC)
+    spans = [
+        SpanInput(
+            span_kind="vendor_call",
+            name=f"GET /rest/big/{i}",
+            started_at=started,
+            status="200",
+            attributes={"redacted_body": "x" * 2000, "marker": i},
         )
+        for i in range(5)
+    ]
+    await record_trace(audit_id=audit_id, tenant_id=tenant_id, spans=spans)
 
-        assert handle is not None
-        assert handle.total_rows == len(spans)
-        assert handle.fetch_more.drill_in.available is True
-        stored = await store.fetch_rows(
-            tenant_id=tenant_id,
-            operator_sub=operator.sub,
-            handle_id=handle.handle_id,
-        )
-        assert stored is not None
-        assert 0 < stored.stored_rows < len(spans)
-        assert [row["seq"] for row in stored.rows] == list(range(stored.stored_rows))
-        assert handle.fetch_more.drill_in.rationale.startswith(
-            f"{stored.stored_rows} of {len(spans)} span(s) are available;"
-        )
+    operator = _operator(tenant_id)
+    handle = await materialize_agent_trace_handle(operator=operator, audit_id=audit_id, store=store)
 
-        window = await read_result_window(operator, handle.handle_id, offset=0, limit=50)
-        assert window["total_rows"] == len(spans)
-        assert window["returned_rows"] == stored.stored_rows
-        assert window["stored_rows"] == stored.stored_rows
-        assert window["truncated"] is True
-        assert [row["seq"] for row in window["rows"]] == list(range(stored.stored_rows))
-    finally:
-        get_settings.cache_clear()
+    assert handle is not None
+    assert handle.total_rows == len(spans)
+    assert handle.fetch_more.drill_in.available is True
+    stored = await store.fetch_rows(
+        tenant_id=tenant_id,
+        operator_sub=operator.sub,
+        handle_id=handle.handle_id,
+    )
+    assert stored is not None
+    assert 0 < stored.stored_rows < len(spans)
+    assert [row["seq"] for row in stored.rows] == list(range(stored.stored_rows))
+    assert handle.fetch_more.drill_in.rationale.startswith(
+        f"{stored.stored_rows} of {len(spans)} span(s) are available;"
+    )
+
+    window = await read_result_window(operator, handle.handle_id, offset=0, limit=50)
+    assert window["total_rows"] == len(spans)
+    assert window["returned_rows"] == stored.stored_rows
+    assert window["stored_rows"] == stored.stored_rows
+    assert window["truncated"] is True
+    assert [row["seq"] for row in window["rows"]] == list(range(stored.stored_rows))
 
 
 # --------------------------------------------------------------------------

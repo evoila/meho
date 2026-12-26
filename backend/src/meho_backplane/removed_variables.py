@@ -51,6 +51,9 @@ _TEST_MODE: Final[str] = (
 )
 
 
+_ALWAYS_RUNS: Final[str] = "this safety job always runs and has no switch"
+
+
 def _fixed_claim(name: str) -> str:
     return f"the claim is always {name}; the login server must send it"
 
@@ -106,6 +109,17 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
         "the product filter of meho_connector_list always matches other product names"
     ),
     "RESULT_QUERY_SMALL_FORM": "the MCP tool result_query always has its small form",
+    "RESULT_CACHE_WRITER_ENABLED": (
+        "new results always go to the result cache store, or to the broadcast store when "
+        "RESULT_CACHE_REDIS_URL is not set"
+    ),
+    "MCP_SHORT_TOOL_TEXTS": "every MCP session gets the short tool texts",
+    "MCP_CALL_FLOW_GUIDE": "the session-start text always has the guide to the call flow",
+    "MCP_TOPOLOGY_OFF_DEFAULT_LIST": "query_topology is always on the default MCP tool list",
+    "MCP_PROFILE_CONNECTOR_LISTS": (
+        "the profiles in MCP_CONNECTOR_PROFILES always count; leave that one empty for none"
+    ),
+    "MCP_RUN_APPROVED_REQUEST": "call_operation always has the input run_approved_request",
     "AUDIT_WRAPPER_ROWS_RETIRED": (
         "with REQUEST_USAGE_RETENTION_DAYS set, routine requests write only a request "
         "counting record; without it, every request still writes its audit row"
@@ -140,6 +154,62 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AGENT_INVOKE_MAX_DEPTH": _fixed_value("4"),
     "AGENT_MAX_OUTPUT_TOKENS": _fixed_value("4096"),
     "AGENT_SYNC_TIMEOUT_SECONDS": _fixed_value("30 seconds"),
+    "COMPOSITE_MAX_DEPTH": _fixed_value("8"),
+    "DISPATCH_CONCURRENCY_SLOT_TTL_SECONDS": _fixed_value("3600 seconds"),
+    "HTTP_MAX_REQUEST_BODY_BYTES": _fixed_value("33554432 bytes (32 MiB)"),
+    "MEHO_CONNECTOR_MAX_RESPONSE_BYTES": _fixed_value("104857600 bytes (100 MiB)"),
+    "RESULT_HANDLE_MAX_RECORD_BYTES": _fixed_value("16777216 bytes (16 MiB)"),
+    "RESULT_QUERY_EXECUTOR_WORKERS": _fixed_value("4"),
+    "RESULT_REDUCTION_MAX_DECODED_BYTES": _fixed_value("67108864 bytes (64 MiB)"),
+    "RESULT_REDUCTION_MAX_DEPTH": _fixed_value("64"),
+    "RESULT_REDUCTION_MAX_NODES": _fixed_value("2000000"),
+    "CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS": _fixed_value("600 seconds"),
+    "GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER": _fixed_value("3 (3 x 30 seconds)"),
+    "SENSOR_AUTH_FAILURE_PARK_THRESHOLD": _fixed_value("3"),
+    "SENSOR_RUNNER_STALL_AFTER_TICKS": _fixed_value("6"),
+    "CHECKS_ALERT_ADVISORY_WINDOW_MINUTES": _fixed_value(
+        "30 minutes, and 0 no longer turns it off"
+    ),
+    "DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES": _fixed_value(
+        "30 minutes, and 0 no longer turns it off"
+    ),
+    "REFLEX_ADVISORY_WINDOW_MINUTES": _fixed_value("30 minutes, and 0 no longer turns it off"),
+    "APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES": _fixed_value("15 minutes"),
+    "KB_SEARCH_PLAIN_SENTENCES": (
+        "a knowledge search always looks for any word when no passage holds every word"
+    ),
+    "KB_SEARCH_WORD_HINT": "search_knowledge always asks for key words and shows word_match",
+    "KB_WIKI_FILTERED_SEARCH": (
+        "a product or version filter always also searches the knowledge repo when its "
+        "index can apply the filter"
+    ),
+    "KB_WIKI_INTERLEAVE": (
+        "search_knowledge always lists store hits and knowledge repo hits in turns"
+    ),
+    "JSONFLUX_SAMPLE_BYTE_BUDGET": _fixed_value("4096 bytes"),
+    "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES": _fixed_value("262144 bytes"),
+    "RESULT_HANDLE_MAX_SPILL_ROWS": _fixed_value("10000 rows"),
+    "RESULT_QUERY_MAX_OUTPUT_BYTES": _fixed_value("262144 bytes"),
+    "RESULT_QUERY_MAX_OUTPUT_ROWS": _fixed_value("500 rows"),
+    "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES": _fixed_value("2097152 bytes"),
+    "RESULT_QUERY_TIMEOUT_SECONDS": _fixed_value("10 seconds"),
+    "SPACES_ENABLED": "Spaces is no longer part of MEHO; nothing replaces it",
+    "APPROVAL_EXPIRY_ENABLED": _ALWAYS_RUNS,
+    "APPROVAL_EXPIRY_TICK_INTERVAL_SECONDS": _fixed_value("300 seconds"),
+    "GRANT_EXPIRY_ENABLED": _ALWAYS_RUNS,
+    "GRANT_EXPIRY_TICK_INTERVAL_SECONDS": _fixed_value("300 seconds"),
+    "GATEWAY_DEADMAN_ENABLED": _ALWAYS_RUNS,
+    "GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS": _fixed_value("30 seconds"),
+    "GATEWAY_UNREPORTED_MINT_ENABLED": _ALWAYS_RUNS,
+    "GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS": _fixed_value("60 seconds"),
+    "AGENT_RUN_REAPER_ENABLED": _ALWAYS_RUNS,
+    "AGENT_RUN_REAPER_TICK_INTERVAL_SECONDS": _fixed_value("30 seconds"),
+    "AGENT_RUN_REAPER_MAX_PER_TICK": _fixed_value("50"),
+    "AGENT_RUN_LEASE_TTL_SECONDS": _fixed_value("60 seconds"),
+    "OPERATION_RUN_REAPER_ENABLED": _ALWAYS_RUNS,
+    "OPERATION_RUN_REAPER_TICK_INTERVAL_SECONDS": _fixed_value("30 seconds"),
+    "OPERATION_RUN_REAPER_MAX_PER_TICK": _fixed_value("50"),
+    "OPERATION_RUN_LEASE_TTL_SECONDS": _fixed_value("60 seconds"),
 }
 
 #: The names that stop the start when set to a true value, with what

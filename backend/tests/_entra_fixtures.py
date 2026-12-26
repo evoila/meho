@@ -6,7 +6,7 @@
 Every id, name, domain and secret here is invented. None belongs to a real
 tenant, user, group or app. The login helpers (fake tokens, the token
 answer, the operator, the counting secret loader) come from
-``tests/_azure_fixtures.py``, because both connectors share one login.
+``tests/connectors/azure/_azure_fixtures.py``, because both connectors share one login.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 from uuid import UUID
 
 from meho_backplane.connectors.entra.session import EntraCredentials
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     CLIENT_A,
     MEHO_TENANT,
     OBJECT_A,

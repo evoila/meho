@@ -57,7 +57,8 @@ operation event, operation results, search hits, topology node
 properties. Two helpers cover them:
 
 * :func:`wrap_untrusted_strings` wraps every string leaf of a nested
-  dict / list in the envelope and leaves every other value as it is.
+  dict / list in the envelope, neutralises any delimiter in a dict key,
+  and leaves every other value as it is.
   The broadcast feed uses it on ``payload.params`` and ``work_ref``.
 * :data:`DATA_NOTICE` is one short sentence an MCP tool puts into its
   answer under :data:`DATA_NOTICE_KEY` when the answer's values must
@@ -266,15 +267,19 @@ def wrap_untrusted_text(text: str) -> str:
 def wrap_untrusted_strings(value: Any) -> Any:
     """Wrap every string leaf of *value* (nested dicts / lists) in the envelope.
 
-    Dict keys, numbers, booleans and ``None`` stay as they are, so the
-    shape of the answer does not change. Used where a structured value
+    Numbers, booleans and ``None`` stay as they are, so the shape of the
+    answer does not change. A dict key stays readable as a key, with any
+    delimiter inside it neutralised: the writer of a value can choose its
+    key too, and a forged marker there would look like the end of an
+    envelope. No entry is lost when two keys become equal
+    (:func:`_with_text_keys`). Used where a structured value
     holds free text that a person or an agent typed and that a later
     agent only reads, never reuses as an input.
     """
     if isinstance(value, str):
         return wrap_untrusted_text(value)
     if isinstance(value, dict):
-        return {key: wrap_untrusted_strings(item) for key, item in value.items()}
+        return _with_text_keys(value, neutralise_delimiters, wrap_untrusted_strings)
     if isinstance(value, list):
         return [wrap_untrusted_strings(item) for item in value]
     return value

@@ -106,6 +106,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import credential_cache_key
+from meho_backplane.connectors._shared.credential_backend import needs_operator_token
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.log_host import error_text
 from meho_backplane.connectors._shared.login_mark import login_request
@@ -394,7 +395,7 @@ class ProfiledRestConnector(HttpConnector):
         expires); ``oauth2_mint`` re-mints once the monotonic clock passes
         the TTL.
         """
-        if not operator.raw_jwt:
+        if needs_operator_token(target, operator):
             # No secret reference is a setup error, not a sign-in that needs a person.
             _require_secret_ref(target)
             raise OperatorTokenRequiredError(

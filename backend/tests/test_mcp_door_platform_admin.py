@@ -43,7 +43,6 @@ from meho_backplane.mcp.registry import (
     ToolSurface,
     get_tool,
     register_mcp_resource,
-    tool_surface,
 )
 from meho_backplane.operations.ingest.jobs import get_job_registry, reset_job_registry_for_tests
 from meho_backplane.operations.role_floors import READER_CHANGE_CODE, READER_CHANGE_SENTENCE
@@ -194,7 +193,7 @@ def test_a_session_without_the_admin_scope_lists_no_operator_tool() -> None:
     for name in names:
         found = get_tool(name)
         assert found is not None, name
-        surfaces[name] = tool_surface(found[0])
+        surfaces[name] = found[0].surface
     assert names
     assert set(surfaces.values()) == {ToolSurface.WORKING}, surfaces
 

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // ---------- command-tree shape tests for the write verbs (#1406) ----------
@@ -326,5 +328,63 @@ func TestWriteResultPrintsRequestedUsername(t *testing.T) {
 	})
 	if !strings.Contains(buf.String(), "requested_username: event-guest") {
 		t.Fatalf("requested_username not printed:\n%s", buf.String())
+	}
+}
+
+// TestClientWritesForwardTheSecretReference — client create / update send
+// --client-secret-ref and --client-secret-mount as params, leave them out
+// when they are not given, and have no flag for the secret itself.
+func TestClientWritesForwardTheSecretReference(t *testing.T) {
+	const ref = "vault:apps/meho-web#client_secret"
+	for _, tc := range []struct {
+		name string
+		cmd  func() *cobra.Command
+		args []string
+		want map[string]any
+	}{
+		{"create", newClientCreateCmd, []string{"--client-secret-ref", ref, "--client-secret-mount", "kv-apps"},
+			map[string]any{"client_secret_ref": ref, "client_secret_mount": "kv-apps"}},
+		{"create without", newClientCreateCmd, nil, map[string]any{}},
+		{"update", newClientUpdateCmd, []string{"--client-id", "app-a", "--client-secret-ref", ref},
+			map[string]any{"client_secret_ref": ref}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured map[string]any
+			srv := mockBackplane(t, map[string]mockHandler{
+				"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
+					if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+						t.Errorf("decode: %v", err)
+						w.WriteHeader(400)
+						return
+					}
+					writeJSON(t, w, 200, CallResult{Status: "ok", Result: json.RawMessage(`{}`)})
+				},
+			})
+			defer srv.Close()
+			primeToken(t, srv.URL)
+			repPath := filepath.Join(t.TempDir(), "client.json")
+			if err := os.WriteFile(repPath, []byte(`{"clientId":"app-a"}`), 0o600); err != nil {
+				t.Fatalf("write rep: %v", err)
+			}
+
+			cmd := tc.cmd()
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs(append([]string{"--target", "keycloak-lab", "-f", repPath,
+				"--backplane", srv.URL}, tc.args...))
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+
+			params, _ := captured["params"].(map[string]any)
+			for _, key := range []string{"client_secret_ref", "client_secret_mount"} {
+				if params[key] != tc.want[key] {
+					t.Errorf("%s = %v, want %v", key, params[key], tc.want[key])
+				}
+			}
+			if cmd.Flags().Lookup("client-secret") != nil {
+				t.Errorf("there must be no inline --client-secret flag")
+			}
+		})
 	}
 }

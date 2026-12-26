@@ -204,6 +204,7 @@ async def _add_grant(operator: Operator, op_id: str, target: _Target) -> None:
                 target_id=target.id,
                 reason="directory automation",
                 created_by_sub="op-person",
+                creator_role="Admin",
             )
         )
         await session.commit()

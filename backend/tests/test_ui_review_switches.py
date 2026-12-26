@@ -2078,8 +2078,8 @@ def test_the_audit_row_of_a_drawer_edit_names_the_connector_and_the_operation(
     admin = _person(monkeypatch, platform_admin=True)
     try:
         stored = _send(admin, "PATCH", _EDIT, {**_GROUPED, "is_enabled": "true"})
-        # A risk level that is no risk level: the edit is refused.
-        refused = _send(admin, "PATCH", _EDIT, {**_LOOSE, "safety_level": "no-such-level"})
+        # A risk level waits for approval as ``policy.op_edit``: the edit is refused here.
+        refused = _send(admin, "PATCH", _EDIT, {**_LOOSE, "safety_level": "dangerous"})
         setting = _send(
             admin,
             "PUT",
@@ -2096,11 +2096,11 @@ def test_the_audit_row_of_a_drawer_edit_names_the_connector_and_the_operation(
         operator.stop()
 
     statuses = [answer.status_code for answer in (stored, refused, setting, switch, no_role)]
-    assert statuses == [200, 400, 200, 200, 403]
+    assert statuses == [200, 403, 200, 200, 403]
     assert "Edit rejected" in refused.text
     assert _request_rows() == [
         ("PATCH", _EDIT, 200, _CONNECTOR_ID, _OP_ID),
-        ("PATCH", _EDIT, 400, _CONNECTOR_ID, _NO_GROUP_OP),
+        ("PATCH", _EDIT, 403, _CONNECTOR_ID, _NO_GROUP_OP),
         ("PUT", _SETTING, 200, _CONNECTOR_ID, _OP_ID),
         ("PATCH", _SWITCH, 200, _CONNECTOR_ID, _NO_GROUP_OP),
         ("PATCH", _EDIT, 403, _CONNECTOR_ID, _NO_GROUP_OP),

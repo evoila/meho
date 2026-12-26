@@ -126,6 +126,7 @@ from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.display_name import principal_display_name
 from meho_backplane.auth.fresh_sign_in import CLOCK_SKEW_SECONDS
+from meho_backplane.auth.narrowing_record import NarrowingRecord
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, is_human_principal
 from meho_backplane.auth.principal_block import (
     BLOCK_CACHE_SECONDS,
@@ -283,6 +284,12 @@ from meho_backplane.operations.grant_approval import (
     grant_facts,
     is_rights_change,
     same_login,
+)
+from meho_backplane.operations.narrowing import (
+    NARROWING_KEY,
+    narrowing_of,
+    record_narrowing,
+    recorded_narrowing,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
@@ -806,13 +813,20 @@ class _Asker:
     behind it (:func:`behind_subs`, the compare of the self-approval rule),
     *reveal_secret* the choice to reveal secret values, *act* the acting
     agent (``principal_act``, ``None`` for a call with none), *run_id*
-    the agent run (``None`` for a call outside a run) and *profile* the MCP
-    profile of the session (``None`` for a session with none). A waiting
-    request is given back to a call only when all six are the same.
+    the agent run (``None`` for a call outside a run), *profile* the MCP
+    profile of the session (``None`` for a session with none) and *narrowed*
+    what the permission restrictions of the caller are looked up by, with the
+    ones that hold. A waiting request is given back to a call only when all
+    seven are the same.
 
     The run of a request looks at targets with the profile the request
     records. So two sessions of one login with different profiles never
     share a request (:func:`_records_profile`).
+
+    Its run also looks up the restrictions by the session, login client and
+    agent run the request records. So two sign-in sessions or two login
+    clients never share one: a restriction set later for the second would
+    not count. A request with no readable record is given back to no call.
     """
 
     kind: str | None
@@ -821,9 +835,10 @@ class _Asker:
     act: str | None
     run_id: uuid.UUID | None
     profile: str | None
+    narrowed: NarrowingRecord
 
     def asked(self, request: ApprovalRequest) -> bool:
-        """True when *request* was asked the same way: all six values are the same."""
+        """True when *request* was asked the same way: all seven values are the same."""
         return (
             request.principal_kind == self.kind
             and bool(request.reveal_secret) == self.reveal_secret
@@ -831,6 +846,8 @@ class _Asker:
             and request.principal_act == self.act
             and request.run_id == self.run_id
             and _records_profile(request, self.profile)
+            and self.narrowed.recorded
+            and recorded_narrowing(requester_of(request).subject) == self.narrowed
         )
 
 
@@ -1829,6 +1846,7 @@ async def create_pending_request(
     wait_reason: str | None = None,
     allow_same_call_reuse: bool = True,
     op_class: str | None = None,
+    checked_restrictions: tuple[uuid.UUID, ...] = (),
 ) -> ApprovalRequest:
     """Insert a pending :class:`ApprovalRequest` row + one audit row.
 
@@ -1931,6 +1949,10 @@ async def create_pending_request(
             Used when *proposed_effect* is ``None`` (the effect could not be
             built), so a class stored on an ingested row still counts: the
             request stores no plain parameters of a ``credential_write``.
+        checked_restrictions: The permission restrictions the policy decision
+            checked this call against
+            (:attr:`~meho_backplane.policy.stamp.RuleStamp.restrictions`).
+            Each must still hold now.
 
     Returns:
         The flushed :class:`ApprovalRequest` row (new, or reused).
@@ -1940,6 +1962,8 @@ async def create_pending_request(
             request for a different call.
         NoPersonWaitsError: the stored policy cannot be read and no person
             or agent session waits for this call; nothing is stored.
+        NarrowingRefusedError: a permission restriction of the caller ended
+            or was deleted since the policy decision; nothing is stored.
     """
     if _no_person_waits(operator):
         raise NoPersonWaitsError(NO_PERSON_WAITS_TEXT)
@@ -1982,6 +2006,13 @@ async def create_pending_request(
     principal_act: str | None = resolve_actor_sub()
     if requester is not None:
         principal_act = requester.act
+    # The permission restrictions this request is asked under; its run needs each of them.
+    narrowed = await record_narrowing(
+        session,
+        operator.tenant_id,
+        narrowing_of(operator) if requester is None else recorded_narrowing(requester.subject),
+        checked_restrictions,
+    )
     asker = _Asker(
         principal_kind,
         behind_subs(people_behind),
@@ -1989,6 +2020,7 @@ async def create_pending_request(
         principal_act,
         run_id,
         _session_profile(operator, requester),
+        narrowed,
     )
 
     if idempotency_key is not None:
@@ -2062,6 +2094,7 @@ async def create_pending_request(
         proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
     proposed_effect = _with_caller_kind(proposed_effect, operator, requester)
     proposed_effect = _with_requester_record(proposed_effect, operator, requester)
+    proposed_effect = _with_narrowing(proposed_effect, narrowed)
     # The steps of the card that may ask for their own approval; no note on a
     # card made in a run that goes on after an approval.
     from meho_backplane.operations.card_ask_again import with_ask_again
@@ -4910,6 +4943,24 @@ def _with_requester_record(
     preflight = dict(preflight) if isinstance(preflight, dict) else {}
     preflight.setdefault(_REQUESTER_KEY, record)
     return {**effect, _PERMISSION_PREFLIGHT_KEY: preflight}
+
+
+def _with_narrowing(proposed_effect: dict[str, Any], narrowed: NarrowingRecord) -> dict[str, Any]:
+    """Put the permission restrictions the request is asked under in the record of who asked."""
+    from meho_backplane.operations._preview import (
+        AGENT_REQUESTER_RECORD_KEY,
+        REQUESTER_RECORD_KEY,
+    )
+
+    stored = narrowed.model_dump(mode="json")
+    return {
+        **proposed_effect,
+        **{
+            key: {**proposed_effect[key], NARROWING_KEY: stored}
+            for key in (AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY)
+            if isinstance(proposed_effect.get(key), dict)
+        },
+    }
 
 
 def _is_agent_record(record: dict[str, Any]) -> bool:

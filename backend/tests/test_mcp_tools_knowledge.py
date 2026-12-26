@@ -53,11 +53,12 @@ from meho_backplane.untrusted_text import (
     wrap_untrusted_text,
 )
 from tests._kb_embedding_stub import fake_embedding_service
-from tests._switches_off import kb_plain_sentences_off  # noqa: F401 — pytest-discovered fixture
+from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
 from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     post_mcp,
+    registered_tools,
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
 
@@ -148,12 +149,7 @@ def test_tool_descriptions_satisfy_ai_engineering_anchor(
     degraded agent UX. Keeps the assertion loose (substring presence)
     so prose can evolve without churn.
     """
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-    )
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
 
     search_desc = tools_by_name["search_knowledge"]["description"]
     # What: kb search.
@@ -199,12 +195,7 @@ def test_add_to_knowledge_slug_description_teaches_leading_letter_rule(
     positive / negative example pair surfaces here. Substring matching
     keeps the assertion loose so prose can evolve.
     """
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-    )
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
 
     slug_desc = tools_by_name["add_to_knowledge"]["inputSchema"]["properties"]["slug"][
         "description"
@@ -234,7 +225,7 @@ def test_add_to_knowledge_slug_description_teaches_leading_letter_rule(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_returns_ranked_hits(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -318,7 +309,7 @@ async def test_tools_call_search_knowledge_returns_ranked_hits(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_forwards_filters_and_limit(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -366,7 +357,7 @@ async def test_tools_call_search_knowledge_forwards_filters_and_limit(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_forwards_metadata_filters(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -424,7 +415,7 @@ async def test_tools_call_search_knowledge_forwards_metadata_filters(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_tools_call_search_knowledge_kind_only_filters_omit_metadata_filters(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -478,19 +469,7 @@ def test_search_knowledge_tool_description_drops_currently_ignored_disclaimer(
     contract: non-``kind`` keys translate to ``documents.metadata @>``
     containment.
     """
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list",
-            "params": {},
-        },
-    )
-    assert response.status_code == 200
-    tools = response.json()["result"]["tools"]
-    search = next(t for t in tools if t["name"] == "search_knowledge")
+    search = registered_tools()["search_knowledge"]
     assert "currently ignored" not in search["description"]
     assert "currently ignored" not in search["inputSchema"]["properties"]["filters"]["description"]
     # The description must also mention the new behaviour so an agent
@@ -586,7 +565,7 @@ def test_tools_call_search_knowledge_rejects_over_cap_query(
     [TenantRole.OPERATOR],
     indirect=True,
 )
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 def test_tools_call_search_knowledge_accepts_at_cap_query(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
@@ -1089,7 +1068,7 @@ def test_kb_tools_hidden_from_read_only_operator(
     indirect=True,
 )
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_search_knowledge_binds_operator_tenant_to_retrieve(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:

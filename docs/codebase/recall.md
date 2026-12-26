@@ -77,7 +77,7 @@ When the block is added:
   its first answer, the `pending` one, so the agent sees it before the
   long operation ends.
 - A `call_operation` answer keeps its wire limit
-  (`result_complete_response_wire_max_bytes`): when the block would push
+  (256 KiB, `answer_limits.COMPLETE_ANSWER_WIRE_BYTES`): when the block would push
   the answer over it, the answer goes out without the block. The block
   never makes a result `partial`.
 - A failed lookup gives `status: unavailable`. It never fails the

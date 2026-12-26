@@ -31,6 +31,11 @@ The order:
    fact (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`).
    The fact "has a preview" comes from what the server registered, never
    from the call.
+   Then the **permission restrictions** of the caller's session, hosted
+   agent run or login client
+   (:func:`~meho_backplane.operations.narrowing.check_narrowing`), at that
+   level: a call outside one of them is refused (``model:narrowed``), before
+   any grant or rule that lets a call run counts.
 3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`). Its first
    step: while a stored ``approvals`` part cannot be read, every call waits
    (``model:policy_not_readable_waits``). Then the level,
@@ -41,9 +46,13 @@ The order:
    stored.
 4. **A cover.** A waiting call of a service login may run under a live
    standing grant or a live run approval, by level only: never at
-   ``destructive``. The read scope of the service login is asked for every
-   read, also under a cover: a read outside the scope is refused
-   (``model:read_scope``), and the cover is not used.
+   ``destructive``. The person who made the grant, or approved the run
+   approval, must not be blocked and must be allowed to approve the call
+   now (:mod:`~meho_backplane.operations.grant_creator`,
+   :mod:`~meho_backplane.operations.run_approval_gate`). The read scope
+   of the service login is asked for every read, also under a cover: a read
+   outside the scope is refused (``model:read_scope``), and the cover is
+   not used.
 5. **A check of the call's input.** An operation can register a check of
    its params that says the call needs a person
    (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`):
@@ -103,6 +112,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from uuid import UUID
 
 import structlog
 
@@ -121,6 +131,7 @@ from meho_backplane.operations.call_level import (
     with_stored_facts,
 )
 from meho_backplane.operations.card_reads import remembered
+from meho_backplane.operations.narrowing import check_narrowing
 from meho_backplane.operations.role_floors import asker_floor_denial, role_floor_denial
 from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
@@ -167,6 +178,10 @@ RULE_TEXTS: Final[dict[str, str]] = {
     "model:unconfirmed_on_high_risk": (
         "the target is high risk, and nobody has confirmed the facts of this imported "
         "operation, which has no preview; a person confirms them in the review drawer first"
+    ),
+    "model:narrowed": (
+        "a permission restriction of the caller's session, hosted agent run or login client "
+        "does not allow this call"
     ),
     "model:read_scope": "the call is outside the read scope of this service login",
     "model:destructive_waits": "a destructive operation always waits for a person's approval",
@@ -348,12 +363,14 @@ class _Inputs:
     approve_policy: ApprovePolicy
     #: An agent, a service login or a hosted run whose role is below the operation's role.
     below_role: bool = False
-    #: The wait reason's words for each run approval that lists the call but
-    #: does not cover it; the cover lookup fills it, and the wait reason has the first.
-    refused_run_approvals: list[str] = field(default_factory=list)
+    #: The wait reason's words for each standing grant or run approval that names the call
+    #: but does not cover it; the cover lookup fills it, and the wait reason has the first.
+    refused_covers: list[str] = field(default_factory=list)
     #: The answer of the read scope of a service login, asked once per call: the
     #: cover lookup and the run read the same answer (:func:`_read_scope_refusal`).
     read_scope: dict[str, str | None] = field(default_factory=dict)
+    #: The permission restrictions of the caller this call was checked against.
+    restrictions: tuple[UUID, ...] = ()
 
 
 def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswer:
@@ -415,7 +432,13 @@ def _card_level(level: LevelInForce | None) -> str | None:
     return level.level
 
 
-def _stamp(rule: str, verdict: str, level: LevelInForce | None, text: str | None = None) -> None:
+def _stamp(
+    rule: str,
+    verdict: str,
+    level: LevelInForce | None,
+    text: str | None = None,
+    restrictions: tuple[UUID, ...] = (),
+) -> None:
     source, _, rule_id = rule.partition(":")
     keep_rule(
         RuleStamp(
@@ -425,6 +448,7 @@ def _stamp(rule: str, verdict: str, level: LevelInForce | None, text: str | None
             decided=True,
             verdict=verdict,
             level=_card_level(level),
+            restrictions=restrictions,
         )
     )
 
@@ -535,8 +559,9 @@ async def _input_needs_person(facts: CallFacts) -> bool:
 async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
     """A live standing grant or run approval that covers a waiting service call.
 
-    A run approval's cover asks the approve rule at the level in force and
-    with the policy files of this decision (*inputs*).
+    Both covers ask the approve rule at the level in force and with the
+    policy files of this decision (*inputs*): for the person who made the
+    grant, and for the person who approved the run approval.
     """
     from meho_backplane.operations._validate import _grant_or_run_approval
     from meho_backplane.operations.grant_cover_check import grant_cover_refusal
@@ -564,7 +589,7 @@ async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
         decide_only=facts.decide_only or scope_refuses,
         level=inputs.level.level,
         policy=inputs.approve_policy,
-        refused=inputs.refused_run_approvals,
+        refused=inputs.refused_covers,
     )
     return cleared
 
@@ -720,7 +745,7 @@ async def _run(
     denial = await _read_scope_refusal(facts, inputs, covered=cover_reason is not None)
     if denial is not None:
         return _refuse("model:read_scope", denial, level)
-    _stamp(answer.rule, "run", level)
+    _stamp(answer.rule, "run", level, restrictions=inputs.restrictions)
     return CallDecision(PermissionVerdict.AUTO_EXECUTE, cover_reason, answer.rule, level)
 
 
@@ -754,9 +779,9 @@ async def _wait(
         )
         if hint is not None:
             reason = f"{reason}; {hint}"
-        if inputs.refused_run_approvals:
-            reason = f"{reason}; {inputs.refused_run_approvals[0]}"
-    _stamp(answer.rule, "wait", level, text)
+        if inputs.refused_covers:
+            reason = f"{reason}; {inputs.refused_covers[0]}"
+    _stamp(answer.rule, "wait", level, text, inputs.restrictions)
     return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 
 
@@ -805,6 +830,13 @@ async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
     )
 
 
+def _declared_steps(descriptor: EndpointDescriptor) -> list[str]:
+    """The operations of the declared steps of a multi-step operation, at every depth."""
+    from meho_backplane.operations.approved_run_rights import card_steps_of
+
+    return list(dict.fromkeys(step for _, step in card_steps_of(descriptor.op_id, "")))
+
+
 async def decide_call(facts: CallFacts) -> CallDecision:
     """Run, wait or refuse for one call, with the level in force; see the module text."""
     operator = facts.operator
@@ -815,6 +847,18 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if refusal is not None:
         return _refuse(*refusal)
     inputs = await _inputs(facts, actor_sub)
+    # Before any grant or rule that lets the call run; a restriction only refuses.
+    narrowed = await check_narrowing(
+        operator,
+        op_id=facts.descriptor.op_id,
+        steps=_declared_steps(facts.descriptor),
+        connector_id=facts.connector_id or connector_id_of(facts.descriptor),
+        target=facts.target,
+        level=inputs.level.level,
+    )
+    if narrowed.refusal is not None:
+        return _refuse("model:narrowed", narrowed.refusal, inputs.level)
+    inputs = replace(inputs, restrictions=narrowed.held)
     own_columns = _own_columns(operator, actor_sub)
     floor = _person_role_floor(facts)
     if floor is not None and (actor_sub is None or _ask(inputs, "service_agent").answer == "run"):

@@ -48,8 +48,8 @@ See
 - `REFLEX_ADVISORY_EXTRAS_KEY = "reflex_advisory"` — the extras key,
   sibling of `ADVISORY_EXTRAS_KEY` (`target_activity_advisory`) and
   `CHECKS_ADVISORY_EXTRAS_KEY` (`checks_alert_advisory`).
-- `settings.reflex_advisory_window_minutes` — dedupe window, default
-  `30`, `ge=0`; `0` disables the advisory before any I/O.
+- `WINDOW_MINUTES` — the time in which a session gets the same nudge at
+  most once: 30 minutes, fixed.
 - `meho_backplane.broadcast.announce_gate.announce_gate_blocks(operator, *, op_class, safety_level, target_name)`
   — the gate decision; returns a remediation string (block) or `None`.
   Always `None` for a person (`_is_person(operator)`: `is_human_principal`
@@ -79,7 +79,6 @@ _dispatch.reduce_answer._reduce_and_audit_success(...)   # after the audit commi
   → build_checks_alert_advisory(...)        # #2718 fragment (all classes)
   → build_reflex_advisory(operator, op_class, target_name)   # this fragment
       [gate — returns {} without any I/O when:]
-        · settings.reflex_advisory_window_minutes == 0
         · resolve_agent_session_id() is None   # no MCP session (CLI etc.)
       [otherwise, heuristics in priority order, first winner returns:]
         · read-before-act:  no audit_log row (or usage event) with
@@ -184,9 +183,8 @@ dispatch(...)   # Step 4, verdict == AUTO_EXECUTE, not the _approved resume
   enablement flag is read through a
   60s per-tenant TTL cache. A person, a read-class dispatch or a disabled
   tenant pays nothing on the gate.
-- **`0` disables the advisory.** `REFLEX_ADVISORY_WINDOW_MINUTES` (default
-  30) short-circuits before session resolution or I/O when `0`. The gate
-  has no global knob — it is OFF unless a tenant opts in.
+- **The advisory is always on.** No setting turns it off. The gate has no
+  install setting either — it is OFF unless a tenant opts in.
 
 ## Which claims count (#4091)
 
@@ -280,19 +278,17 @@ audited and clears the 60s cache for that tenant.
 The fragment is present on a response only when **all** of these hold.
 Any one absent is a silent, correct `{}` — never a defect:
 
-1. **The window is non-zero.** `REFLEX_ADVISORY_WINDOW_MINUTES=0`
-   short-circuits to `{}` before any session resolution or I/O.
-2. **The dispatch has an agent session.** `resolve_agent_session_id()`
+1. **The dispatch has an agent session.** `resolve_agent_session_id()`
    is non-`None` — an agent-run id (`agent_session_id_var`) *or* a
    direct MCP session's `Mcp-Session-Id` header. An operator CLI / REST
    call, a system sweep, **and a header-less MCP client that POSTed
    `tools/call` without completing `initialize`** all resolve to `None`
    and get no nudge (`audit_log.agent_session_id` lands NULL for that
    same header-less call — see `mcp_session_id_capture_mode`).
-3. **The dispatch succeeded.** The fragment rides an already-ok
+2. **The dispatch succeeded.** The fragment rides an already-ok
    response, built after the audit commit — never a denied / error /
    awaiting-approval envelope.
-4. **A heuristic both qualifies and wins its dedupe claim.** Read: no
+3. **A heuristic both qualifies and wins its dedupe claim.** Read: no
    prior `meho_broadcast_recent` row for the session. Announce:
    write-class op with no covering active claim. And the
    `(session, heuristic)` key must be unclaimed this window — a second

@@ -1,0 +1,111 @@
+{{- /*
+  The chart sets these three itself, and Kubernetes takes the last entry of a
+  name. So an entry in `extraEnv` would go around the https check and the
+  Secret with the code.
+*/}}
+{{- range .Values.extraEnv }}
+  {{- if has .name (list "MEHO_RUNNER_CENTRAL_URL" "MEHO_RUNNER_ID" "MEHO_RUNNER_ENROLLMENT_CODE") }}
+    {{- fail (printf "extraEnv sets %s, but the chart sets it. Use centralUrl, runnerId or enrollment.secretName." .name) }}
+  {{- end }}
+  {{- if and (eq .name "MEHO_RUNNER_TOKEN") (or (hasKey . "value") (not (dig "valueFrom" "secretKeyRef" "name" "" .))) }}
+    {{- fail "extraEnv sets MEHO_RUNNER_TOKEN as plain text. Put the token in a Secret and use valueFrom.secretKeyRef." }}
+  {{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "meho-runner.fullname" . }}
+  labels:
+    {{- include "meho-runner.labels" . | nindent 4 }}
+spec:
+  # Always one pod, and the old one stops first: two pods with the same key
+  # and folder would run each check twice.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "meho-runner.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "meho-runner.selectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        # No port and no probe: nothing connects to a runner. It ends when it
+        # cannot start, and the central MEHO sees when it stops reporting.
+        - name: runner
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "meho_backplane.runner"]
+          env:
+            - name: MEHO_RUNNER_CENTRAL_URL
+              value: {{ .Values.centralUrl | quote }}
+            - name: MEHO_RUNNER_ID
+              value: {{ .Values.runnerId | quote }}
+            - name: MEHO_RUNNER_ENROLLMENT_CODE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.enrollment.secretName | quote }}
+                  key: {{ .Values.enrollment.secretKey | quote }}
+                  # The used code can be deleted, and the pod still starts.
+                  optional: true
+            {{- if .Values.caBundle.configMapName }}
+            - name: SSL_CERT_FILE
+              value: /etc/meho-runner/ca/ca.crt
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            # The whole volume, with the key and the spool as folders in it.
+            # A mount at the key folder itself would let Kubernetes change the
+            # rights of the key file.
+            - name: data
+              mountPath: /var/lib/meho
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.caBundle.configMapName }}
+            - name: ca-bundle
+              mountPath: /etc/meho-runner/ca
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "meho-runner.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.caBundle.configMapName }}
+        - name: ca-bundle
+          configMap:
+            name: {{ .Values.caBundle.configMapName | quote }}
+            items:
+              - key: {{ .Values.caBundle.key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

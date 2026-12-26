@@ -17,6 +17,7 @@ through ``POST /mcp`` and check that:
 from __future__ import annotations
 
 import asyncio
+import json
 import unicodedata
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -175,7 +176,7 @@ def _write(client: TestClient, login: Operator, header: str | None, **extra: Any
 
 def _status(answer: dict[str, Any]) -> str:
     assert "error" not in answer, answer
-    status: str = answer["result"]["structuredContent"]["status"]
+    status: str = json.loads(answer["result"]["content"][0]["text"])["status"]
     return status
 
 

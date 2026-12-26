@@ -9,6 +9,7 @@ the answer then has ``secret_ref_derived: true``.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -81,6 +82,6 @@ async def test_mcp_register_shows_secret_ref_and_derived(
     )
 
     assert result["isError"] is False
-    payload = result["structuredContent"]
+    payload = json.loads(result["content"][0]["text"])
     assert payload["secret_ref"] == expected_ref
     assert payload["secret_ref_derived"] is expected_derived

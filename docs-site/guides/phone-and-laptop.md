@@ -82,9 +82,15 @@ It is encrypted on its way to your device, so the push service of the
 browser maker cannot read the text. The push service does see the
 request id (see [What leaves your network](#what-leaves-your-network)).
 
-A tap opens the approvals page of your MEHO. You approve there as always:
-signed in, with one click. A notification does not
-let you approve, and it does not change who may approve.
+A tap opens that request on the approvals page of your MEHO. A tap on
+"Approvals changed" opens the page with the whole list. You approve there
+as always: signed in, with one click, or with your passkey when MEHO asks
+for it. A notification does not let you approve, and it does not change
+who may approve.
+
+If you work in several tenants and MEHO cannot open the request, switch to
+the tenant that the notification names, then tap it again or find the
+request in the list.
 
 ### The VPN
 
@@ -148,7 +154,8 @@ the browser maker. It carries:
 
 - the title and text from the table above: the words, the tenant name and
   the request id;
-- the address of the approvals page, as a path (`/ui/approvals`);
+- the address of the request on the approvals page, as a path
+  (`/ui/approvals?open=<request id>`);
 - the address of your MEHO, in the signed key token (when it is an
   `https://` address);
 - the push address of the person's browser, which the browser maker made;
@@ -274,10 +281,8 @@ See
 
 ### A lost or new device
 
-- **Lost device:** sign in on another device. On the account page, under
-  **Account security → Signing in**, delete the passkey of the lost
-  device. Or ask an admin to delete it (in the Keycloak admin console:
-  **Users → you → Credentials**).
+- **Lost device:** follow [I lost my passkey](i-lost-my-passkey.md). It
+  also covers your approval passkey, which is not in Keycloak.
 - **New device:** add a passkey on it, as above.
 - **New MEHO address:** a passkey works only for the address where you
   made it. Add a new passkey on the new address.

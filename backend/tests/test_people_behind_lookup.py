@@ -268,6 +268,7 @@ async def test_a_service_login_counts_pairing_and_standing_grants_in_force() -> 
             connector_id="x-1.0",
             reason="build",
             created_by_sub="grant-live",
+            creator_role="Admin",
         ),
         ServicePrincipalGrant(
             tenant_id=_TENANT,
@@ -276,6 +277,7 @@ async def test_a_service_login_counts_pairing_and_standing_grants_in_force() -> 
             connector_id="x-1.0",
             reason="build",
             created_by_sub="grant-revoked",
+            creator_role="Admin",
             revoked_at=datetime.now(UTC),
             revoked_by_sub="admin",
         ),

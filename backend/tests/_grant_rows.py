@@ -32,8 +32,9 @@ async def seed_grant_row(
     expires_at: datetime | None = None,
     revoked_at: datetime | None = None,
 ) -> uuid.UUID:
-    """Write a grant row straight into one of the two grant tables."""
+    """Write a grant row straight into one of the two grant tables, made by an Admin."""
     grant_id = uuid.uuid4()
+    maker = {"creator_role": "Admin"} if model is ServicePrincipalGrant else {}
     async with get_sessionmaker()() as session:
         session.add(
             model(
@@ -47,6 +48,7 @@ async def seed_grant_row(
                 target_name_pattern=target_name_pattern,
                 reason="seeded by a test",
                 created_by_sub="op-admin",
+                **maker,
                 expires_at=expires_at,
                 revoked_at=revoked_at,
             )

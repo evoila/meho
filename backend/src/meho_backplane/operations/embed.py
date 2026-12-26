@@ -43,6 +43,7 @@ from meho_backplane.retrieval.embedding import (
     EMBEDDING_DIMENSION,
     EmbeddingService,
     get_embedding_service,
+    passage_text,
 )
 from meho_backplane.retrieval.indexer import compute_body_hash
 
@@ -151,7 +152,7 @@ async def encode_endpoint_text(
         if STUB_DEFAULT_EMBEDDING:
             return [0.0] * EMBEDDING_DIMENSION
         service = get_embedding_service()
-    return await service.encode_one(text)
+    return await service.encode_one(passage_text(text))
 
 
 async def encode_endpoint_texts(
@@ -174,7 +175,7 @@ async def encode_endpoint_texts(
         service = get_embedding_service()
     vectors: list[list[float]] = []
     for start in range(0, len(texts), _ENCODE_BATCH):
-        chunk = list(texts[start : start + _ENCODE_BATCH])
+        chunk = [passage_text(text) for text in texts[start : start + _ENCODE_BATCH]]
         encoded = await service.encode(chunk)
         if len(encoded) != len(chunk):
             raise ValueError(

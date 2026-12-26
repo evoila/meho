@@ -117,7 +117,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", _BACKPLANE_URL)
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     # A configured profile is read-only unless it says otherwise.
     profiles = {"watch": {"tools": "operate", "connectors": ["roprofile"]}}
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
@@ -580,7 +579,7 @@ async def test_a_reader_runs_a_declared_read_at_safe() -> None:
     )
     rest = _rest_call("roprofile.thing.read", target=None, role="read_only")
 
-    assert mcp["result"]["structuredContent"]["status"] == "ok", mcp
+    assert json.loads(mcp["result"]["content"][0]["text"])["status"] == "ok", mcp
     assert rest.status_code == 200, rest.text
     assert rest.json()["status"] == "ok", rest.text
     assert _RAN == ["roprofile.thing.read", "roprofile.thing.read"]

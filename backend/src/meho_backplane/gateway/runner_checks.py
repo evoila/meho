@@ -89,6 +89,10 @@ from meho_backplane.checks.investigate import (
 from meho_backplane.checks.park_notify import ParkNotice, schedule_sensor_parked_notification
 from meho_backplane.checks.repository import accelerate_sensor_next_fire, record_sensor_result
 from meho_backplane.checks.runner import UNNAMED_ERROR, is_error_name, rule_error_text
+from meho_backplane.connectors._shared.local_creds import (
+    LOCAL_SECRET_MISSING_CODE,
+    LOCAL_SECRET_MISSING_TEXT,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     RunnerAssignmentRow,
@@ -308,6 +312,8 @@ def _outcome_for(
     """
     if too_large:
         return _unknown(_ANSWER_TOO_LARGE, max_bytes=RESULT_MAX_BYTES)
+    if item.status != "ok" and item.error_code == LOCAL_SECRET_MISSING_CODE:
+        return _unknown(LOCAL_SECRET_MISSING_TEXT)
     if item.status != "ok" or item.result is None:
         extra: dict[str, object] = {"runner_error": item.error or ""}
         if item.error_code == AUTH_FAILED_ERROR_CODE:
@@ -440,13 +446,11 @@ async def _count_auth(
     a refused login adds one, a result whose call succeeded sets the count
     back to 0. Returns the warning mail to send after the commit, or ``None``.
     """
-    settings = get_settings()
     parked = await count_auth_outcome(
         session,
         sensor.id,
         auth_failed=item.error_code == AUTH_FAILED_ERROR_CODE,
         dispatch_ok=item.status == "ok",
-        threshold=settings.sensor_auth_failure_park_threshold,
     )
     if not parked:
         return None

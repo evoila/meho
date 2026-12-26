@@ -50,7 +50,7 @@ from meho_backplane.operations._handler_resolve import (
     reset_handler_cache,
 )
 from meho_backplane.settings import get_settings
-from tests._azure_fixtures import (
+from tests.connectors.azure._azure_fixtures import (
     ARM_BASE,
     ARM_HOST,
     MEHO_TENANT,

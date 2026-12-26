@@ -474,7 +474,7 @@ async def test_scenario_1_mcp_replay_returns_multi_level_tree(
                 },
             )
     result = envelope["result"]
-    structured = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+    structured = json.loads(result["content"][0]["text"])
     # #2776: the MCP envelope carries the same key-set as REST, including
     # excluded_null_session_count (0 here — no header-less MCP rows seeded).
     assert set(structured.keys()) == {
@@ -602,7 +602,7 @@ async def test_scenario_2_mcp_tenant_isolation_same_session_id(
                 },
             )
     result = envelope["result"]
-    structured = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+    structured = json.loads(result["content"][0]["text"])
     all_ids = set(_flatten(structured["root"]))
     assert str(a_ids["root"]) in all_ids
     assert str(b_root) not in all_ids, "tenant-B row leaked into tenant-A MCP replay"

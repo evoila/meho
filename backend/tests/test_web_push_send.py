@@ -358,7 +358,7 @@ async def test_a_new_request_goes_to_the_people_who_may_approve_it(
         "title": "An approval waits",
         "body": f"Tenant {_TENANT_NAME}. Request {request.id}.",
         "tag": f"approval-{request.id}",
-        "url": "/ui/approvals",
+        "url": f"/ui/approvals?open={request.id}",
     }
 
 
@@ -551,6 +551,8 @@ async def test_the_rate_limit_holds_and_ends_with_one_summary(
     summary = push_service.to(admin)[1]
     assert summary["body"] == "3 more approval messages. Open the approvals page."
     assert summary["tag"] == "approval-summary"
+    # A summary is about several requests, so it opens the page itself.
+    assert summary["url"] == "/ui/approvals"
     # The summary waited for the whole window of the first message.
     assert window_clock.waited == [send_module.RATE_LIMIT_SECONDS]
 

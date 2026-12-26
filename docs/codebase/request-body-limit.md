@@ -4,7 +4,7 @@
 
 `RequestBodyLimitMiddleware` (`backend/src/meho_backplane/request_body_limit.py`)
 is the outermost middleware of the backplane app. It refuses any HTTP
-request body above `HTTP_MAX_REQUEST_BODY_BYTES` (default 32 MiB) with
+request body above 32 MiB (`MAX_BODY_BYTES`, fixed) with
 a `413` answer, before any handler or inner middleware reads the body.
 
 Before it, only `/mcp` (1 MiB) and the event ingest (256 KiB) capped
@@ -15,7 +15,7 @@ the one backstop for all routes; routes with a tighter cap keep it.
 
 | Symbol | Role |
 |---|---|
-| `RequestBodyLimitMiddleware` | Pure-ASGI middleware. Reads the cap from `Settings.http_max_request_body_bytes` once a request carries body bytes; a body-less request needs no settings. |
+| `RequestBodyLimitMiddleware` | Pure-ASGI middleware. Refuses a body above `MAX_BODY_BYTES`. It needs no settings. |
 | `RequestBodyTooLargeError` | Raised from the wrapped `receive` when the running byte total crosses the cap. An `HTTPException` with status `413`. |
 
 ## Control flow
@@ -40,10 +40,8 @@ sizes.
 
 ## Dependencies
 
-- `Settings.http_max_request_body_bytes` (`HTTP_MAX_REQUEST_BODY_BYTES`,
-  at least 1024). The default of 32 MiB sits above the largest body
-  MEHO accepts on purpose: the 20 MiB inline spec of
-  `POST /api/v1/connectors/ingest`.
+- No setting. The fixed 32 MiB sits above the largest body MEHO accepts
+  on purpose: the 20 MiB inline spec of `POST /api/v1/connectors/ingest`.
 - Registered last in `main.py`, so it is the outermost layer.
 
 ## Known issues

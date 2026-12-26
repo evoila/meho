@@ -1,0 +1,25 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The page of one list touch: the link that ``meho approvals approve``
+  prints for the steps of one change. The list is open in the approval
+  window of the page. Opening the page approves nothing.
+
+  Context: the context of ``approvals/_list.html``, with ``as_page`` true.
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Approve a change &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-xl space-y-4" data-testid="approval-list-page">
+  <h1 class="text-2xl font-semibold">Approve a change with your passkey</h1>
+  <p class="text-sm text-muted">
+    When you are done here, go back to the command line. You can close this page.
+  </p>
+  <a class="btn btn-sm btn-ghost" href="/ui/approvals">All approvals</a>
+</section>
+{% endblock %}
+
+{% block approvals_modal %}{% include "approvals/_list.html" %}{% endblock %}

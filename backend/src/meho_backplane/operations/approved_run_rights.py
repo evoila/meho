@@ -34,6 +34,9 @@ surface, or in the agent's own wait) and every re-run check:
 * **Once**: the approved call goes ahead once in a run.
 * **The grants of an agent that asked**, and of the acting agent of a
   hosted agent run: a ``deny`` grant, or no grant, refuses the run.
+* **The permission restrictions** the request was asked under
+  (:mod:`~meho_backplane.operations.narrowing`): one that was revoked or ran
+  out while the request waited refuses the run, whoever approved it.
 * **A revoked agent login** (the caller, or the acting agent of a hosted
   agent run) and a blocked login refuse the run.
 
@@ -77,6 +80,7 @@ import structlog
 from sqlalchemy import select
 
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY
+from meho_backplane.auth.narrowing_record import UNRECORDED, NarrowingRecord
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.operations.approval_resume_checks import (
     BROKEN,
@@ -96,6 +100,7 @@ from meho_backplane.operations.deny_reasons import (
     POLICY_DENIED,
     deny_reason_code,
 )
+from meho_backplane.operations.narrowing import narrowing_of, recorded_narrowing
 from meho_backplane.operations.secondary_target_policy import (
     act_binding,
     approved_agent_requester,
@@ -198,6 +203,8 @@ class ApprovedRun:
     #: (:func:`~meho_backplane.operations.approval_resume_checks.recorded_target`).
     connector_id: str | None = None
     target: TargetShape = None
+    #: The permission restrictions of who asked, as the request records them.
+    narrowing: NarrowingRecord = UNRECORDED
     #: The level that decides who may approve the card
     #: (:func:`~meho_backplane.operations.approval_queue.approval_risk_level`).
     approver_level: str = "destructive"
@@ -238,7 +245,11 @@ _approved_run_var: ContextVar[ApprovedRun | None] = ContextVar("approved_run", d
 def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) -> ApprovedRun:
     """The fields of *request* the rights check reads, with the *parent* the run re-enters."""
     from meho_backplane.operations._validate import compute_params_hash
-    from meho_backplane.operations.approval_queue import approval_risk_level, registered_level
+    from meho_backplane.operations.approval_queue import (
+        approval_risk_level,
+        registered_level,
+        requester_of,
+    )
 
     in_force = (request.proposed_effect or {}).get("safety_level")
     reentered = None
@@ -266,6 +277,7 @@ def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) ->
         params_hash=request.params_hash,
         connector_id=request.connector_id,
         target=recorded_request_target(request),
+        narrowing=recorded_narrowing(requester_of(request).subject),
         approver_level=approval_risk_level(request),
         card_steps=(
             frozenset((str(pair[0]), str(pair[1])) for pair in listed)
@@ -824,8 +836,12 @@ async def _asker_rights_refusal(
         return _refusal(run, who, new_approval=True, no_record=True, code=REQUESTER_RECORD_MISSING)
     for principal, binding in who:
         with binding:
+            # Also in the agent's own wait, where the login is not rebuilt from the
+            # request: a restriction that ended since the request refuses the run.
+            held = narrowing_of(principal)
+            held = held if run is None else held.merged(run.narrowing)
             verdict, reason = await policy_gate(
-                operator=principal,
+                operator=principal.model_copy(update={"narrowing": held}),
                 descriptor=descriptor,
                 target=target,
                 connector_id=connector_id,

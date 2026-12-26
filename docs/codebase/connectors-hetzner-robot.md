@@ -157,12 +157,17 @@ lowered it with `meho connector edit-op`. What each login gets:
 
 - **Human:** waits for approval. The one approve rule decides who may
   approve, also whether the requester may approve their own request.
-- **Agent:** refused by default. With an explicit agent permission, a
-  membership change waits for approval. The cancel op is always refused for
-  agents.
-- **Service login:** waits for approval. Since release 0.50 a standing
-  grant or a run approval covers such a call by its risk level only: up
-  to `dangerous`, never `destructive`. MEHO makes no delete grant.
+- **Agent:** refused when no grant of its own tenant matches the call
+  (`agent_no_grant`), or when the matching grant refuses it. With a grant
+  that allows it, a membership change waits for approval.
+- **Service login:** waits for approval. Until a person confirms the facts
+  of the operation's group (`meho connector confirm-group`), no grant
+  covers the call. After that, a standing grant or a run approval covers it
+  by its risk level only: up to `dangerous`, never `destructive`. MEHO makes
+  no delete grant.
+- **The cancel op** is switched off for every caller. If someone switches it
+  on, MEHO still refuses it for every caller and makes no approval request
+  (see below).
 - **Flight recorder:** it never stores the body of these writes. The flight
   recorder (MEHO's stored record of each vendor request) skips the body of
   every op on the same grant pattern list

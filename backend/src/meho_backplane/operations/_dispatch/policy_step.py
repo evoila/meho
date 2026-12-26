@@ -223,6 +223,7 @@ async def _decide_new_call(
             wait_reason=reason,
             # The level in force the gate decided with; the approval card stores it.
             level_in_force=rule.level if rule is not None else None,
+            checked_restrictions=rule.restrictions if rule is not None else (),
         )
     if verdict is not PermissionVerdict.AUTO_EXECUTE:
         # Defensive fail-closed: only an explicit AUTO_EXECUTE proceeds

@@ -14,7 +14,7 @@ refused.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from fastapi.responses import JSONResponse
 
@@ -25,6 +25,7 @@ from meho_backplane.operations.ingest.api_schemas import EditOpBody
 
 __all__ = [
     "OP_PATCH_RESPONSES",
+    "POLICY_EDIT_WAITS",
     "edit_waits",
     "op_edit_params",
     "policy_edit_answer",
@@ -44,6 +45,13 @@ OP_PATCH_RESPONSES: dict[int | str, dict[str, Any]] = {
         ),
     },
 }
+
+#: The refusal of a risk level / approval edit on a way that does not wait for approval.
+POLICY_EDIT_WAITS: Final[str] = (
+    "The risk level and approval of an operation cannot be changed here, because that "
+    "change waits for approval. Use the Policy page, or ask for it with "
+    "`meho connector edit-op`. Nothing was stored."
+)
 
 _STATUS_CODES = {"awaiting_approval": 202, "ok": 200, "denied": 403}
 

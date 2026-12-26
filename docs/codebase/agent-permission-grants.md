@@ -313,7 +313,9 @@ is HTML, so such an answer never replaces the form and the person's text.
 
 ## Elevation sweeper (`agents/grant_expiry.py`)
 
-Background `asyncio.Task` registered in `main.py` lifespan, gated on `GRANT_EXPIRY_ENABLED` (default: true). Cadence: `GRANT_EXPIRY_TICK_INTERVAL_SECONDS` (default: 300 s).
+Background `asyncio.Task` started in the `main.py` lifespan. It always runs, every 300 s (`TICK_INTERVAL_SECONDS` in the module). No setting turns it off.
+
+Two copies of MEHO can run it at the same time: a row that the other copy already deleted is not deleted again. Both copies can then write an audit row for the same expired grants.
 
 Tick logic:
 1. `SELECT id, tenant_id FROM agent_permission WHERE expires_at IS NOT NULL AND expires_at < now()`
@@ -454,7 +456,6 @@ never a change of rights. The giver of an expired grant does not count. See
 - `alembic/versions/0024_add_agent_permission_expires_at.py` — additive ALTER: `expires_at` column + `agent_permission_expires_at_idx` (the table itself is created by T3's `0022_create_agent_permission`)
 - `memory/audit.py` — `write_internal_audit_row` (used by expiry sweeper)
 - `memory/expiry.py` — pattern precedent for sweeper design
-- `settings.py` — `grant_expiry_enabled`, `grant_expiry_tick_interval_seconds`
 
 ## Known issues
 

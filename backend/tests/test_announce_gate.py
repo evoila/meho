@@ -61,6 +61,7 @@ from meho_backplane.operations import (
     reset_dispatcher_caches,
 )
 from meho_backplane.operations._audit import agent_session_id_var
+from meho_backplane.operations._dispatch import reduce_answer
 from meho_backplane.settings import get_settings
 
 _TENANT = UUID("00000000-0000-0000-0000-000000003133")
@@ -75,7 +76,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("BROADCAST_REDIS_URL", "redis://broadcast.test:6379")
     # Silence the reflex advisory (sibling feature) so it never touches the
     # stubbed Valkey in these gate-focused dispatch tests.
-    monkeypatch.setenv("REFLEX_ADVISORY_WINDOW_MINUTES", "0")
+    monkeypatch.setattr(reduce_answer, "build_reflex_advisory", AsyncMock(return_value={}))
     get_settings.cache_clear()
     reset_broadcast_client_for_testing()
     reset_announce_gate_cache_for_testing()

@@ -11,6 +11,7 @@ approves.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -69,6 +70,7 @@ async def _granted() -> AsyncIterator[None]:
                 target_id=None,
                 reason="fixture: onboarding service registers targets",
                 created_by_sub="fixture-admin",
+                creator_role="Admin",
             )
         )
     yield
@@ -140,7 +142,7 @@ async def test_a_granted_call_with_the_fields_waits_for_a_person(
     body = _register(_service_client, {**_NEW, **extra})
 
     result = body["result"]
-    assert result["structuredContent"]["status"] == "awaiting_approval", body
+    assert json.loads(result["content"][0]["text"])["status"] == "awaiting_approval", body
     assert await _target_names() == []
     assert await _waiting_ops() == [TARGETS_REGISTER_OP_ID]
 

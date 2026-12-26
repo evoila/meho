@@ -33,7 +33,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
-from meho_backplane.checks import notify, runner
+from meho_backplane.checks import auth_park, notify, runner
 from meho_backplane.checks.auth_park import AUTH_PARK_REASON
 from meho_backplane.checks.mail_result import ALERT_MAIL_OP_ID
 from meho_backplane.checks.runner import run_one_sensor_tick
@@ -86,7 +86,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
-    monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -384,7 +383,7 @@ async def test_resume_after_auth_pause_runs_again_and_resets_count(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
 ) -> None:
-    monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "1")
+    monkeypatch.setattr(auth_park, "AUTH_FAILURE_LIMIT", 1)
     get_settings.cache_clear()
     calls: list[int] = []
 
@@ -415,7 +414,7 @@ async def test_resume_after_auth_pause_runs_again_and_resets_count(
 
 @pytest.mark.asyncio
 async def test_pause_after_refused_logins_writes_an_event(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "1")
+    monkeypatch.setattr(auth_park, "AUTH_FAILURE_LIMIT", 1)
     get_settings.cache_clear()
 
     async def _dispatch(**_kwargs: Any) -> OperationResult:
@@ -460,7 +459,7 @@ async def _add_dashboard(sensor_id: uuid.UUID, notify_email: str | None) -> uuid
 async def test_pause_after_refused_logins_mails_the_dashboard_recipients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "1")
+    monkeypatch.setattr(auth_park, "AUTH_FAILURE_LIMIT", 1)
     monkeypatch.setenv("MAIL_RECIPIENT_ALLOWLIST", "example.com")
     get_settings.cache_clear()
     sent: list[dict[str, Any]] = []

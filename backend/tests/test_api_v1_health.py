@@ -467,6 +467,8 @@ def test_happy_path_returns_full_federation_response(
         # probe is registered and the snapshot fails closed with no checks.
         "readiness": {"ready": False, "checks": []},
         "unsafe_target_names_count": None,
+        # No lifespan ran, so no export is on.
+        "otel_export": {"state": "off", "problems": {}},
     }
 
     # Vault was hit with the configured role / mount and the operator's

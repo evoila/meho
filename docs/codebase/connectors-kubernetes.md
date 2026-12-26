@@ -611,7 +611,7 @@ uses:
   and the handler forwards it via
   `cls().fingerprint(target, operator=operator)`.
 - **UI re-probe route** (`POST /ui/connectors/target/{name}/probe`) —
-  `resolve_operator_or_403` lifts an operator gated on
+  `resolve_human_admin_or_403` lifts a person gated on
   `TENANT_ADMIN`, and the handler forwards it identically.
 - **Dispatch path** (`POST /api/v1/operations/call`) — the dispatcher
   passes the operator to the connector's credential loader.
@@ -757,7 +757,7 @@ the same pattern `ops_workload.py` / `ops_logs.py` use. Every op is
 | `k8s.annotate`         | dangerous | Strategic-merge patch of `metadata.annotations` over a kind table (deployment/pod/service/namespace/node); null value removes a key. |
 | `k8s.label`            | dangerous | Same as annotate over `metadata.labels`; relabeling a Service-selected workload can re-route traffic. |
 | `k8s.cordon`           | dangerous | `CoreV1Api.patch_node(spec.unschedulable)`; `uncordon=true` reverses. Eviction-free. |
-| `k8s.apply`            | dangerous | Server-side apply over `DynamicClient.server_side_apply` (`field_manager="meho"`), GVK resolved per manifest doc from discovery. `dry_run="server"` -> API `?dryRun=All` (mutates nothing, returns the would-be object). `force_conflicts=true` takes over fields another tool owns. |
+| `k8s.apply`            | dangerous | Server-side apply over `DynamicClient.server_side_apply` (`field_manager="meho"`), GVK resolved per manifest doc from discovery. `dry_run="server"` -> API `?dryRun=All` (mutates nothing, returns the would-be object). `force_conflicts=true` takes over fields another tool owns. `take_over_kubectl_apply=true` also removes what `kubectl apply` set and the manifest leaves out. |
 | `k8s.delete`           | dangerous | Kind dispatch **scoped to pod/job/replicaset in v1** (namespace/PVC/PV rejected); explicit `propagation_policy` / `grace_period_seconds`. |
 | `k8s.secret.create`    | dangerous | `CoreV1Api.create_namespaced_secret`; values written but never echoed (response is key-names only). Values may be inline (`string_data` / `data`) or ref-sourced (`string_data_secret_ref` / `data_secret_ref`, resolved server-side through the credential-backend seam). Optional `labels` / `annotations` maps go on the Secret's metadata. |
 | `k8s.job.create`       | dangerous | `BatchV1Api.create_namespaced_job` from a spec body; response is identity only. |
@@ -1130,6 +1130,53 @@ asks the API server without force, then lists each field it takes over in
 `preview.applied[].takes_over` (`{owner, field}` pairs), so the approver
 sees which fields move from which owner. The real apply forces whatever
 conflicts at that moment.
+
+**`k8s.apply` and `take_over_kubectl_apply`.** A server-side apply removes
+only fields that its own owner set before. An object made with client-side
+`kubectl apply` belongs to `kubectl-client-side-apply`, so `meho` cannot
+remove one of its fields. Example: a volume changes from `emptyDir` to a
+claim. The API server keeps both sources and answers HTTP 422 ("may not
+specify more than 1 volume type"). This is not a conflict, so
+`force_conflicts` does not help.
+
+With `take_over_kubectl_apply: true` MEHO does what
+`kubectl apply --server-side` does for itself
+(`_kubectl_takeover.py`, `ops_write_apply_takeover.py`):
+
+1. It reads the live object and moves the fields of `kubectl apply` to
+   `meho` in `metadata.managedFields`. No value of the object changes. A
+   manager counts as `kubectl apply` when it has that name or owns the
+   `last-applied-configuration` annotation. When the object changes in
+   between (HTTP 409), MEHO reads it again, five times at most.
+2. It applies the manifest. A field that the manifest leaves out and that
+   nobody else owns is removed, or goes back to its default. So the manifest
+   must be complete. The `last-applied-configuration` annotation goes too.
+
+The dry run of the approval request stores nothing. It asks the API server,
+always with `dryRun=All`, whether it accepts the move, whether a third tool
+owns a field (then `force_conflicts` is still needed), and whether it accepts
+the final object, which MEHO works out from the live object and the manifest.
+Each entry of `applied` then has:
+
+- `ownership_moved_from`: the old owners. Empty when `kubectl apply` owns
+  nothing of the object; the call is then a normal apply.
+- `removes`: the fields that are left out of the manifest and lose their
+  value. Only paths, never a value; an entry of a value list shows as
+  `[value]`. At most 200 per object, else the call is refused.
+
+The real run reads the object again and asks for one more dry run of the
+final object before it moves anything. An approved run compares the result
+with the approval card. When `kubectl apply` now has another name there, when
+a field would go that the card does not show, or when the card has no dry
+run, the object is not changed and a new request is needed.
+
+Errors: ownership records that MEHO cannot read, or an object without a
+`resourceVersion`, stop the call before the first change. When the apply is refused after the move, the error says that the
+fields already belong to `meho`, and the same call can run again. When the
+fields are recorded under another API version than the manifest, nothing is
+changed and the error names that version. A login below Operator gets no
+preview with this option, because the preview reads the live object. The
+cluster account needs the right to `get` and `patch` the object.
 
 **`k8s.apply` API-server rejections (#3876).** `DynamicClient.request`
 calls the API with `_preload_content=False`, and kubernetes_asyncio only
@@ -1872,6 +1919,132 @@ The fields come from the vendor's
   here". A target that does not know the kind, a refused read or a broken
   answer is an error.
 
+### Turn Private AI Services on -- `k8s.pais.configure` (`ops_pais_configure.py`)
+
+| Operation | Level | What it does |
+|---|---|---|
+| `k8s.pais.configure` | `dangerous`, each call waits for a person | Creates the `PAISConfiguration` of a namespace, or changes the given fields of it: storage classes, VM class of the control plane, trusted authorities, database, sign-in, service, NVIDIA license and registry login, and two switches that turn the Agent Builder or the indexing off |
+
+Same target and vendor reference as the reads. The approval, the retry, the
+strict field check and the lost answer work as for the
+[model endpoints](#change-ai-model-endpoints----k8spaismodel_endpoint-ops_pais_writepy);
+the shared code is `_pais_changes.py`. Not checked on a real Supervisor yet.
+
+- **Only the start.** `k8s.pais.status` shows when it is ready.
+- **The object is always called `default`.** The vendor accepts no other name.
+- **What a new one needs:** the issuer, the client id and the allowed groups
+  of the sign-in, the VM class of the control plane, a storage class, and the
+  database. The vendor needs no database when `disable_agent_builder` and
+  `disable_indexing` are both true. MEHO names what is missing before a person
+  has to approve.
+- **Allowed groups are never left to chance.** The vendor lets in everybody
+  who can sign in when the list is empty. So a new configuration must name the
+  groups or give an empty list, and the approval card says what an empty list
+  means.
+- **Names of Secrets only.** The database password, the service certificate
+  and the NVIDIA registry login stay in Kubernetes Secrets of the namespace.
+  The Secrets and ConfigMaps must be there first; MEHO does not check them.
+- **Two addresses from the caller:** the Supervisor connects to
+  `database_host` and `sign_in_issuer_url`. So no standing grant and no run
+  approval covers the call. An issuer address must use https and holds no
+  login and no query.
+- **Only checked TLS.** `database_tls_check` takes `VerifyFull` and
+  `VerifyCA`. The vendor's weaker modes and its switch to skip the check of
+  the issuer's certificate are not offered.
+- **An old address with a login or a query is not shown.** The answer and the
+  approval card say so instead, for the issuer and the database host.
+- **Lists are replaced, not added to:** `trusted_authorities`,
+  `sign_in_scopes`, `sign_in_allowed_groups`. When MEHO cannot read the old
+  list, or an entry of it, the call is refused and changes nothing.
+- **To go back,** call again with the old values from the answer. `null` fits
+  `service_certificate`, `gpu_license_config` and `gpu_registry_login` only.
+  Another field that was not set before cannot be taken away again.
+
+| | Release 9.0 | Newer releases |
+|---|---|---|
+| Storage | `worker_storage_class` and `control_plane_storage_class` | `storage_class`; the two others are optional |
+| Sign-in | `auth.oidc` | `auth.oidc` still works, the vendor calls it deprecated. When the object uses the list `auth.providers`, MEHO refuses to change its sign-in |
+
+A field that the installed release does not know is refused with HTTP 400, and
+nothing is changed.
+
+Tests: `tests/test_connectors_k8s_pais_configure.py`.
+
+### Change AI model endpoints -- `k8s.pais.model_endpoint.*` (`ops_pais_write.py`)
+
+| Operation | Level | What it does |
+|---|---|---|
+| `k8s.pais.model_endpoint.set` | `dangerous`, each call waits for a person | Creates a `ModelEndpoint`, or changes the given fields of one: model, registry login (the name of a Kubernetes Secret), model id, type, engine, replicas, VM class, storage class, zone |
+| `k8s.pais.model_endpoint.delete` | `destructive`, preview first | Deletes one `ModelEndpoint` |
+
+Same target and vendor reference as the reads. Not checked on a real
+Supervisor yet.
+
+- **Only the start.** The answer comes when the Supervisor took the change.
+  `k8s.pais.model_endpoint.list` shows when the model is ready or gone. After
+  a lost answer, read the list before the next call.
+- **`set` changes only the given fields.** Settings that MEHO does not show
+  (`inferenceServerCustomization`: command line, environment, image) stay as
+  they are. The answer has the old value of each changed field, and `set`
+  takes it back. `null` takes a `zone` or a `registry_login` away. The same
+  values again change nothing.
+- **The approval holds for one state of one object.** The card shows the
+  object with its `uid` and `generation`, and old and new values. When the
+  approved run finds another object, another generation, or an object where
+  the card said "create", it changes nothing.
+- **No lost update.** Each write carries the `resourceVersion` that MEHO has
+  just read. On HTTP 409 MEHO reads and compares again, up to five times.
+- **Refused before a person sees it:** a new endpoint without a needed field,
+  an endpoint that is being deleted, a missing endpoint for `delete`, a
+  target without the kind, a refused read.
+- **`model` is an address from the caller:** the Supervisor loads the model
+  from the registry in it. So no standing grant and no run approval covers
+  `set`. A text with a scheme or a login in it is refused.
+- **No route to make.** The vendor's controller makes the
+  `InferenceGatewayRoute` of an endpoint in its own namespace.
+- MEHO sends `fieldValidation=Strict`: a field that the installed release
+  does not know is an error, never dropped.
+
+Tests: `tests/test_connectors_k8s_pais_write.py`.
+
+### Create a deep learning VM -- `k8s.dlvm.create` (`ops_dlvm.py`)
+
+| Operation | Level | What it does | Vendor kind | Versions |
+|---|---|---|---|---|
+| `k8s.dlvm.create` | `dangerous`, each call waits for a person | Creates a virtual machine from a deep learning VM image, with a GPU VM class, and starts it | `VirtualMachine` (`vmoperator.vmware.com/v1alpha3` or `v1alpha2`) | VCF 5.2, 9.x |
+
+The object is the vendor's
+[example for 9.x](https://techdocs.broadcom.com/us/en/vmware-cis/private-ai/foundation-with-nvidia/9-0/private-ai-foundation-9-x/deploying-a-deep-learning-virtual-machine/deploy-a-deep-learning-virtual-machine-on-vsphere-with-tanzu.html)
+(read 2026-12-25). It is in the group `pais`. The approval, the retry, the
+strict field check and the lost answer work as for the
+[model endpoints](#change-ai-model-endpoints----k8spaismodel_endpoint-ops_pais_writepy).
+Not checked on a real Supervisor yet.
+
+- **Versions.** MEHO uses `v1alpha3` when the Supervisor serves it, else
+  `v1alpha2` (vSphere 8.0 Update 3, so VCF 5.2). Both have the same fields. An
+  older Supervisor is refused.
+- **The settings stay in a Secret.** `settings_from` names a Kubernetes Secret
+  of the namespace with the OVF properties: `user-data` (the start script,
+  base64), `password`, `vgpu-license`, `ngc-api-key`, and for a site without
+  internet `registry-uri`, `registry-user`, `registry-passwd` and `vgpu-url`.
+  The Secret must be there first. MEHO does not read it.
+- **The script in that Secret runs as root in the new VM.** The approval card
+  says so and names the Secret. Somebody who can change the Secret can change
+  the script after the approval, until the VM starts.
+- **It only creates.** The same call again changes nothing and says
+  `unchanged`. A VM of that name with other settings is refused. MEHO has no
+  operation that deletes a VM on a Supervisor yet: use the vendor's console or
+  `kubectl`.
+- **MEHO does not check the image and the VM class.** The Supervisor refuses
+  an image it does not know. A class without a GPU gives a VM without a GPU.
+- **How far it is:** read the object with `k8s.cr.info` (plural
+  `virtualmachines`). The conditions say what is missing.
+- **No address from outside.** The VM has the label `app=<name>`. A
+  `VirtualMachineService` with that selector gives it one, see the vendor's
+  page. `k8s.apply` can create it.
+
+Tests: `tests/test_connectors_k8s_dlvm.py`.
+
 ### What a MEHO install runs -- `k8s.meho.release.info` (`ops_meho_release.py`)
 
 The op shows what a MEHO install on a Kubernetes target runs today. It
@@ -2032,10 +2205,16 @@ It masks the two kinds of VMware Private AI Services (`pais.vmware.com`) too:
 - Both: every `env`, `envVars`, `proxy` and `credentials` field, and every
   annotation value. The names of fields and environment variables stay.
 
+And it masks the `VirtualMachine` of VM Service (`vmoperator.vmware.com`):
+every value in `spec.bootstrap` (start script, commands, OVF properties) and
+every annotation value. The keys stay. A `VirtualMachine` of another API group
+is not touched.
+
 The redactor is wired into `custom_resource_row`
 (`ops_customresource.py`), the projection both `k8s.cr.list` and
 `k8s.cr.info` share. It runs on every `kind: Secret`, every
-`kind: HelmChart` object and the two Private AI Services kinds, so a dynamic read pointed at core Secrets
+`kind: HelmChart` object, the two Private AI Services kinds and the
+`VirtualMachine` of VM Service, so a dynamic read pointed at core Secrets
 (`group=""` / `version="v1"` / `plural="secrets"`) or at the charts
 (`group="helm.cattle.io"` / `version="v1"` / `plural="helmcharts"`) is
 scrubbed before JSONFlux / audit / broadcast: a chart row's spec excerpt

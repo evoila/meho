@@ -81,7 +81,8 @@ Changes of users, groups and roles:
   operation sets, changes or returns a password.
 - `freeipa.user.password_expiry.set`: set the date when a user's password
   runs out. A password that an administrator sets runs out at once, so a
-  service account needs this date. It must be in the future.
+  service account needs this date. A date in the past is allowed, to set an
+  old date back: the password then counts as run out at once.
 - `freeipa.user.disable`: stop a user from logging in.
 - `freeipa.group.create` and `freeipa.group.member.add`: make a user group
   and add existing users or user groups to it.

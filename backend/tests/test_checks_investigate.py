@@ -1487,8 +1487,6 @@ def test_investigator_gets_no_mail_tool() -> None:
         )
 
 
-def test_settings_fields_present() -> None:
-    """The two new settings fields carry the documented defaults."""
-    settings = get_settings()
-    assert settings.checks_investigator_agent == "checks-investigator"
-    assert settings.checks_investigation_poll_timeout_seconds == 600
+def test_settings_field_present() -> None:
+    """The agent name carries the documented default."""
+    assert get_settings().checks_investigator_agent == "checks-investigator"

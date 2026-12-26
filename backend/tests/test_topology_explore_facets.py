@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -66,7 +67,7 @@ def _op(tenant_id: uuid.UUID, *, admin: bool = False) -> Operator:
 async def _call(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
     """``query_topology`` through ``tools/call``; the structured answer."""
     result = await handle_tools_call(operator, {"name": "query_topology", "arguments": arguments})
-    structured: dict[str, Any] = result["structuredContent"]
+    structured: dict[str, Any] = json.loads(result["content"][0]["text"])
     return structured
 
 

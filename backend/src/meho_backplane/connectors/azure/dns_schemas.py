@@ -260,7 +260,7 @@ RECORD_SET_DELETE_RESPONSE: Final[dict[str, Any]] = {
             "type": ["object", "null"],
             "description": (
                 "The record set as it was just before the delete: name, type, fqdn, ttl, "
-                "etag, values, records. This is the copy to recreate it from."
+                "etag, values, records, metadata. This is the copy to recreate it from."
             ),
         },
     },
@@ -391,6 +391,16 @@ RECORD_SET_UPSERT_PARAMS: Final[dict[str, Any]] = {
                 "one name text. PTR: one name text each. TXT: one text each (at most 255 "
                 "characters). MX: objects {preference, exchange}. SRV: objects {priority, "
                 "weight, port, target}. CAA: objects {flags, tag, value}."
+            ),
+        },
+        "metadata": {
+            "type": "object",
+            "propertyNames": {"minLength": 1},
+            "additionalProperties": {"type": "string"},
+            "description": (
+                "The metadata of the record set: names, each with a text value, as "
+                "azure.network.dns.recordset.show gives them. A change replaces the whole "
+                "record set, so without this field the metadata it has now is removed."
             ),
         },
         "etag": _etag_param(

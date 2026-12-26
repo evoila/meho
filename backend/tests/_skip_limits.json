@@ -8,7 +8,7 @@
     "with_secrets": 0,
     "without_secrets": 1
    },
-   "tests/test_connectors_azure_spec_reconcile.py": {
+   "tests/connectors/azure/test_connectors_azure_spec_reconcile.py": {
     "with_secrets": 0,
     "without_secrets": 1
    },

@@ -21,6 +21,7 @@ These tests check:
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -48,20 +49,11 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "k8s_node_list_resources",
         "keycloak_answer_realm",
         "file_ref_params",
-        "kb_search_plain_sentences",
-        "kb_search_word_hint",
         "kb_similar_check",
-        "kb_wiki_filtered_search",
-        "kb_wiki_interleave",
         "keycloak_rights_change_cards",
         "knowledge_upkeep_enabled",
         "mcp_approval_exit_code",
-        "mcp_call_flow_guide",
         "mcp_own_request_status",
-        "mcp_profile_connector_lists",
-        "mcp_run_approved_request",
-        "mcp_short_tool_texts",
-        "mcp_topology_off_default_list",
         "preview_typed_writes",
         "redirect_on_change_result",
         "retrieval_ivfflat_probes",
@@ -73,7 +65,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-#: The ten agent-facing switches that are on when nothing sets them.
+#: The six agent-facing switches that are on when nothing sets them.
 #: ``topology_estate_graph`` is on by default per owner decision (6 Dec 2026);
 #: every other agent-facing switch is off.
 ON_BY_DEFAULT: frozenset[str] = frozenset(
@@ -83,10 +75,6 @@ ON_BY_DEFAULT: frozenset[str] = frozenset(
         "embedding_model_health_check",
         "k8s_apply_one_approval_hint",
         "k8s_apply_preview_dry_run",
-        "kb_search_plain_sentences",
-        "kb_search_word_hint",
-        "kb_wiki_filtered_search",
-        "kb_wiki_interleave",
         "topology_estate_graph",
     }
 )
@@ -96,10 +84,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     {
         "agent_default_model",
         "agent_model_backend",
-        "agent_run_lease_ttl_seconds",
-        "agent_run_reaper_enabled",
-        "agent_run_reaper_max_per_tick",
-        "agent_run_reaper_tick_interval_seconds",
         "agent_runs_disabled_global",
         "agent_runs_disabled_tenants",
         "anthropic_api_key",
@@ -107,12 +91,10 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_chatops_private_ranges",
         "approval_decide_limit",
         "approval_default_ttl_seconds",
-        "approval_expiry_enabled",
-        "approval_expiry_tick_interval_seconds",
         "approval_handoff_encryption_key",
         "approval_one_time_code_acr_values",
-        "approval_outcome_unknown_after_minutes",
         "approval_presence_touch",
+        "approval_batch_max_lines",
         "approval_presence_touch_valid_seconds",
         "approval_reveal_fetch_window_seconds",
         "approval_touch_start_limit",
@@ -129,14 +111,11 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "broadcast_retention_hours",
         "check_runner_client_id",
         "check_runner_client_secret",
-        "checks_alert_advisory_window_minutes",
         "checks_evidence_prune_enabled",
         "checks_evidence_prune_interval_seconds",
         "checks_evidence_retention_days",
-        "checks_investigation_poll_timeout_seconds",
         "checks_investigator_agent",
         "checks_notify_suppression_window_minutes",
-        "composite_max_depth",
         "console_ca_file",
         "corpus_allowed_hosts",
         "corpus_audience",
@@ -145,8 +124,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "credential_backend",
         "database_pool_size",
         "database_url",
-        "dispatch_activity_advisory_window_minutes",
-        "dispatch_concurrency_slot_ttl_seconds",
         "dispatch_max_concurrent_ops",
         "dispatch_max_concurrent_ops_overrides",
         "dispatch_rate_limit_per_minute",
@@ -157,14 +134,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "flight_recorder_reaper_max_per_tick",
         "flight_recorder_reaper_tick_interval_seconds",
         "flight_recorder_retention_days_default",
-        "gateway_deadman_enabled",
-        "gateway_deadman_tick_interval_seconds",
-        "gateway_runner_stale_after_multiplier",
-        "gateway_unreported_mint_enabled",
-        "gateway_unreported_mint_tick_interval_seconds",
         "gcloud_impersonation_by_tenant",
-        "grant_expiry_enabled",
-        "grant_expiry_tick_interval_seconds",
         "gsm_impersonate_sa",
         "gsm_param_allowed_projects",
         "gsm_project",
@@ -173,8 +143,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "gsm_wif_provider_id",
         "gsm_wif_service_account",
         "gsm_wif_subject_token_type",
-        "http_max_request_body_bytes",
-        "jsonflux_sample_byte_budget",
         "jwt_platform_admin_role_name",
         "jwt_role_groups",
         "kb_ingest_root",
@@ -208,44 +176,25 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "openai_base_url",
         "openai_default_model",
         "operation_result_retention_days",
-        "operation_run_lease_ttl_seconds",
-        "operation_run_reaper_enabled",
-        "operation_run_reaper_max_per_tick",
-        "operation_run_reaper_tick_interval_seconds",
+        "otel_export_bearer_token",
         "otel_exporter_otlp_endpoint",
         "params_hash_key",
         "per_action_sign_in_max_age_seconds",
         "raw_payload_prune_enabled",
         "raw_payload_prune_interval_seconds",
         "raw_payload_retention_days",
-        "reflex_advisory_window_minutes",
         "request_usage_retention_days",
         "result_cache_redis_password",
         "result_cache_redis_url",
-        "result_cache_writer_enabled",
-        "result_complete_response_wire_max_bytes",
-        "result_handle_max_record_bytes",
-        "result_handle_max_spill_rows",
-        "result_query_executor_workers",
-        "result_query_max_output_bytes",
-        "result_query_max_output_rows",
         "result_query_rate_per_minute",
-        "result_query_response_wire_max_bytes",
         "result_query_tenant_concurrency",
-        "result_query_timeout_seconds",
-        "result_reduction_max_decoded_bytes",
-        "result_reduction_max_depth",
-        "result_reduction_max_nodes",
         "retrieval_embedding_model",
         "retrieval_model_cache_dir",
         "runner_check_results_retention_days",
         "runner_enroll_rate_per_minute",
         "satellite_write_signing_key",
         "scheduler_agent_vault_path_pattern",
-        "sensor_auth_failure_park_threshold",
-        "sensor_runner_stall_after_ticks",
         "shutdown_drain_seconds",
-        "spaces_enabled",
         "test_fail_start_after_registration",
         "topology_history_prune_enabled",
         "topology_history_prune_interval_seconds",
@@ -278,6 +227,18 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "web_push_vapid_private_key",
         "yolo_mode_robot_sub",
     }
+)
+
+#: Switches that are gone: what each one turned on is the normal behaviour
+#: (``MCP_TOPOLOGY_OFF_DEFAULT_LIST``: ``query_topology`` stays on the list).
+RETIRED_SWITCHES: tuple[str, ...] = (
+    "MCP_CALL_FLOW_GUIDE",
+    "MCP_PROFILE_CONNECTOR_LISTS",
+    "MCP_RUN_APPROVED_REQUEST",
+    "MCP_SHORT_TOOL_TEXTS",
+    "MCP_TOPOLOGY_OFF_DEFAULT_LIST",
+    "MEHO_STATUS_ROLE_FLOOR_EXAMPLE",
+    "MEHO_VMWARE_ADDRESS_WRITE_CARDS_FOR_AGENT",
 )
 
 _DECIDE = (
@@ -322,6 +283,25 @@ def test_every_setting_is_in_one_group() -> None:
     assert not AGENT_FACING_SETTINGS & NOT_AGENT_FACING_SETTINGS
 
 
+def test_cli_and_chart_name_no_retired_switch() -> None:
+    """The backend has its own check: ``tests/cross/test_removed_variables.py``."""
+    root = Path(__file__).resolve().parents[2]
+    files = [
+        path
+        for folder in ("cli/internal", "deploy/charts")
+        for path in (root / folder).rglob("*")
+        if path.is_file() and not path.name.endswith("_test.go")
+    ]
+    assert len(files) > 100
+    found = {
+        (name, str(path.relative_to(root)))
+        for path in files
+        for name in RETIRED_SWITCHES
+        if name in path.read_text(encoding="utf-8", errors="replace")
+    }
+    assert found == set()
+
+
 def test_marked_settings_are_the_agent_facing_group() -> None:
     assert _marked() == set(AGENT_FACING_SETTINGS), _DECIDE
 
@@ -348,23 +328,30 @@ def test_version_lists_each_switch_at_its_default(
 
     expected = sorted(name.upper() for name in AGENT_FACING_SETTINGS)
     assert list(body["agent_switches"]) == expected
-    on = {name for name, value in body["agent_switches"].items() if value}
+    numbers = {name.upper() for name in INT_SETTINGS}
+    assert {name: body["agent_switches"][name] for name in numbers} == {
+        "RETRIEVAL_IVFFLAT_PROBES": 100
+    }
+    on = {name for name, value in body["agent_switches"].items() if value} - numbers
     assert on == {name.upper() for name in ON_BY_DEFAULT}
     off_values = {
-        value for name, value in body["agent_switches"].items() if name.lower() not in ON_BY_DEFAULT
+        value
+        for name, value in body["agent_switches"].items()
+        if name not in numbers and name.lower() not in ON_BY_DEFAULT
     }
     assert off_values == {False}
     assert {"git_sha", "build_date", "chart_version"} <= set(body)
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 10
+    assert len(ON_BY_DEFAULT) == 6
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 
 
 def test_only_the_named_agent_facing_fields_have_the_default_on() -> None:
-    on = {name for name in AGENT_FACING_SETTINGS if Settings.model_fields[name].default}
+    switches = AGENT_FACING_SETTINGS - INT_SETTINGS
+    on = {name for name in switches if Settings.model_fields[name].default}
     assert on == set(ON_BY_DEFAULT)
 
 

@@ -187,8 +187,7 @@ def _mcp(client: TestClient, name: str, arguments: dict[str, Any]) -> dict[str, 
     result = answer["result"]
     if result.get("isError"):
         return {"error": result}
-    structured = result.get("structuredContent")
-    return structured if structured is not None else json.loads(result["content"][0]["text"])
+    return json.loads(result["content"][0]["text"])
 
 
 def mcp_cards(client: TestClient, request_id: uuid.UUID) -> tuple[Any, Any, Any, Any]:

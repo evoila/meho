@@ -25,6 +25,9 @@ the value checks, the policy-conflict error and the HTTP helpers of
 * **Bucket access add** reads the policy (version 3), adds one member to
   one role in the binding without a condition, and writes the policy back
   with the ``etag`` it read. Public members are refused.
+* **Bucket access remove** is the way back from an access add: it takes one
+  member out of one role, with the same reads, checks and ``etag``. It
+  refuses the service account MEHO signs in with.
 * **Service account create** sends one ``POST``. It makes no key.
 
 Locking a retention policy and making a service account key are not here.
@@ -37,7 +40,11 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import httpx
 
 from meho_backplane.connectors.gcloud.paging import page_items
-from meho_backplane.connectors.gcloud.session import GcloudTargetLike, gcp_project
+from meho_backplane.connectors.gcloud.session import (
+    GcloudTargetLike,
+    gcp_impersonate_sa,
+    gcp_project,
+)
 from meho_backplane.connectors.gcloud.workload_identity import (
     _ETAG_CONFLICT_STATUSES,
     _IAM_API,
@@ -45,7 +52,9 @@ from meho_backplane.connectors.gcloud.workload_identity import (
     ROLE_PATTERN,
     GcloudPolicyChangedError,
     _checked,
+    _refuse_hidden_conditions,
     _send_json_abs,
+    _without_member,
 )
 
 if TYPE_CHECKING:
@@ -375,6 +384,55 @@ async def bucket_read(
     }
 
 
+def _access_params(params: dict[str, Any], verb: str) -> tuple[str, str, str]:
+    """The checked bucket, role and member of an access add or remove."""
+    name = _bucket(params)
+    role = _checked(params, "role", ROLE_PATTERN, "a role such as roles/storage.objectAdmin")
+    member = _checked(params, "member", MEMBER_PATTERN, "an IAM member as written in the policy")
+    if member in _PUBLIC_MEMBERS or member.startswith("deleted:"):
+        raise ValueError(
+            f"MEHO does not {verb} the member {member!r}: it means everyone, or an account that "
+            f"is deleted. {_NOT_CHANGED}"
+        )
+    return name, role, member
+
+
+async def _put_policy(
+    connector: GcloudConnector,
+    target: GcloudTargetLike,
+    bucket: str,
+    policy: dict[str, Any],
+    bindings: list[dict[str, Any]],
+    *,
+    operator: Operator,
+) -> dict[str, Any]:
+    """Write *policy* back with new *bindings* and the etag MEHO read."""
+    if not policy.get("etag"):
+        raise ValueError(
+            "Google returned the policy without an etag, so MEHO cannot make a safe change. "
+            f"{_NOT_CHANGED}"
+        )
+    try:
+        return await _send_json_abs(
+            connector,
+            target,
+            "PUT",
+            f"{_bucket_url(bucket)}/iam",
+            operator=operator,
+            json_body={**policy, "version": 3, "bindings": bindings},
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in _ETAG_CONFLICT_STATUSES:
+            raise GcloudPolicyChangedError(
+                f"The policy of bucket {bucket!r} changed after MEHO read it, so Google refused "
+                "the change (the etag no longer matches). MEHO changed nothing and does not "
+                "retry. Read the policy again and call again.",
+                http_status=exc.response.status_code,
+                upstream_message=None,
+            ) from exc
+        raise
+
+
 async def bucket_access_add(
     connector: GcloudConnector,
     operator: Operator,
@@ -382,14 +440,7 @@ async def bucket_access_add(
     params: dict[str, Any],
 ) -> dict[str, Any]:
     """``gcloud.storage.buckets.access.add``: read, add one member, write with etag."""
-    name = _bucket(params)
-    role = _checked(params, "role", ROLE_PATTERN, "a role such as roles/storage.objectAdmin")
-    member = _checked(params, "member", MEMBER_PATTERN, "an IAM member as written in the policy")
-    if member in _PUBLIC_MEMBERS or member.startswith("deleted:"):
-        raise ValueError(
-            f"MEHO does not add the member {member!r}: it means everyone, or an account that "
-            f"is deleted. {_NOT_CHANGED}"
-        )
+    name, role, member = _access_params(params, "add")
 
     await _project_bucket(connector, target, name, operator=operator)
     policy = await _get_policy(connector, target, name, operator=operator)
@@ -405,11 +456,6 @@ async def bucket_access_add(
     }
     if any(member in (b.get("members") or []) for b in plain):
         return result
-    if not policy.get("etag"):
-        raise ValueError(
-            "Google returned the policy without an etag, so MEHO cannot make a safe change. "
-            f"{_NOT_CHANGED}"
-        )
 
     new_bindings: list[dict[str, Any]] = []
     done = False
@@ -420,29 +466,55 @@ async def bucket_access_add(
         new_bindings.append(binding)
     if not done:
         new_bindings.append({"role": role, "members": [member]})
-    try:
-        written = await _send_json_abs(
-            connector,
-            target,
-            "PUT",
-            f"{_bucket_url(name)}/iam",
-            operator=operator,
-            json_body={**policy, "version": 3, "bindings": new_bindings},
-        )
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code in _ETAG_CONFLICT_STATUSES:
-            raise GcloudPolicyChangedError(
-                f"The policy of bucket {name!r} changed after MEHO read it, so Google refused "
-                "the change (the etag no longer matches). MEHO changed nothing and does not "
-                "retry. Read the policy again and call again.",
-                http_status=exc.response.status_code,
-                upstream_message=None,
-            ) from exc
-        raise
+    written = await _put_policy(connector, target, name, policy, new_bindings, operator=operator)
     result.update(
         added=True, members_with_role=result["members_with_role"] + 1, etag=written.get("etag")
     )
     return result
+
+
+async def bucket_access_remove(
+    connector: GcloudConnector,
+    operator: Operator,
+    target: GcloudTargetLike,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """``gcloud.storage.buckets.access.remove``: read, drop one member, write with etag."""
+    name, role, member = _access_params(params, "remove")
+    if member.lower() == f"serviceAccount:{gcp_impersonate_sa(target)}".lower():
+        raise ValueError(
+            "This member is the service account MEHO signs in with for this target. Without its "
+            f"role, MEHO may not be able to put the role back. {_NOT_CHANGED}"
+        )
+
+    await _project_bucket(connector, target, name, operator=operator)
+    policy = await _get_policy(connector, target, name, operator=operator)
+    _refuse_hidden_conditions(policy)
+    new_bindings, removed, only_conditional, members_left = _without_member(
+        page_items(policy, "bindings"), role, member
+    )
+    if only_conditional:
+        raise ValueError(
+            f"The member holds {role} on this bucket only through a binding with a condition. "
+            f"MEHO does not change bindings with a condition. {_NOT_CHANGED}"
+        )
+    etag = policy.get("etag")
+    if removed:
+        written = await _put_policy(
+            connector, target, name, policy, new_bindings, operator=operator
+        )
+        etag = written.get("etag")
+    return {
+        "bucket": name,
+        "role": role,
+        "member": member,
+        "removed": removed,
+        "members_with_role": members_left,
+        "still_has_role_with_condition": any(
+            b.get("role") == role and member in (b.get("members") or []) for b in new_bindings
+        ),
+        "etag": etag,
+    }
 
 
 async def service_account_create(
@@ -518,6 +590,12 @@ class BackupBucketOps:
     ) -> dict[str, Any]:
         """``gcloud.storage.buckets.access.add``: add one member to one role."""
         return await bucket_access_add(_conn(self), operator, target, params)
+
+    async def gcloud_bucket_access_remove(
+        self, operator: Operator, target: GcloudTargetLike, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """``gcloud.storage.buckets.access.remove``: take one member out of one role."""
+        return await bucket_access_remove(_conn(self), operator, target, params)
 
     async def gcloud_sa_create(
         self, operator: Operator, target: GcloudTargetLike, params: dict[str, Any]

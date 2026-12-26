@@ -641,6 +641,11 @@ def result_connector_auth_failed(
         if upstream_response is not None
         else None
     )
+    if upstream_message is None and isinstance(exc, ConnectorAuthError) and exc.upstream_message:
+        # The connector read the system's own error text itself.
+        upstream_message = _sanitize_free_text(
+            _replace_literal(exc.upstream_message, secret_ref_to_hide)
+        )
     missing_right = (
         stage == "establish"
         and isinstance(exc, ConnectorAuthError)

@@ -68,6 +68,7 @@ def _seed_service(
                 target_id=None,
                 reason="inventory automation",
                 created_by_sub=_OP_A,
+                creator_role="Admin",
             )
             if created_at is not None:
                 row.created_at = created_at
@@ -421,6 +422,7 @@ def test_console_marks_orphaned_service_grant_with_remediation() -> None:
                     target_id=target_id,
                     reason="old incarnation",
                     created_by_sub=_OP_A,
+                    creator_role="Admin",
                 )
             )
 

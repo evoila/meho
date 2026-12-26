@@ -5,7 +5,7 @@
 
 ``call_operation(connector_id, op_id, approval_request_id)`` reads the state
 of the caller's own approval request. A session whose MCP tool profile has a
-connector list (``MCP_PROFILE_CONNECTOR_LISTS``) reads only the requests that
+connector list (``MCP_CONNECTOR_PROFILES``) reads only the requests that
 were asked under that same profile, the same rule as an async ``run_id`` and
 a stored result (#6099). These tests check:
 
@@ -74,7 +74,6 @@ def switches(
     required_settings_env: None,  # noqa: F811
 ) -> Iterator[None]:
     monkeypatch.setenv("MCP_OWN_REQUEST_STATUS", "true")
-    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
     monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(_PROFILES))
     get_settings.cache_clear()
     yield
@@ -217,7 +216,7 @@ async def test_a_built_in_profile_and_no_profile_read_each_others_requests() -> 
     assert answer["status"] == "awaiting_approval"
 
 
-async def test_with_the_switch_off_the_profile_does_not_limit_the_read(
+async def test_the_old_switch_does_not_open_a_request_to_other_sessions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     request_id = await _park(_caller("demo-ops"))
@@ -226,7 +225,7 @@ async def test_with_the_switch_off_the_profile_does_not_limit_the_read(
 
     answer = await _read(_caller(None), request_id)
 
-    assert answer["status"] == "awaiting_approval"
+    assert answer["extras"]["error_code"] == _NOT_FOUND
 
 
 async def test_the_same_login_and_profile_in_a_second_tenant_get_not_found() -> None:
@@ -297,13 +296,6 @@ async def _run_approved(caller: Operator, request_id: uuid.UUID) -> dict[str, An
     return await run_approved_over_mcp(caller, {**_ARGS, "run_approved_request": str(request_id)})
 
 
-@pytest.fixture
-def run_approved_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_RUN_APPROVED_REQUEST", "true")
-    get_settings.cache_clear()
-
-
-@pytest.mark.usefixtures("run_approved_on")
 @pytest.mark.parametrize(
     ("asked_under", "run_under"),
     [
@@ -329,7 +321,6 @@ async def test_run_approved_request_of_another_profile_is_not_found(
     assert await _status(request_id) == ApprovalRequestStatus.PENDING.value
 
 
-@pytest.mark.usefixtures("run_approved_on")
 async def test_run_approved_request_in_its_own_profile_gets_past_the_profile_check() -> None:
     request_id = await _park(_caller("demo-ops"))
 
@@ -340,7 +331,6 @@ async def test_run_approved_request_in_its_own_profile_gets_past_the_profile_che
     assert answer["extras"]["error_code"] != _NOT_FOUND
 
 
-@pytest.mark.usefixtures("run_approved_on")
 async def test_run_approved_request_from_a_second_tenant_is_not_found() -> None:
     request_id = await _park(_caller("demo-ops"))
     elsewhere = _caller("demo-ops", tenant_id=uuid.UUID("00000000-0000-0000-0000-00000000b0b0"))

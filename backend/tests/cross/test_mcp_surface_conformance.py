@@ -71,6 +71,7 @@ from meho_backplane.mcp.handlers import handle_tools_list
 from meho_backplane.mcp.human_only import HUMAN_ONLY_MCP_TOOLS, human_only_remediation
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
 from meho_backplane.mcp.short_texts import ShortText, apply_short_text
+from meho_backplane.mcp.tools._call_operation_run_approved import with_run_approved_input
 from meho_backplane.mcp.tools._short_tool_texts import (
     ADD_TO_KNOWLEDGE_SHORT,
     CALL_OPERATION_SHORT,
@@ -86,19 +87,6 @@ from tests.mcp_test_fixtures import (
 )
 
 _DOCS_CAPABILITY = "meho-docs"
-
-
-@pytest.fixture(autouse=True, params=[False, True], ids=["full-texts", "short-texts"])
-def short_tool_texts(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
-    """Run every test here with ``MCP_SHORT_TOOL_TEXTS`` off and on (#4172).
-
-    The short texts change only descriptions and leave out output schemas
-    (#4714), so the surface must be the same in both states.
-    """
-    short = bool(request.param)
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
-    get_settings.cache_clear()
-    return short
 
 
 #: The four working-surface docs tools — visible only to a session that
@@ -821,7 +809,7 @@ _SWITCHED_TOOLS: dict[str, str] = {
     "preview_operation": "TEAM_KNOWLEDGE_RECALL",
 }
 
-#: The short text of each switched tool, shown with ``MCP_SHORT_TOOL_TEXTS`` on.
+#: The short text of each switched tool.
 _SWITCHED_SHORT_TEXTS: dict[str, ShortText] = {
     "add_to_knowledge": ADD_TO_KNOWLEDGE_SHORT,
     "call_operation": CALL_OPERATION_SHORT,
@@ -841,12 +829,6 @@ async def _listed_tools(operator: Operator) -> dict[str, dict[str, Any]]:
     return {tool["name"]: tool for tool in result["tools"]}
 
 
-def _output_fields(tool: dict[str, Any]) -> dict[str, Any]:
-    """Return the output schema properties of a listed tool; none with the short texts."""
-    properties: dict[str, Any] = tool.get("outputSchema", {}).get("properties", {})
-    return properties
-
-
 async def test_switches_off_listing_has_no_word_of_the_switched_features(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -860,58 +842,49 @@ async def test_switches_off_listing_has_no_word_of_the_switched_features(
     knowledge = tools["add_to_knowledge"]
     assert "create_anyway" not in knowledge["inputSchema"]["properties"]
     assert "dry_run" in knowledge["inputSchema"]["properties"]
-    for name in ("call_operation", "preview_operation"):
-        assert "team_knowledge" not in _output_fields(tools[name])
-    preview_fields = _output_fields(tools["preview_operation"])
-    assert "policy_rule" not in preview_fields
-    assert "approvers" not in preview_fields
 
 
-async def test_preview_has_no_policy_rule_and_no_approvers(
-    monkeypatch: pytest.MonkeyPatch, short_tool_texts: bool
-) -> None:
-    """The preview's ``outputSchema`` names neither field.
-
-    With the short texts there is no output schema at all (#4714).
-    """
-    _set_switches(monkeypatch, similar=True, recall=True)
-    tools = await _listed_tools(_operator())
+def test_preview_has_no_policy_rule_and_no_approvers() -> None:
+    """The declared answer of the two tools names neither field."""
     for name in ("preview_operation", "call_operation"):
-        assert ("outputSchema" in tools[name]) is not short_tool_texts, name
-        fields = _output_fields(tools[name])
-        assert bool(fields) is not short_tool_texts, name
+        schema = mcp_registry._TOOLS[name][0].outputSchema
+        assert schema is not None, name
+        fields = schema["properties"]
         assert "policy_rule" not in fields, name
         assert "approvers" not in fields, name
 
 
-async def test_category_and_labels_are_listed_on_every_install(short_tool_texts: bool) -> None:
-    """``search_operations`` and the two edit tools name ``category`` and ``labels``.
-
-    With the short texts, ``search_operations`` has no output schema (#4714).
-    """
-    get_settings.cache_clear()
-    admin = _operator(scopes=frozenset({MCP_ADMIN_SCOPE}))
-    tools = await _listed_tools(admin)
-    assert ("outputSchema" in tools["search_operations"]) is not short_tool_texts
-    if not short_tool_texts:
-        ranked, exact = tools["search_operations"]["outputSchema"]["oneOf"]
-        for fields in (ranked["properties"]["hits"]["items"], exact["properties"]["operation"]):
-            assert {"category", "labels"} <= set(fields["properties"])
+async def test_category_and_labels_are_listed_on_every_install() -> None:
+    """The ``search_operations`` answer and the two edit tools name ``category`` and ``labels``."""
+    schema = mcp_registry._TOOLS["search_operations"][0].outputSchema
+    assert schema is not None
+    ranked, exact = schema["oneOf"]
+    for fields in (ranked["properties"]["hits"]["items"], exact["properties"]["operation"]):
+        assert {"category", "labels"} <= set(fields["properties"])
+    tools = await _listed_tools(_operator(scopes=frozenset({MCP_ADMIN_SCOPE})))
     for name in ("meho_connector_edit_op", "meho_connector_edit_group"):
         assert {"category", "labels"} <= set(tools[name]["inputSchema"]["properties"]), name
         assert "policy.classify_preview" in tools[name]["description"], name
 
 
-@pytest.mark.parametrize("switch", sorted(set(_SWITCHED_TOOLS.values())))
-async def test_a_switch_on_lists_its_tools_as_registered(
-    monkeypatch: pytest.MonkeyPatch, switch: str, short_tool_texts: bool
+async def test_the_old_topology_switch_does_not_move_the_tool(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With a switch on, its tools list the same text and schema as registered.
+    """``query_topology`` is on the default list; MEHO no longer reads the switch that moved it."""
+    before = set(await _listed_tools(_operator()))
+    monkeypatch.setenv("MCP_TOPOLOGY_OFF_DEFAULT_LIST", "true")
+    get_settings.cache_clear()
+    assert set(await _listed_tools(_operator())) == before
+    assert "query_topology" in before
 
-    The registered definition is the full text from before the switch
-    existed, so "on" changes nothing. The other switch stays off, so each
-    switch is checked on its own. With the short texts on, the expected
-    tool is the registered one with its short text.
+
+@pytest.mark.parametrize("switch", sorted(set(_SWITCHED_TOOLS.values())))
+async def test_a_switch_on_lists_its_tools_with_their_short_text(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """With a switch on, its tools list the registered inputs with the short text.
+
+    The other switch stays off, so each switch is checked on its own.
     """
     # The registered ``preview_operation`` text is the one without the
     # ``k8s.apply`` dry run, so that switch (on by default) is off here.
@@ -922,21 +895,17 @@ async def test_a_switch_on_lists_its_tools_as_registered(
     tools = await _listed_tools(_operator())
     for name, tool_switch in _SWITCHED_TOOLS.items():
         registered = mcp_registry._TOOLS[name][0]
-        if short_tool_texts:
-            registered = apply_short_text(registered, _SWITCHED_SHORT_TEXTS[name])
-            registered = registered.model_copy(update={"outputSchema": None})
-        if tool_switch == switch:
-            assert tools[name] == registered.to_wire()
-        elif not (short_tool_texts and tool_switch == "TEAM_KNOWLEDGE_RECALL"):
-            # The short texts of the recall tools name recall only in the
-            # output schema, and the short texts leave that out (#4714).
-            assert tools[name] != registered.to_wire()
+        registered = apply_short_text(registered, _SWITCHED_SHORT_TEXTS[name])
+        if name == "call_operation":
+            registered = with_run_approved_input(registered)
+        registered = registered.model_copy(update={"outputSchema": None})
+        # The recall tools name recall only in their output schema, which no
+        # session gets (#4714), so they list the same in both states.
+        same = tool_switch in (switch, "TEAM_KNOWLEDGE_RECALL")
+        assert (tools[name] == registered.to_wire()) is same, name
     if switch == "KB_SIMILAR_CHECK":
         assert "create_anyway" in tools["add_to_knowledge"]["inputSchema"]["properties"]
-        assert "similar entries first" in str(tools["add_to_knowledge"])
-    else:
-        for name in ("call_operation", "preview_operation"):
-            assert ("team_knowledge" in _output_fields(tools[name])) is not short_tool_texts
+        assert "similar entries" in str(tools["add_to_knowledge"])
 
 
 def test_switches_off_over_mcp_route_and_create_anyway_is_refused_clearly(
@@ -972,7 +941,7 @@ def test_switches_off_over_mcp_route_and_create_anyway_is_refused_clearly(
 
 
 async def test_include_raw_is_always_listed_on_discovery_tools(
-    monkeypatch: pytest.MonkeyPatch, short_tool_texts: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``include_raw`` and ``raw_operations`` are always listed on both discovery tools (#4712)."""
     monkeypatch.setenv("SEARCH_TYPED_FIRST", "false")
@@ -984,18 +953,11 @@ async def test_include_raw_is_always_listed_on_discovery_tools(
         tool = tools[name]
         assert "include_raw" in tool["inputSchema"]["properties"], name
         assert "include_raw" in tool["description"], name
-        if short_tool_texts:
-            # The short texts send no output schema at all.
-            assert "outputSchema" not in tool, name
-        else:
-            assert "raw_operations" in str(tool["outputSchema"]), name
-            registered = mcp_registry._TOOLS[name][0].to_wire()
-            assert tool["inputSchema"] == registered["inputSchema"]
-            assert tool["description"] == registered["description"]
+        assert "raw_operations" in str(mcp_registry._TOOLS[name][0].outputSchema), name
 
 
 async def test_group_operations_are_always_listed(
-    monkeypatch: pytest.MonkeyPatch, short_tool_texts: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``list_operation_groups`` always lists group operations and the ``group`` filter (#4713)."""
     monkeypatch.setenv("GROUP_LISTING_OPERATIONS", "false")
@@ -1005,14 +967,9 @@ async def test_group_operations_are_always_listed(
     tool = (await _listed_tools(_operator()))["list_operation_groups"]
     assert "group" in tool["inputSchema"]["properties"]
     assert "`operations_more`" in tool["description"]
-    if short_tool_texts:
-        assert "outputSchema" not in tool
-    else:
-        output = tool["outputSchema"]
-        group_fields = output["properties"]["groups"]["items"]["properties"]
-        assert "operations" in group_fields
-        assert "operations_more" in group_fields
-        assert "note" in output["properties"]
-        registered = mcp_registry._TOOLS["list_operation_groups"][0].to_wire()
-        assert tool["inputSchema"] == registered["inputSchema"]
-        assert tool["outputSchema"] == registered["outputSchema"]
+    output = mcp_registry._TOOLS["list_operation_groups"][0].outputSchema
+    assert output is not None
+    group_fields = output["properties"]["groups"]["items"]["properties"]
+    assert "operations" in group_fields
+    assert "operations_more" in group_fields
+    assert "note" in output["properties"]

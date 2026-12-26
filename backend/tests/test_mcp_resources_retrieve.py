@@ -102,7 +102,9 @@ def retrieve_client(
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
 
 
-def _make_hit(*, tenant_id: uuid.UUID, body: str = "doc body") -> RetrievalHit:
+def _make_hit(
+    *, tenant_id: uuid.UUID, body: str = "doc body", product: str = "k8s"
+) -> RetrievalHit:
     """Build a :class:`RetrievalHit` stub scoped to *tenant_id*."""
     ts = datetime(2026, 5, 21, 10, 16, 12, tzinfo=UTC)
     return RetrievalHit(
@@ -112,7 +114,7 @@ def _make_hit(*, tenant_id: uuid.UUID, body: str = "doc body") -> RetrievalHit:
         source_id="kb-entry:ingress-timeouts",
         kind="kb-entry",
         body=body,
-        doc_metadata={"product": "k8s"},
+        doc_metadata={"product": product},
         created_at=ts,
         updated_at=ts,
         fused_score=0.7,
@@ -340,8 +342,8 @@ def test_resources_read_tenant_scoped_to_jwt_excludes_other_tenant(
     client, op = retrieve_client
     other_tenant = uuid.uuid4()
     corpus = [
-        _make_hit(tenant_id=op.tenant_id, body="tenant-A doc"),
-        _make_hit(tenant_id=other_tenant, body="tenant-B doc"),
+        _make_hit(tenant_id=op.tenant_id, body="tenant-A doc", product="product-a"),
+        _make_hit(tenant_id=other_tenant, body="tenant-B doc", product="product-b"),
     ]
 
     async def _tenant_filtered(**kwargs: Any) -> list[RetrievalHit]:
@@ -362,6 +364,9 @@ def test_resources_read_tenant_scoped_to_jwt_excludes_other_tenant(
     bodies = [h["body"] for h in payload["hits"]]
     assert bodies == [wrap_untrusted_text("tenant-A doc")]
     assert not any("tenant-B doc" in body for body in bodies)
+    # The metadata is wrapped too, and none of tenant B's is in the answer.
+    assert payload["hits"][0]["doc_metadata"] == {"product": wrap_untrusted_text("product-a")}
+    assert "product-b" not in response.text
 
 
 # ---------------------------------------------------------------------------

@@ -53,6 +53,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import DocCollection, Tenant
 from meho_backplane.main import app
+from meho_backplane.mcp import registry as _mcp_registry
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE, clear_registries
 from meho_backplane.mcp.session_binding import issue_session_id
@@ -567,6 +568,15 @@ def _operator_from_client(client: TestClient) -> Operator | None:
     except TypeError:
         return None
     return _extract_operator(val)
+
+
+def registered_tools() -> dict[str, dict[str, Any]]:
+    """Every registered tool by name, with its full text and output schema.
+
+    A session sees the short text and no output schema (``tool_for_settings``).
+    The full text is what the reference pages and the hosted agents use.
+    """
+    return {name: entry[0].to_wire() for name, entry in _mcp_registry._TOOLS.items()}
 
 
 def post_mcp(

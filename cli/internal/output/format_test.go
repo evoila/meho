@@ -294,10 +294,10 @@ func TestRenderHumanHealth_UpgradeDetails(t *testing.T) {
 
 // TestFormatApprovals_ByRole pins the whole approvals line for each role
 // in the current tenant. The texts
-// follow the table "Who may approve" in the approvals guide. The switch
-// RoleFloorExampleEnv is on here; the test below checks it off.
+// follow the table "Who may approve" in the approvals guide. The old
+// switch MEHO_STATUS_ROLE_FLOOR_EXAMPLE is off here: it changes nothing.
 func TestFormatApprovals_ByRole(t *testing.T) {
-	t.Setenv(RoleFloorExampleEnv, "1")
+	t.Setenv("MEHO_STATUS_ROLE_FLOOR_EXAMPLE", "0")
 	tenant := openapi_types.UUID{1}
 	const tail = "; decisions on someone else's instruction are refused; approval key configured"
 	withRole := func(r api.TenantRole) api.OperatorIdentity {
@@ -329,40 +329,6 @@ func TestFormatApprovals_ByRole(t *testing.T) {
 				t.Errorf("formatApprovals() = %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-// TestFormatApprovals_RoleFloorExampleOff checks that with the switch
-// RoleFloorExampleEnv off (the default) the Operator lines are the same
-// as before the switch existed, and the other roles do not depend on it.
-func TestFormatApprovals_RoleFloorExampleOff(t *testing.T) {
-	tenant := openapi_types.UUID{1}
-	const tail = "; decisions on someone else's instruction are refused; approval key configured"
-	withRole := func(r api.TenantRole) api.OperatorIdentity {
-		return api.OperatorIdentity{Sub: "s", TenantId: &tenant, TenantRole: r}
-	}
-	cases := []struct {
-		name string
-		op   api.OperatorIdentity
-		want string
-	}{
-		{"operator", withRole(api.TenantRoleOperator),
-			"you may approve changes up to `dangerous`, also your own; a `destructive` change, a change of rights and the request of an agent or service login with no known person behind it need an Admin or a Platform Admin; a stricter policy file can ask for a higher role"},
-		{"admin", withRole(api.TenantRoleTenantAdmin), approvalsAdmin},
-	}
-	for _, value := range []string{"", "0", "true"} {
-		for _, tc := range cases {
-			t.Run(tc.name+", switch="+value, func(t *testing.T) {
-				t.Setenv(RoleFloorExampleEnv, value)
-				a := api.ApprovalsStatus{
-					Custody:                  "configured",
-					DelegatedDecisionPosture: "production_own_hand_only",
-				}
-				if got, want := formatApprovals(a, tc.op), tc.want+tail; got != want {
-					t.Errorf("formatApprovals() = %q, want %q", got, want)
-				}
-			})
-		}
 	}
 }
 

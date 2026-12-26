@@ -145,6 +145,11 @@ func mockBackplane(t *testing.T, routes map[string]mockHandler) *httptest.Server
 			writeJSON(t, w, http.StatusConflict, map[string]string{"detail": "touch_not_required"})
 			return
 		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/approvals/lists" {
+			// A MEHO without lists: the CLI approves one by one.
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		t.Errorf("mockBackplane: unhandled route %s", key)
 		w.WriteHeader(http.StatusNotFound)
 	}))

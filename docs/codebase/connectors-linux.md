@@ -149,7 +149,9 @@ closed, and surfaces a fixed **five-reason matrix**:
 
 ## The read surface (T1)
 
-Every T1 op is `safe`, `requires_approval=False`, and read-only. Handlers
+Every op of this section is read-only. Each one is `safe` with
+`requires_approval=False`, except `linux.http.head`, which is `dangerous` and
+needs approval, because the caller gives it an address. Handlers
 return **plain dicts** — a flat dict for scalars, `{rows, total}` for sets
 — and never build `OperationResult` or result handles themselves; the
 dispatch path's `JsonFluxReducer` wraps set-shaped results.
@@ -645,6 +647,15 @@ The published key schema of the two
 operations stays the same. A plain tuning key with a number keeps the
 rules of the op: a standing grant still covers it. The approval card shows
 the key and the value (the generic params echo).
+
+The value of `sysctl.write` is one line of printable ASCII; tabs are fine, and
+it can be empty. So a value that `sysctl.read` shows can be sent back as it is,
+for example `net.ipv4.tcp_rmem` with its tabs or `kernel.core_pattern` with `|`
+and `%`. A line break or another control character is refused before the call
+waits, because it would add a second line to the drop-in file. The value is
+quoted, so the shell never reads it. The drop-in is MEHO's own file for the key:
+a write replaces all of it with one line. The operation cannot set other lines
+back and cannot remove the file.
 
 `script.run` is the **intentional arbitrary-code surface** — a typed verb
 governed by approval, not an interactive shell. It exists so the aborted

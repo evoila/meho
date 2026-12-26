@@ -62,6 +62,7 @@ from tests.mcp_test_fixtures import (
     build_operator,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
+    registered_tools,
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
 
@@ -138,12 +139,7 @@ def test_query_topology_description_names_blast_radius_verbatim(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
     """The load-bearing description names the blast-radius use-case verbatim."""
-    client, _op = client_with_operator
-    response = client.post(
-        "/mcp",
-        json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-    )
-    tools = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools = registered_tools()
     desc = tools["query_topology"]["description"]
     # Verbatim phrase from CLAUDE.md / the initiative body.
     assert "before* recommending a destructive op" in desc

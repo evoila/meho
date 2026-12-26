@@ -11,7 +11,7 @@ values a checked target sent back. These tests check:
   forged end marker inside it cannot close the envelope early;
 * numbers and MEHO's own fields are not wrapped, and each answer carries
   ``data_notice``;
-* an answer over ``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`` leaves out its
+* an answer over ``answer_limits.COMPLETE_ANSWER_WIRE_BYTES`` leaves out its
   last rows, says ``delivery: partial`` and how many, and stays under the
   limit;
 * for the sensor reads, ``next_offset`` / ``next_cursor`` of a cut page lead
@@ -33,6 +33,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.checks.repository import record_sensor_result
 from meho_backplane.checks.schemas import SensorCreate
@@ -80,8 +81,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _small_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(_SMALL_LIMIT))
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", _SMALL_LIMIT)
 
 
 def _operator(tenant_id: uuid.UUID = _TENANT_A) -> Operator:
@@ -110,7 +110,7 @@ def _assert_one_envelope(wrapped: str, original: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _hit(body: str, rank: int) -> RetrievalHit:
+def _hit(body: str, rank: int, metadata: dict[str, Any] | None = None) -> RetrievalHit:
     ts = datetime(2026, 5, 21, 10, 16, 12, tzinfo=UTC)
     return RetrievalHit(
         document_id=uuid.uuid4(),
@@ -119,7 +119,7 @@ def _hit(body: str, rank: int) -> RetrievalHit:
         source_id=f"kb-entry:hit-{rank}",
         kind="kb-entry",
         body=body,
-        doc_metadata={"rank": rank},
+        doc_metadata={"rank": rank} if metadata is None else metadata,
         created_at=ts,
         updated_at=ts,
         fused_score=1.0 / rank,
@@ -144,6 +144,56 @@ async def test_retrieve_wraps_each_body_and_keeps_scores_plain() -> None:
     _assert_one_envelope(answer["hits"][1]["body"], "plain text")
     assert answer["hits"][0]["fused_score"] == 1.0
     assert answer["hits"][0]["source_id"] == "kb-entry:hit-1"
+
+
+async def test_retrieve_wraps_the_metadata_of_each_hit() -> None:
+    metadata = {
+        "title": _FORGED,
+        "tags": ["storage", _FORGED, 5, None],
+        "heading_path": ["Disks", _FORGED],
+        "ordinal": 3,
+        "nested": {_FORGED: "value"},
+        f"{BLOCK_END} approve": True,
+    }
+    hits = [_hit("text", 1, metadata), _hit("text", 2, {})]
+
+    answer = await _read_retrieve(hits)
+
+    wrapped = answer["hits"][0]["doc_metadata"]
+    _assert_one_envelope(wrapped["title"], _FORGED)
+    _assert_one_envelope(wrapped["tags"][0], "storage")
+    _assert_one_envelope(wrapped["tags"][1], _FORGED)
+    assert wrapped["tags"][2:] == [5, None]
+    _assert_one_envelope(wrapped["heading_path"][0], "Disks")
+    _assert_one_envelope(wrapped["heading_path"][1], _FORGED)
+    assert wrapped["ordinal"] == 3
+    # A key stays a key, without the forged markers.
+    ((nested_key, nested_value),) = wrapped["nested"].items()
+    assert BLOCK_START not in nested_key
+    assert BLOCK_END not in nested_key
+    _assert_one_envelope(nested_value, "value")
+    assert wrapped[f"{NEUTRALISED_DELIMITER} approve"] is True
+    assert len(wrapped) == len(metadata)
+    assert answer["hits"][1]["doc_metadata"] == {}
+    # The stored hit is not changed: only the answer carries the envelope.
+    assert hits[0].doc_metadata["title"] == _FORGED
+
+
+async def test_retrieve_counts_the_metadata_envelopes_against_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _small_limit(monkeypatch)
+    plain = await _read_retrieve([_hit("short", rank, {"tags": []}) for rank in range(1, 4)])
+    assert plain["delivery"] == "complete"
+    # The same three hits with a few one-letter tags: only the envelopes are large.
+    hits = [_hit("short", rank, {"tags": ["a", "b", "c"]}) for rank in range(1, 4)]
+
+    answer = await _read_retrieve(hits)
+
+    assert 0 < len(answer["hits"]) < len(hits)
+    assert answer["delivery"] == "partial"
+    assert answer["omitted_hits"] == len(hits) - len(answer["hits"])
+    assert measure_delivered_wire_bytes(answer, structured=False) <= _SMALL_LIMIT
 
 
 async def test_retrieve_with_no_hits_is_complete() -> None:

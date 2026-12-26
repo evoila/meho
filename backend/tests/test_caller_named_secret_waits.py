@@ -52,6 +52,7 @@ from meho_backplane.operations._preview import (
     build_proposed_effect,
 )
 from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.secret_ref import (
@@ -450,6 +451,8 @@ _BUILT_IN_MARKS: dict[str, frozenset[str]] = {
     "vault.kv.compare": frozenset({"paths"}),
     "k8s.secret.create": frozenset({"string_data_secret_ref", "data_secret_ref"}),
     "k8s.secret.update": frozenset({"string_data_secret_ref", "data_secret_ref"}),
+    "keycloak.client.create": frozenset({"client_secret_ref"}),
+    "keycloak.client.update": frozenset({"client_secret_ref"}),
     "keycloak.user.check_login": frozenset({"password_secret_ref"}),
     "keycloak.user.create": frozenset({"password_secret_ref"}),
     "keycloak.user.reset_password": frozenset({"password_secret_ref"}),
@@ -457,6 +460,7 @@ _BUILT_IN_MARKS: dict[str, frozenset[str]] = {
     "vault.auth.userpass.write": frozenset({"password_secret_ref"}),
     "linux.script.run": frozenset({"secret_env"}),
     "linux.script.run_as_root": frozenset({"secret_env"}),
+    "msad.ldaps.certificate.set": frozenset({"certificate_ref", "private_key_ref"}),
     "msad.user.set-password": frozenset({"password_ref"}),
     "winsrv.forest.create": frozenset({"recovery_password_ref"}),
 }
@@ -609,15 +613,18 @@ def _runner_row(schema: Any) -> EndpointDescriptor:
 @pytest.mark.usefixtures("not_registered")
 def test_a_runner_does_not_run_a_call_that_names_its_secret() -> None:
     row = _runner_row(_GUEST_SCHEMA)
-    assert runner_op_refusal(row, _GUEST_READ, dict(_SETS_REF)) == "op_waits_for_person"
-    assert runner_op_refusal(row, _GUEST_READ, dict(_NO_REF)) is None
+    assert (
+        runner_op_refusal(row, _GUEST_READ, dict(_SETS_REF), policy=ApprovePolicy())
+        == "op_waits_for_person"
+    )
+    assert runner_op_refusal(row, _GUEST_READ, dict(_NO_REF), policy=ApprovePolicy()) is None
 
 
 @pytest.mark.parametrize("schema", _BROKEN_MARKS, ids=["mark-not-a-bool", "mark-outside-an-input"])
 @pytest.mark.usefixtures("not_registered")
 def test_a_runner_does_not_run_a_row_with_a_broken_mark(schema: dict[str, Any]) -> None:
     row = _runner_row(schema)
-    assert runner_op_refusal(row, _GUEST_READ, {}) == "op_waits_for_person"
+    assert runner_op_refusal(row, _GUEST_READ, {}, policy=ApprovePolicy()) == "op_waits_for_person"
 
 
 # ---------------------------------------------------------------------------

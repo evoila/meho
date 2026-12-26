@@ -213,7 +213,9 @@ Three properties are load-bearing for correctness and safety:
   aggregate-only broadcast). A realm's mail server (SMTP) password follows
   the same rule: `keycloak.realm.update` takes it as
   `smtp_password_secret_ref` and refuses a password inside
-  `representation.smtpServer`. The CLI exposes only `--password-secret-ref`,
+  `representation.smtpServer`. `keycloak.client.create` and
+  `keycloak.client.update` take a client secret as `client_secret_ref`
+  (`vault:<path>#<field>`; CLI flag `--client-secret-ref`). The CLI exposes only `--password-secret-ref`,
   never an inline `--password`, so the secret never lands in shell
   history or `ps` output.
 

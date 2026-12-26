@@ -34,10 +34,10 @@ async def _run(session: _RecordingSession) -> None:
     await _cosine_candidates(session, uuid.uuid4(), "[0.1]", None, None, None, None)  # type: ignore[arg-type]
 
 
-def test_default_is_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_reads_every_group(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("RETRIEVAL_IVFFLAT_PROBES", raising=False)
     get_settings.cache_clear()
-    assert get_settings().retrieval_ivfflat_probes == 0
+    assert get_settings().retrieval_ivfflat_probes == 100
 
 
 def test_reads_the_env_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,7 +60,7 @@ def test_field_bounds() -> None:
 
 
 async def test_zero_sends_only_the_vector_query(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("RETRIEVAL_IVFFLAT_PROBES", raising=False)
+    monkeypatch.setenv("RETRIEVAL_IVFFLAT_PROBES", "0")
     get_settings.cache_clear()
     session = _RecordingSession()
     await _run(session)

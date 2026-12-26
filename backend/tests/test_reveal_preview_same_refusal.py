@@ -20,6 +20,7 @@ policy check finds the block list unreadable answers as the call:
 from __future__ import annotations
 
 import importlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -155,7 +156,7 @@ def _send(client: TestClient, door: str, what: str, op_id: str, params: dict[str
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()["result"]["structuredContent"]
+    return json.loads(response.json()["result"]["content"][0]["text"])
 
 
 async def _audit_rows() -> list[AuditLog]:

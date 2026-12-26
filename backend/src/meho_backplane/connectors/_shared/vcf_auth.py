@@ -76,6 +76,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.credential_backend import needs_operator_token
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
@@ -353,7 +354,7 @@ class CredentialsCache:
         ``"username"`` or ``"password"``. The error message names both the
         target and the missing key.
         """
-        if not operator.raw_jwt:
+        if needs_operator_token(target, operator):
             # No secret reference is a setup error, not a sign-in that needs a person.
             _require_secret_ref(target)
             raise OperatorTokenRequiredError(
@@ -505,6 +506,10 @@ class ConnectorAuthError(SessionLoginError):
     ``credential_refused`` (the default) when the system refused the
     credential, or :data:`AUTH_REASON_MISSING_RIGHT` when it accepted the
     credential but the account lacks a right it needs.
+
+    ``upstream_message`` is the system's own error text, when the connector
+    read it. The dispatcher filters secrets out of it and returns it in
+    ``extras.upstream_message``.
     """
 
     def __init__(
@@ -520,6 +525,7 @@ class ConnectorAuthError(SessionLoginError):
         stage: Literal["establish", "call", "after_relogin"] = "establish",
         over_http: bool = True,
         reason: AuthFailureReason = "credential_refused",
+        upstream_message: str | None = None,
     ) -> None:
         if reason not in _AUTH_FAILURE_REASONS:
             raise ValueError(
@@ -554,6 +560,7 @@ class ConnectorAuthError(SessionLoginError):
         # credential. ``missing_right``: the system accepted the credential,
         # but the account lacks a right it needs.
         self.reason = reason
+        self.upstream_message = upstream_message
 
 
 def session_establish_auth_error(

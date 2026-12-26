@@ -2119,12 +2119,8 @@ async def test_cancelled_child_run_stops_and_the_parent_goes_on(
     gets no answer back, and the parent gets a retry it can answer, so the
     parent run ends on its own.
     """
-    real = get_settings()
     # A short lease, so the child's heartbeat finds the cancel within a second.
-    monkeypatch.setattr(
-        "meho_backplane.agent.invocation.get_settings",
-        lambda: real.model_copy(update={"agent_run_lease_ttl_seconds": 2}),
-    )
+    monkeypatch.setattr("meho_backplane.agent.limits.RUN_LEASE_SECONDS", 2)
     await _seed_definition(
         name="parent", toolset={"meta_tools": ["invoke_agent"]}, system_prompt="You are the PARENT."
     )

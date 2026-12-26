@@ -109,10 +109,8 @@ stamped a deadline — the machinery was shipped but inert):
 2. **Sweep periodically.** `operations/approval_expiry.py` runs a
    dedicated background sweeper (mirroring the sibling
    `agents/grant_expiry.py` and `memory/expiry.py` sweepers): a
-   lifespan-owned `asyncio` task on a fixed cadence
-   (`approval_expiry_tick_interval_seconds`, default 300s), gated on
-   `APPROVAL_EXPIRY_ENABLED` so an operator running an external sweep does
-   not double-expire. Each tick enumerates tenants and calls
+   lifespan-owned `asyncio` task that always runs, every 300 s
+   (`TICK_INTERVAL_SECONDS` in the module). No setting turns it off. Each tick enumerates tenants and calls
    `expire_stale_requests` under a per-tenant **system operator**
    (`system:approval-expiry`, `OPERATOR` role) — the same per-tenant
    system-operator shape `topology/scheduler.py` uses, required because
@@ -211,9 +209,8 @@ too. The expiry reuses the TTL path (`_expire_request`): one
 `approval.decision` audit row each, under `system:approval-expiry`, with
 `reason: "release_changed"`, `request_release` and `running_release` in
 the payload. A request already past its deadline expires as the TTL sweep
-would expire it, with no extra reason. This runs whether or not
-`APPROVAL_EXPIRY_ENABLED` is set: it is part of the approval rule, not the
-TTL clean-up. A failure is logged and the start goes on; the check below
+would expire it, with no extra reason. This is part of the approval rule,
+not the TTL clean-up. A failure is logged and the start goes on; the check below
 still stops any old approval from running. Right after it, the start-up
 clean-up above ends every approved request of another release that was
 never started, with the same reason.
@@ -3115,6 +3112,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | No step on the step lists of a multi-step operation is an operation the tenant may not use now (`step_not_available`, the same check as a first call). | 403 `approval_rerun_refused` (`rights_refused`) |
 | The caller's role is `operator` or higher, from the caller's token now. | 403 `insufficient_role` (`insufficient_role`); a Reader also gets the plain sentence in `message` |
 | A new call of the caller, made now, would not be refused: no `deny` grant, a matching grant (also for the steps of a multi-step operation), a role that meets the operation's floor, an agent login MEHO has not revoked (`approved_run_rights.py`, the same checks as every approved run). | 403 `approval_rerun_refused` (`rights_refused`) |
+| Every permission restriction the request was asked under still holds ([permission-narrowing.md](permission-narrowing.md), the same check as every approved run). | 403 `approval_rerun_refused` (`rights_refused`) |
 | The risk level did not go up to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`risk_raised`) |
 | The level in force of the call now (the same function as for a new call, with the target's "high risk" mark) did not rise above the `safety_level` on the approval card to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`level_rose_since_approval`) |
 | The decision of the approval records the role of the person who approved. | 409 `approval_rerun_needs_new_approval` (`approver_role_not_recorded`) |
@@ -3375,8 +3373,7 @@ for the person who asked, not a run. The code is in
     asked runs it once with its own input, `run_approved_request` (the
     approval request id): in the body of `POST /api/v1/operations/call`,
     with `meho operation call <connector> <op> --approval <id>`, or with
-    MCP `call_operation` while `MCP_RUN_APPROVED_REQUEST` is on (off by
-    default, `mcp/tools/_call_operation_run_approved.py`; see
+    MCP `call_operation` (`mcp/tools/_call_operation_run_approved.py`; see
     [mcp.md](mcp.md)). `approval_request_id` keeps its own meaning (the
     status read on MCP) and never runs a call.
   - **The checks.** All entries call `run_approved_call_for_requester`,
@@ -3401,7 +3398,7 @@ for the person who asked, not a run. The code is in
     limit; only a press gives the answer.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
-    (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
+    (256 KiB, fixed), on REST and on MCP. Over
     it, the caller gets the fixed receipt with `delivery: "unavailable"`:
     no part of the answer and no handle, `extras.delivered_bytes` and
     `extras.delivery_max_bytes`, and one `extras.next_step` that says the
@@ -3418,8 +3415,7 @@ for the person who asked, not a run. The code is in
     answer was not collected and that the agent asks again with a new
     call. When the request is rejected, expires or is withdrawn during the
     wait, the answer has no step to run it and no
-    `extras.requester_runs_once`. On MCP, `extras.requester_runs_once`
-    shows only while `MCP_RUN_APPROVED_REQUEST` is on. The MCP status read
+    `extras.requester_runs_once`. The MCP status read
     names the step only before the claim; once the one who asked has
     claimed the run, it says that the operation is running and that only
     they get the answer. A run that won the claim and then ended with no
@@ -3749,14 +3745,17 @@ for approval.
   (`people_behind`, compared by the set of `sub` values, casefolded: the
   compare of the self-approval rule, `behind_subs`), the same
   `reveal_secret` choice, the same acting agent (`principal_act`, empty for
-  a direct call), the same agent run (`run_id`, empty outside a run) and
+  a direct call), the same agent run (`run_id`, empty outside a run),
   the same MCP profile of the session (`mcp_profile` in the request's
-  record of who asked, `_records_profile`).
+  record of who asked, `_records_profile`) and the same sign-in session,
+  login client and permission restrictions (`narrowing` in that record,
+  [permission-narrowing.md](permission-narrowing.md)).
   A call that the same person sends directly and a call that an agent
   sends for that person are asked differently, and so are the calls of two
   agent runs, and the calls of two sessions with different profiles: the
   run of a request looks at targets with the profile the request records.
-  A request whose record holds no profile is given back to no call.
+  A request whose record holds no profile is given back to no call, and
+  neither is one whose record does not say its session and login client.
   Both the compare and the stored row read the same values.
   A request asked another way is not returned, and
   the call gets its own request, which waits for a person. The first
@@ -3847,6 +3846,11 @@ of this is the same:
   who asked). A call from a session with no profile and the same call from
   a session with a limited profile get two requests, because each request
   runs with the view of its own session.
+- the sign-in session, the login client and the permission restrictions
+  (`narrowing` in the same record). A person who signs in again, or who asks
+  through another login client, gets a new request: a restriction that an
+  admin sets later for that session or client must stop its call
+  ([permission-narrowing.md](permission-narrowing.md)).
 - the connection settings of the target (`target_hash`, the hash the run
   after the approval compares). A request asked before the port, the host
   or another connection setting of the target changed would be refused at
@@ -4160,10 +4164,10 @@ they found on the target. Code: `operations/approval_outcome_check.py`.
 **Who is on the list.** An `approved` request where either:
 
 - its stored result is `uncertain` (`reason` `uncertain`), or
-- its latest run started more than
-  `APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES` minutes ago (default 15, from 1
-  to 1440) and stored no result (`reason` `started_no_result`). A run that
-  started less than that ago is not listed: it may still be running.
+- its latest run started more than 15 minutes ago
+  (`OUTCOME_UNKNOWN_AFTER_MINUTES`, fixed) and stored no result
+  (`reason` `started_no_result`). A run that started less than that ago is
+  not listed: it may still be running.
 
 and no check covers it (see below).
 
@@ -4833,11 +4837,14 @@ got one in #4850. `k8s.secret.update` and `secret.handoff.import` came
 later, each with its own builder
 (`connectors/kubernetes/ops_secret_write_preview.py`,
 `connectors/secret/handoff_preview.py`). So did `keycloak.realm.update`
-(`connectors/keycloak/ops_write_realm_smtp.py`):
+(`connectors/keycloak/ops_write_realm_smtp.py`). The two Keycloak client
+writes are in the table because they can set a stored client secret
+(`connectors/keycloak/ops_write_rights_card.py`):
 
 | Op | Who waits for approval | The approver sees | Never shown |
 |---|---|---|---|
 | `keycloak.user.reset_password` | every call | user (`username` / `id`), realm, Vault path of the new password (`password_secret_ref`, mount, field), `temporary` | the password |
+| `keycloak.client.create`, `keycloak.client.update` | every call | realm, the new values (for an update also the values now), where the client secret is stored (`client_secret_ref`, `client_secret_mount`) | the client secret |
 | `keycloak.realm.update` | every call | realm, the requested realm fields (`representation`), the reference of the SMTP password (`smtp_password_secret_ref`) | any secret-named value; an SMTP password given inline is refused before the wait |
 | `vault.auth.userpass.update_password` | every call | mount, username, `sets_password` | the password |
 | `vault.auth.userpass.write` | every call | mount, username, `sets_password`, `token_policies` and whether they are replaced or kept | the password |
@@ -5082,6 +5089,7 @@ row:
 | `used_at` | When an approve used the row. Set once. |
 | `channel` | `web`, `cli_link` or `rest_link`. |
 | `session_kind` | What kind of session started the touch. |
+| `list_progress` | Only on the touch of a list (see "One touch for a list"): a hash per line before the use, then where the run is. |
 
 Each request must be `pending` and in the person's tenant, or
 `start_touch` refuses (`ApprovalNotFoundError`,
@@ -5352,7 +5360,7 @@ row. The row goes in one of three ways:
   request waits while its status is `pending` and its deadline has not
   passed. This is the rule of the approve path, which refuses a request
   past its deadline also while the status still says `pending` (for
-  example with `APPROVAL_EXPIRY_ENABLED=false`).
+  example before the next expiry run).
 
 A failed start and an approve of one request take turns. Keeping a
 failed start, dropping it and the approve's read-and-delete each first
@@ -5579,8 +5587,9 @@ link has ended plus 60 seconds. That deadline also stops a read that
 hangs; when the last read did not work, the CLI says it does not know how
 the request ended and exits non-zero. `--no-wait` (one id) prints the
 link and exits; `--no-wait` with several ids, with `--in-order` or with
-`--wait` stops before any call. With several ids and `--in-order` each
-such request gets its own link. With several ids, a request that was
+`--wait` stops before any call. With several ids and `--in-order` the CLI
+first asks for one list (next section); without one, each such request
+gets its own link. With several ids, a request that was
 rejected, expired or whose link ended is `not_approved`, and the run
 exits non-zero after the summary. A link that is not a console page
 (`/ui/...`) on the same server, also after `..` steps, with no match
@@ -5590,6 +5599,85 @@ every other refusal.
 Tests: `tests/test_api_v1_approvals_touch_link.py` (the route),
 `tests/test_ui_approvals_touch_link.py` (the console page) and
 `cli/internal/cmd/approvals/touch_link_test.go`.
+
+## One touch for a list
+
+With `APPROVAL_PRESENCE_TOUCH=required` a person can approve the waiting
+steps of one change ticket (`work_ref`) with one passkey touch. The code is
+`operations/approval_lists.py` (the list, its hash, its use),
+`ui/routes/approvals/approval_list.py` (the console and the run) and
+`api/v1/approval_lists.py` (the link of the command line).
+
+**The list.** The server builds it: waiting requests of one tenant and one
+change, oldest first, at most `APPROVAL_BATCH_MAX_LINES` (default 50, never
+more). These requests are not in a list and need their own approval: the
+person may not approve it, its deadline has passed, it changes rights, it
+needs a fresh sign-in, it runs a script, it runs only when the person who
+asked calls again, it is a step of a multi-step operation, its preview
+failed, or it is `destructive` and has no stored preview. The window shows
+them first, with the reason.
+
+**The hash.** SHA-256 over the tenant, the change, every line in order (id,
+`params_hash`, `preview_hash`, `target_hash`, release, risk level, hash of
+the approval card) and the summary. It is the `card_hash` of the challenge
+row. The binding hash has its own algorithm name
+(`sha256/meho-list-touch-binding-v1`), so a touch of a list never approves
+one request on its own, and the other way round.
+
+**The console.** "Approve this change" on the approvals page of a change
+opens the list: how many steps delete something, the summary (equal steps
+are one line with a count), the match code, and every step with a box. When
+a box changes, MEHO builds a new list with a new match code and ends the
+touch before. When a step changed or was decided before the touch, MEHO
+approves nothing and shows the smaller list. The touch needs a passkey on
+the MEHO account page; there is no way through the sign-in page.
+
+**The run.** It goes on in the background. MEHO approves each step only when
+its turn comes, with the checks of "Approve group in order", a new look at
+the person's role and sign-in, and the line hash checked in the transaction
+of the approve. When a step does not end OK, the later steps were never
+approved: they still wait, and no other caller can run them. The run renews a
+note on the challenge row every 30 seconds. When MEHO restarts, the note gets
+old, and after 2 minutes the page says that the list stopped. The note never
+holds the error text of a run. An unexpected error is logged by its class
+only.
+
+**Steps that delete something.** A list with a `destructive` step is approved
+only in the installed MEHO app on a phone. The start page of the app is
+`/ui/approvals?app=1`; a sign-in that starts there stores the session kind
+`installed_app` (`web_session.session_kind`), and the browser must be a phone
+browser. The start of the touch and its use both check this. Both facts come
+from the browser, so they keep an honest person on the phone; they do not
+prove a device. The passkey proves the person. A person who was signed in
+before this release signs out and in again in the app. One destructive
+request on its own keeps the rules of the touch above.
+
+**REST.** `POST /api/v1/approvals/lists` with `{work_ref, exclude}` or
+`{ids}` gives the link, the match code, the summary and the lines, and
+approves nothing. `409` has `detail.detail`: `touch_not_required`,
+`list_no_passkey`, `list_empty`, `list_too_long`, `list_not_one_change` or
+`list_refused` with the steps in `left_out`. With `work_ref`, a step that may
+not be in a list refuses the list, so no later step runs before it by
+surprise; name it in `exclude` to go on without it. `GET
+/api/v1/approvals/lists/{list_id}` says how the run goes, only to the person
+who made it. It follows a list that the person changed on the page, up to 100
+changes; after that the answer is `404`. When a step of the list is not
+stored any more, the answer is `409` `list_step_missing`, never a shorter
+list. The console says the same with a `503`.
+
+**Command line.** `meho approvals approve --filter-work-ref REF --in-order`
+and several ids ask for one list first. When MEHO refuses the list, the
+command prints why and goes on one by one. It says that a step ran OK only
+when the step is `approved` and its `result_state` is `executed`; any other
+answer ends with an error.
+
+**Audit.** Each step has its own decision row. `approval_auth.list` has the
+list hash, the position and the count; `approval_auth.binding` names the
+touch.
+
+Tests: `tests/test_approval_lists.py`, `tests/test_ui_approval_lists.py`,
+`tests/test_api_v1_approval_lists.py` and
+`cli/internal/cmd/approvals/approve_list_test.go`.
 
 ## Limits on approval steps per person (#6218)
 
@@ -6344,6 +6432,19 @@ session made for approvals:
   through the `require_approval_sign_in` dependency in `auth/rbac.py`).
   It runs after `require_human_principal`, so a machine principal (agent,
   service, runner) still gets its 403 first.
+- **The approval client's token does nothing else.** It reaches only
+  the routes in `auth/approval_token_routes.py`: list and read a request,
+  its script and its result, approve, decide, reject, withdraw, the outcome
+  check, the touch link, the approval lists, the same for run approvals, and
+  the two other calls that need this sign-in: the removal of the person's
+  own block and `meho connector confirm-group`. Running a request again is
+  not on the list, because it starts a change. Every other route
+  and `/mcp` answer 403 `approval_token_route_closed`. A new route is closed
+  until it is on the list. When one client is set for both `meho login` and
+  approvals, there is no such limit. The token of the console's approval
+  client (`UI_KEYCLOAK_APPROVE_CLIENT_ID`, default `meho-web-approve`) is for
+  the console alone: as a bearer token, every REST route and `/mcp` answer
+  403 `console_approval_token_refused`.
 - **Only the approval client.** The token's `azp` claim
   (`Operator.azp`) must be the approval client,
   `KEYCLOAK_CLI_APPROVE_CLIENT_ID` (default `meho-cli-approve`, chart
@@ -6734,7 +6835,7 @@ stored request and its latest background run (`operation_run` rows with
 - When another caller (usually the waiting requester) runs the operation,
   the request is `started` until its result is stored. Once the run is
   older than the "outcome unknown" time
-  (`approval_outcome_unknown_after_minutes`), the asking stops and the
+  (15 minutes), the asking stops and the
   state is `started_no_result` ("Approved, but MEHO has no result", with
   the advice to check the target). Only the age counts, so a request that
   someone marked as checked does not start asking again.
@@ -7337,15 +7438,18 @@ a message: the approve itself checks the person again, as always.
 
 **What the message holds.** A JSON object with `title`, `body` (the tenant
 name and the request id), `tag` (`approval-<request id>`) and `url`
-(`/ui/approvals`). Never the operation, the parameters or the target. It is
+(`/ui/approvals?open=<request id>`, which opens the request's window; a
+summary has `/ui/approvals`). Never the operation, the parameters or the target. It is
 encrypted for each browser (RFC 8291, `aes128gcm`; `web_push/encryption.py`),
 so the push service cannot read it. The request carries a token signed with
 the push key (RFC 8292, `Authorization: vapid t=..., k=...`), whose `sub` is
 `BACKPLANE_URL` when that is an `https://` address. Other headers: `TTL`
 (one day), `Urgency: high`, and `Topic` (the request id), so the result
 also replaces a first message that the push service has not delivered yet.
-The service worker shows the notification; a click opens the approvals page
-of this MEHO, never another address.
+The service worker shows the notification; a click opens that address on
+this MEHO, never another address. The page reads the request in the
+tenant of the person's session, so a request of another tenant does not
+open.
 
 **Rate limit.** A person gets at most one "An approval waits" message per
 tenant per 30 seconds (`RATE_LIMIT_SECONDS`). The messages held back in that

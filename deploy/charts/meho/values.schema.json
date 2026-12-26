@@ -196,6 +196,47 @@
         }
       }
     },
+    "otelExport": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A scrubbed copy of each saved audit row, sent to an OpenTelemetry collector (OTLP over HTTP with JSON). `endpoint` is the switch: empty sends nothing. With `networkPolicy.enabled`, also open the collector's address and port in `networkPolicy.extraEgress`.",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "pattern": "^(|https?://[^\\s/:@?#][^\\s/@?#]*(/[^\\s?#]*)?)$",
+          "description": "Base address of the collector (`OTEL_EXPORTER_OTLP_ENDPOINT`), for example `http://otel-collector.monitoring.svc:4318`. No user name, password, query or fragment."
+        },
+        "bearerToken": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The token MEHO sends to the collector (`OTEL_EXPORT_BEARER_TOKEN`), only from a Secret.",
+          "properties": {
+            "secretName": {
+              "type": "string",
+              "description": "Name of your Secret that holds the token under `secretKey`. Empty: no login. Needs an `https://` endpoint."
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Key in the Secret that holds the token."
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "bearerToken": {
+            "properties": { "secretName": { "type": "string", "minLength": 1 } },
+            "required": ["secretName"]
+          }
+        },
+        "required": ["bearerToken"]
+      },
+      "then": {
+        "properties": { "endpoint": { "type": "string", "pattern": "^https://" } },
+        "required": ["endpoint"]
+      }
+    },
     "prometheusRule": {
       "type": "object",
       "additionalProperties": false,
@@ -520,39 +561,14 @@
           "enum": ["true", "false"],
           "description": "Check a new knowledge entry for similar entries first; when some exist, nothing is written and the writer gets the list. Rendered into `KB_SIMILAR_CHECK`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/kb.md`."
         },
-        "kbSearchWordHint": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "`search_knowledge` tells the agent to search with a few key words, and its answer has `word_match` (`some` or `none`). Rendered into `KB_SEARCH_WORD_HINT`. Default `\"true\"`; `\"false\"` turns it off. See `docs/codebase/kb.md`."
-        },
-        "kbWikiFilteredSearch": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "A product or version filter on `search_knowledge` can still search the wiki. Rendered into `KB_WIKI_FILTERED_SEARCH`. Default `\"true\"`; `\"false\"` turns it off. See `docs/codebase/kb.md`."
-        },
-        "kbWikiInterleave": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "`search_knowledge` mixes wiki hits into the knowledge hits in turns. Rendered into `KB_WIKI_INTERLEAVE`. Default `\"true\"`; `\"false\"` turns it off. See `docs/codebase/kb.md`."
-        },
         "fileRefParams": {
           "type": "string",
           "enum": ["true", "false"],
           "description": "Show the operation parameters that wait behind this switch, and accept them. Rendered into `FILE_REF_PARAMS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
         },
-        "mcpShortToolTexts": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "Send a short text for the biggest tools on the default MCP tool list, and no output schemas. The inputs they accept stay the same. Rendered into `MCP_SHORT_TOOL_TEXTS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
-        },
-        "mcpProfileConnectorLists": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "The profiles of `mcpConnectorProfiles` count: a session at `/mcp?profile=<name>` may use only the connectors of that profile. Rendered into `MCP_PROFILE_CONNECTOR_LISTS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
-        },
         "mcpConnectorProfiles": {
           "type": "string",
-          "description": "Extra MCP tool profiles as one JSON object, each with a base tool list and a connector list. Rendered into `MCP_CONNECTOR_PROFILES`. Empty means none; a bad value stops the start. Read only when `mcpProfileConnectorLists` is `\"true\"`. See `docs/codebase/mcp.md`."
+          "description": "Extra MCP tool profiles as one JSON object, each with a base tool list and a connector list. Rendered into `MCP_CONNECTOR_PROFILES`. A session at `/mcp?profile=<name>` may use only the connectors of that profile. Empty means none; a bad value stops the start. See `docs/codebase/mcp.md`."
         },
         "sessionStore": {
           "type": "object",
@@ -1116,7 +1132,7 @@
             "allowLater": { "type": "boolean", "description": "Give the Job's Keycloak account `manage-identity-providers` at the first start, also while `enabled` is off, so that the company login can be turned on later." },
             "alias": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Short name of the login in Keycloak; part of the redirect address `https://<hostname>/auth/realms/meho/broker/<alias>/endpoint`." },
             "displayName": { "type": "string", "minLength": 1, "description": "Name of the button on the Keycloak login page." },
-            "discoveryUrl": { "type": "string", "pattern": "^(https://\\S+)?$", "description": "The company login's discovery address (https). Required when `enabled` is true." },
+            "discoveryUrl": { "type": "string", "pattern": "^(https://\\S+)?$", "description": "The company login's discovery address (https). A private address must be on `config.targetSsrfAllowlist`. Required when `enabled` is true." },
             "clientId": { "type": "string", "description": "The client id from the company login system. Required when `enabled` is true." },
             "clientSecret": {
               "type": "object",
@@ -1419,7 +1435,7 @@
     },
     "resultCache": {
       "type": "object",
-      "description": "Dedicated result-cache subchart values (Valkey 9.x, `charts/result-cache/`). Holds the full rows behind result handles, apart from the broadcast store, so a burst of large handles cannot take broadcast, rate limits, or approval waits down with it. Off by default. When `resultCache.enabled` is true the subchart renders, the backplane gets `RESULT_CACHE_REDIS_URL` (+ password), and the parent NetworkPolicy gains an egress rule to it. `writerEnabled` sets `RESULT_CACHE_WRITER_ENABLED`; turn it on only after every backplane Pod runs the reader-first code.",
+      "description": "Dedicated result-cache subchart values (Valkey 9.x, `charts/result-cache/`). Holds the full rows behind result handles, apart from the broadcast store, so a burst of large handles cannot take broadcast, rate limits, or approval waits down with it. Off by default. When `resultCache.enabled` is true the subchart renders, the backplane gets `RESULT_CACHE_REDIS_URL` (+ password), and the parent NetworkPolicy gains an egress rule to it. New result handles are then written to it.",
       "additionalProperties": false,
       "required": ["enabled"],
       "properties": {
@@ -1451,10 +1467,6 @@
           "type": "string",
           "enum": ["noeviction", "allkeys-lru", "volatile-lru", "allkeys-lfu", "volatile-lfu", "allkeys-random", "volatile-random", "volatile-ttl"],
           "description": "Valkey `maxmemory-policy`. Default `noeviction`: refuse new result writes at the ceiling, never drop a live handle."
-        },
-        "writerEnabled": {
-          "type": "boolean",
-          "description": "Sets `RESULT_CACHE_WRITER_ENABLED`. When false (default) new result handles are still written to the broadcast store; reads already check this store first. Turn on only after the reader-first backplane is rolled out everywhere."
         },
         "replicas": {
           "type": "integer",

@@ -13,7 +13,7 @@ windows_dns connector (identity canary + per-domain op groups on the
 ``SshConnector`` base) and adopts the rke2 approval-parked-write mold for
 its destructive ops.
 
-Op surface (26 ops across seven groups; safety tier per the Initiative #3259
+Op surface (29 ops across seven groups; safety tier per the Initiative #3259
 satellite table — reads ``safe``, writes ``caution`` or ``dangerous`` by
 their declared facts, destructive ``dangerous`` + ``requires_approval``):
 
@@ -22,6 +22,7 @@ their declared facts, destructive ``dangerous`` + ``requires_approval``):
 * ``winsrv.system.uptime``       [safe]      LastBootUpTime → uptime.
 * ``winsrv.system.pending-reboot`` [safe]    pending-reboot registry markers.
 * ``winsrv.system.hardware``     [safe]      processors, memory, product UUID, firmware type.
+* ``winsrv.system.license``      [safe]      activation state and end date (no product key).
 * ``winsrv.service.list``        [safe]      Get-Service (list-shaped → JSONFlux).
 * ``winsrv.service.get``         [safe]      Get-Service -Name.
 * ``winsrv.service.start``       [caution]   Start-Service.
@@ -81,7 +82,8 @@ WINSRV_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use for Windows Server host facts before any higher-level drill-in: "
         "identity (``winsrv.about``), the full CIM OS projection "
         "(``winsrv.system.os-info``), uptime (``winsrv.system.uptime``), and "
-        "whether a reboot is pending (``winsrv.system.pending-reboot``). All "
+        "whether a reboot is pending (``winsrv.system.pending-reboot``), and "
+        "whether Windows is activated and until when (``winsrv.system.license``). All "
         "read-only. Call ``winsrv.about`` first to confirm the host is "
         "reachable over SSH + PowerShell; check ``pending-reboot`` before a "
         "feature install or a governed reboot."
@@ -261,6 +263,7 @@ def _winsrv_ops() -> tuple[WinsrvOp, ...]:
     from meho_backplane.connectors.winsrv.ops_features import FEATURE_OPS
     from meho_backplane.connectors.winsrv.ops_forest import FOREST_OPS
     from meho_backplane.connectors.winsrv.ops_hardware import HARDWARE_OPS
+    from meho_backplane.connectors.winsrv.ops_license import LICENSE_OPS
     from meho_backplane.connectors.winsrv.ops_localusers import LOCALUSER_OPS
     from meho_backplane.connectors.winsrv.ops_power import POWER_OPS
     from meho_backplane.connectors.winsrv.ops_services import SERVICE_OPS
@@ -272,6 +275,7 @@ def _winsrv_ops() -> tuple[WinsrvOp, ...]:
         _WINSRV_ABOUT_OP,
         *SYSTEM_OPS,
         *HARDWARE_OPS,
+        *LICENSE_OPS,
         *SERVICE_OPS,
         *FEATURE_OPS,
         *POWER_OPS,

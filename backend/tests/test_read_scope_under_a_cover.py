@@ -27,11 +27,13 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
+from meho_backplane.auth.narrowing_record import CLIENT
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AuditLog,
     EndpointDescriptor,
     OperationPolicyOverride,
+    PermissionNarrowing,
     RunApproval,
     Target,
 )
@@ -483,3 +485,59 @@ async def test_a_raised_read_with_a_scope_in_another_tenant_runs_under_the_cover
     called = await _call("rest", op_id, _OUTSIDE, **extra)
 
     assert called["status"] == "ok", called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("door", ["rest", "mcp"])
+@pytest.mark.parametrize("cover", ["standing_grant", "run_approval"])
+async def test_a_permission_restriction_refuses_before_a_cover_is_used(
+    inside: uuid.UUID,
+    door: str,
+    cover: str,
+) -> None:
+    """The restriction of the login client refuses; the grant or run approval stays unused."""
+    op_id = _CREDENTIAL_READ
+    extra = await _cover(cover, op_id, inside)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            PermissionNarrowing(
+                tenant_id=TENANT,
+                bound_to=CLIENT,
+                bound_value=f"{_SERVICE}-client",
+                allowed_ops=[_op_id("safe")],
+                max_safety_level="dangerous",
+                created_by_sub="op-admin",
+            )
+        )
+
+    called = await _call(door, op_id, _TARGET, **extra)
+
+    assert called["status"] == "denied", called
+    (row,) = [r for r in await _rows(op_id) if r.path == op_id]
+    assert row.policy_rule == "model:narrowed"
+    assert await _covers_used() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cover", ["standing_grant", "run_approval"])
+async def test_a_permission_restriction_does_not_widen_the_read_scope(
+    inside: uuid.UUID,
+    cover: str,
+) -> None:
+    """The restriction names the target outside the scope; the read is still refused."""
+    outside = await _scope(inside)
+    op_id = _CREDENTIAL_READ
+    extra = await _cover(cover, op_id, inside, outside)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            PermissionNarrowing(
+                tenant_id=TENANT,
+                bound_to=CLIENT,
+                bound_value=f"{_SERVICE}-client",
+                allowed_targets=[str(outside)],
+                max_safety_level="dangerous",
+                created_by_sub="op-admin",
+            )
+        )
+
+    _assert_refused_by_the_scope(await _call("rest", op_id, _OUTSIDE, **extra))

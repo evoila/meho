@@ -114,16 +114,14 @@ When the machine credential is absent or invalid, the review skills must
   read like a GitHub approval without the banner.
 
 The full contract — identity selection order, custody, rotation, the
-manual fail-loud check — lives in
-[`docs/codebase/automation-review-identity.md`](../codebase/automation-review-identity.md).
+manual fail-loud check — lives in the maintainers' internal docs.
 
 ## What this record does not decide
 
 - **Org-admin provisioning** (creating the App under the `evoila` org,
   installing it on `evoila/meho`, generating and storing the private
-  key) is a human action. The copy-pasteable runbook is in
-  `docs/codebase/automation-review-identity.md`; the completion is
-  attested below.
+  key) is a human action. The runbook is in the maintainers' internal
+  docs; the completion is attested below.
 - Acceptance criteria #1 and #2 of #2733 (a real PR's `reviewDecision`
   flipping; an unattended `--auto-merge` run) are verifiable only after
   provisioning; they stay open on the task until then.
@@ -131,8 +129,6 @@ manual fail-loud check — lives in
 ## Consequences
 
 - Repo side (this decision's PR): `.github/dco.yml`,
-  `docs/codebase/automation-review-identity.md` (identity, permissions,
-  custody, rotation, runbook, degraded mode),
   [`scripts/setup/mint-review-app-token.sh`](../../scripts/setup/mint-review-app-token.sh)
   (installation-token minting, fail-loud), this record.
 - Skill side (the private planning repo,
@@ -148,8 +144,7 @@ manual fail-loud check — lives in
 ## Provisioning record
 
 **This section is deliberately left for the org admin to complete** after
-executing the runbook in
-[`docs/codebase/automation-review-identity.md`](../codebase/automation-review-identity.md).
+executing the runbook in the maintainers' internal docs.
 
 - **App created (name / slug):** _(to be completed)_
 - **Installed on:** _(to be completed — expected `evoila/meho`)_

@@ -126,14 +126,14 @@ def result_receipt_too_large(
 
     #3641. A completed ``call_operation`` must always deliver its receipt
     (``status``, ``op_id``, ``audit_id``, ``delivery`` and the remediation
-    text) inside ``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES``. The receipt
+    text) inside ``answer_limits.COMPLETE_ANSWER_WIRE_BYTES``. The receipt
     grows with the ``op_id``, so an unusually long one (or one with many
     non-ASCII characters, which the text block escapes twice) can push it
     over the ceiling. ``refuse_undeliverable_receipt`` in
     :mod:`meho_backplane.operations.delivery_budget` measures the widest
     receipt for the ``op_id`` before dispatch and returns this envelope
     instead of running the operation. Nothing ran, so the caller may call
-    again once the ``op_id`` or the ceiling changes.
+    again with another ``op_id``.
 
     The ``op_id`` is not repeated in the message: it already rides the
     envelope's ``op_id`` field, and repeating a very long id would only
@@ -146,8 +146,8 @@ def result_receipt_too_large(
             f"receipt_too_large: the receipt for this op_id ({len(op_id)} characters) "
             f"would take {receipt_bytes} bytes on the wire; the delivery limit is "
             f"{max_bytes} bytes. The operation did not run. Check the op_id with "
-            "search_operations. If it is correct, an operator must raise "
-            "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES. See docs/codebase/mcp.md, "
+            "search_operations. The limit is fixed, so call_operation cannot run "
+            "an operation with an op_id this long. See docs/codebase/mcp.md, "
             '"Response wire ceiling".'
         ),
         duration_ms=duration_ms,
@@ -157,8 +157,8 @@ def result_receipt_too_large(
             "delivery_max_bytes": max_bytes,
             "remediation": (
                 "The operation did not run, so it is safe to call again. Check the "
-                "op_id with search_operations; if it is correct, an operator must "
-                "raise RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES."
+                "op_id with search_operations. The delivery limit is fixed, so "
+                "call_operation cannot run an operation with an op_id this long."
             ),
         },
     )

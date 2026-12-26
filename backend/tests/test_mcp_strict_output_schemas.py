@@ -259,17 +259,12 @@ def test_the_output_rewrite_also_rewrites_under_not_if_one_of_and_contains(
 def test_tools_list_over_the_mcp_path_has_no_null_in_an_enum(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
-    """``POST /mcp`` ``tools/list``: no input or output schema has ``null`` in an ``enum``."""
+    """``POST /mcp`` ``tools/list``: no input schema has ``null`` in an ``enum``, and no
+    tool sends an output schema."""
     client, _op = client_with_operator
     response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tools = response.json()["result"]["tools"]
-    assert any("outputSchema" in tool for tool in tools)
-    bad = {
-        tool["name"]: _null_enum_paths(
-            {"in": tool["inputSchema"], "out": tool.get("outputSchema", {})}
-        )
-        for tool in tools
-    }
+    assert tools
+    assert not [tool["name"] for tool in tools if "outputSchema" in tool]
+    bad = {tool["name"]: _null_enum_paths(tool["inputSchema"]) for tool in tools}
     assert {name: paths for name, paths in bad.items() if paths} == {}
-    call_operation = next(tool for tool in tools if tool["name"] == "call_operation")
-    jsonschema.validate(_answers()["delivery_null"], call_operation["outputSchema"])

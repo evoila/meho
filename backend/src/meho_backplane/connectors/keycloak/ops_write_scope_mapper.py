@@ -11,7 +11,12 @@ whole mapper back
 (:func:`~meho_backplane.connectors.keycloak.ops_write_merge.read_merge_write`).
 A field the caller does not send stays as it was. The ``config`` map merges
 key by key, so sending ``{"config": {"claim.value": "..."}}`` changes that
-one key and keeps the others.
+one key and keeps the others. A config key sent as ``null`` is taken out of
+the mapper, so a key that an earlier call added can go again. Keycloak
+replaces the whole ``config`` map on a ``PUT``
+(``ClientScopeAdapter.updateProtocolMapper``), so MEHO leaves the key out of
+the map it writes. When the read after the write still shows the key, the
+call fails.
 
 A name that matches no scope or mapper raises
 :exc:`~meho_backplane.connectors.keycloak.ops_write.KeycloakUserNotFoundError`
@@ -290,6 +295,36 @@ def _approved_card(params: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     return {**params, **pinned}, content
 
 
+def _keys_to_remove(representation: dict[str, Any], mapper: dict[str, Any]) -> list[str]:
+    """The config keys sent as ``null`` that *mapper* has now."""
+    sent, stored = representation.get("config"), mapper.get("config")
+    if not isinstance(sent, dict) or not isinstance(stored, dict):
+        return []
+    return sorted(key for key, value in sent.items() if value is None and key in stored)
+
+
+def _take_out_null_keys(
+    representation: dict[str, Any], mapper: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return *representation* without its ``null`` config keys, and *mapper* without them too.
+
+    The two are then merged and written, so the keys are gone from the map
+    Keycloak gets. Sent as ``null`` instead, Keycloak would store the null.
+    """
+    sent = representation.get("config")
+    if not isinstance(sent, dict):
+        return representation, mapper
+    gone = {key for key, value in sent.items() if value is None}
+    if not gone:
+        return representation, mapper
+    stored = mapper.get("config")
+    kept = stored if isinstance(stored, dict) else {}
+    return (
+        {**representation, "config": {k: v for k, v in sent.items() if k not in gone}},
+        {**mapper, "config": {k: v for k, v in kept.items() if k not in gone}},
+    )
+
+
 async def keycloak_client_scope_protocol_mapper_update(
     self: KeycloakConnector,
     operator: Operator,
@@ -301,7 +336,8 @@ async def keycloak_client_scope_protocol_mapper_update(
     Op-id: ``keycloak.client_scope.protocol_mapper.update``. ``representation``
     holds only the fields to change. The result names the scope and the
     mapper (ids and the names stored in Keycloak) and lists the fields that
-    changed, by name only. It never returns a config value.
+    changed, by name only. It never returns a config value. A config key sent
+    as ``null`` is taken out; the call fails when Keycloak still shows it.
     """
     representation = params.get("representation")
     if not isinstance(representation, dict) or not representation:
@@ -324,14 +360,16 @@ async def keycloak_client_scope_protocol_mapper_update(
     await refuse_scope_mapper_write(
         self, operator, target, resolve_realm_config(target).managed_realm, found.scope_name
     )
+    removed = _keys_to_remove(representation, found.mapper)
+    requested, before = _take_out_null_keys(representation, found.mapper)
     try:
         check = await read_merge_write(
             self,
             operator,
             target,
             path=found.mapper_path,
-            requested=representation,
-            before=found.mapper,
+            requested=requested,
+            before=before,
         )
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
@@ -340,12 +378,21 @@ async def keycloak_client_scope_protocol_mapper_update(
                 f"{found.scope_id!r}"
             ) from exc
         raise
+    # A key that is still there differs from ``before``, so it is listed as a change.
+    still_there = [key for key in removed if f"config.{key}" in check["unrequested_changes"]]
+    if still_there:
+        raise ValueError(
+            f"{_OP_ID}: Keycloak took the change but the mapper still has the config keys "
+            f"{still_there}. The other fields sent were written. Read the mapper with "
+            "keycloak.client_scope.list."
+        )
     return {
         "scope_id": found.scope_id,
         "scope_name": found.scope_name,
         "mapper_id": found.mapper_id,
         "mapper_name": found.mapper_name,
         "changed_fields": check["changed_fields"],
+        "removed_config_keys": removed,
         "unrequested_changes": check["unrequested_changes"],
         "read_back_checked": check["read_back_checked"],
     }
@@ -383,11 +430,12 @@ async def _scope_mapper_preview(ctx: PreviewContext) -> dict[str, Any] | None:
 
     ``current`` holds the mapper's type, protocol and claim name, and the old
     value of each field sent; ``representation`` holds the new values (both
-    with secrets hidden). ``mapper_content_hash`` lets the approved run tell
-    whether the mapper changed in between. When the objects cannot be read
-    (no live connector, an unknown name, a fault), the card still shows the
-    request and says ``current_available: false``. The approved run then
-    refuses, because the card has no ids and no content hash.
+    with secrets hidden). ``config_keys_to_remove`` names the config keys the
+    call takes out, also one whose value is hidden. ``mapper_content_hash``
+    lets the approved run tell whether the mapper changed in between. When the
+    objects cannot be read (no live connector, an unknown name, a fault), the
+    card still shows the request and says ``current_available: false``. The
+    approved run then refuses, because the card has no ids and no content hash.
     """
     representation = ctx.params.get("representation")
     representation = representation if isinstance(representation, dict) else {}
@@ -415,6 +463,7 @@ async def _scope_mapper_preview(ctx: PreviewContext) -> dict[str, Any] | None:
         mapper_id=found.mapper_id,
         mapper_name=found.mapper_name,
         current=_current(found.mapper, representation),
+        config_keys_to_remove=_keys_to_remove(representation, found.mapper),
         mapper_content_hash=_content_hash(found.mapper),
         current_available=True,
     )

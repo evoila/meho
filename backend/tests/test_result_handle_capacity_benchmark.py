@@ -146,20 +146,20 @@ def test_recommendations_follow_the_documented_rules() -> None:
     assert cache.current == CHART_MAXMEMORY_BYTES
     assert cache.action == "keep"
 
-    decoded = recs["RESULT_REDUCTION_MAX_DECODED_BYTES"]
+    decoded = recs["AdmissionGuard.max_decoded_bytes"]
     assert decoded.needed == 2 * _CAP  # 2 decoded bytes per stored byte
     assert decoded.recommended == round_up(2 * _CAP * 1.25, 16 * MIB)
 
-    nodes = recs["RESULT_REDUCTION_MAX_NODES"]
+    nodes = recs["AdmissionGuard.max_nodes"]
     assert nodes.needed == 200_000 * 16  # the wider profile wins
     assert nodes.recommended == 4_000_000
     assert nodes.action == "raise"
 
-    complete = recs["RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES"]
+    complete = recs["COMPLETE_ANSWER_WIRE_BYTES"]
     assert complete.recommended == 64 * KIB
     assert complete.action == "lower"
 
-    query = recs["RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES"]
+    query = recs["QUERY_WIRE_BYTES"]
     assert query.needed == 900_000
     assert query.recommended == round_up(900_000 * 1.25, 256 * KIB)
 
@@ -171,7 +171,7 @@ def test_completed_ceiling_never_drops_below_the_receipt_floor() -> None:
         headroom=1.0,
         max_record_bytes=_CAP,
     )
-    complete = next(r for r in recs if r.setting == "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES")
+    complete = next(r for r in recs if r.setting == "COMPLETE_ANSWER_WIRE_BYTES")
     assert complete.recommended >= 2048
 
 
@@ -193,10 +193,10 @@ def test_markdown_table_names_every_limit_and_profile() -> None:
 
     for setting in (
         "resultCache.maxmemory",
-        "RESULT_REDUCTION_MAX_DECODED_BYTES",
-        "RESULT_REDUCTION_MAX_NODES",
-        "RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES",
-        "RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES",
+        "AdmissionGuard.max_decoded_bytes",
+        "AdmissionGuard.max_nodes",
+        "COMPLETE_ANSWER_WIRE_BYTES",
+        "QUERY_WIRE_BYTES",
     ):
         assert f"`{setting}`" in table
     for profile in PROFILES:

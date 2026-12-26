@@ -219,6 +219,10 @@ class RuntimeSettings(BaseModel):
         empty (the default) it sends nothing. Checked at start by
         :func:`meho_backplane.otel_export.otel_export`, not here, so the
         error cannot repeat the value. Env ``OTEL_EXPORTER_OTLP_ENDPOINT``.
+    otel_export_bearer_token:
+        Token MEHO sends to that collector as ``Authorization: Bearer``.
+        Empty (the default) sends no login. Needs an ``https://`` address.
+        Env ``OTEL_EXPORT_BEARER_TOKEN``.
     """
 
     # Checks per-tick evidence retention (#2756, Initiative #2780) -- the
@@ -230,34 +234,6 @@ class RuntimeSettings(BaseModel):
     checks_evidence_retention_days: int = Field(default=7, ge=0, le=3650)
     checks_evidence_prune_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     checks_evidence_prune_enabled: bool = True
-    # G11.3-T4 #825 -- agent_run reaper knobs. Same opt-out shape as
-    # GRANT_EXPIRY_ENABLED / MEMORY_EXPIRY_ENABLED so an operator
-    # running an external lease-reclaim mechanism (DBOS Transact, a
-    # workflow engine, etc.) can disable the in-tree reaper without
-    # patching code.
-    #
-    # The default tick (30s) + the default lease TTL (60s) give a
-    # worker two heartbeat windows of slack before reclaim -- a
-    # transient ~20s GC pause / network blip does not cost a run. The
-    # MAX_PER_TICK bound (50) keeps a post-outage backlog from
-    # monopolising one Postgres backend; a 500-row backlog drains
-    # across ~10 ticks.
-    agent_run_reaper_enabled: bool = True
-    agent_run_reaper_tick_interval_seconds: int = Field(default=30, ge=5, le=3600)
-    agent_run_reaper_max_per_tick: int = Field(default=50, ge=1, le=1000)
-    agent_run_lease_ttl_seconds: int = Field(default=60, ge=10, le=3600)
-    # Async governed dispatch (#3079) -- the operation-run reaper reclaims
-    # a governed dispatch whose worker died mid-flight (pod restart, OOM,
-    # network partition). Same lease + tick shape as the agent-run reaper,
-    # but a single always-fail-into-audit policy: an orphaned governed op
-    # is never re-dispatched (it can wrap a non-idempotent vendor write),
-    # so it is driven to ``failed`` (an audited terminal state), never
-    # re-run. Gated on OPERATION_RUN_REAPER_ENABLED so operators running an
-    # external lease-reclaim mechanism can disable the in-tree reaper.
-    operation_run_reaper_enabled: bool = True
-    operation_run_reaper_tick_interval_seconds: int = Field(default=30, ge=5, le=3600)
-    operation_run_reaper_max_per_tick: int = Field(default=50, ge=1, le=1000)
-    operation_run_lease_ttl_seconds: int = Field(default=60, ge=10, le=3600)
     # How long a stopping pod waits for running operations to finish
     # (#5024). Counted from the stop signal. The chart sets it together with
     # uvicorn's own limit (UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN) and keeps the
@@ -289,31 +265,6 @@ class RuntimeSettings(BaseModel):
     flight_recorder_reaper_enabled: bool = True
     flight_recorder_reaper_tick_interval_seconds: int = Field(default=3600, ge=60, le=86400)
     flight_recorder_reaper_max_per_tick: int = Field(default=500, ge=1, le=10000)
-    # Initiative #2415 (#2501) -- gateway runner dead-man switch. Same
-    # opt-out shape as AGENT_RUN_REAPER_ENABLED, but default-on is what
-    # "mandatory" means: a runner cannot opt out of heartbeating (the stamp
-    # is a request side effect) and central enforcement is on by default.
-    # The stale threshold is ``gateway_runner_stale_after_multiplier x
-    # GATEWAY_LONGPOLL_MAX_WAIT_SECONDS`` (30s) -- default 3x = 90s. It must
-    # clear the runner's real idle cadence: the runner fetches its assignment
-    # every ``tick_interval_seconds`` (#2499, default 60s), re-stamping
-    # last_seen_at each tick even when idle, so 90s > 60s leaves ~1.5 poll
-    # cadences of slack. Invariant: keep multiplier x
-    # GATEWAY_LONGPOLL_MAX_WAIT_SECONDS >= the runner tick_interval_seconds
-    # or a healthy idle runner false-trips.
-    gateway_deadman_enabled: bool = True
-    gateway_deadman_tick_interval_seconds: int = Field(default=30, ge=5, le=3600)
-    gateway_runner_stale_after_multiplier: int = Field(default=3, ge=1, le=100)
-    # Initiative #2901 (#3193) -- un-reported-mint security alarm. A separate
-    # sweeper from the dead-man switch above: it flags a *security* condition (a
-    # minted remote-write capability past ``expires_at`` still unconsumed, so its
-    # effect was never reported -- threat T4), distinct from the liveness
-    # ``stale_at`` flip. Default-on for the same reason central enforcement is
-    # mandatory; an external monitor can disable the in-tree sweep. The cadence
-    # is its own knob (not the dead-man's) because the two monitors watch
-    # different clocks -- liveness vs capability expiry.
-    gateway_unreported_mint_enabled: bool = True
-    gateway_unreported_mint_tick_interval_seconds: int = Field(default=60, ge=5, le=3600)
     # G11.1-T1 #808 — agent runtime LLM access. The bounded tool-use loop
     # (``meho_backplane.agent``) runs against Anthropic for the G11
     # initiative; multi-provider routing is G11.5. ``anthropic_api_key``
@@ -390,27 +341,15 @@ class RuntimeSettings(BaseModel):
     vcf_paif_oidc_scope: str = ""
     # G11.3-T2 #823 — cron + one-off trigger scheduler. ``tick_interval``
     # bounds how often the loop scans for due triggers; the default
-    # A Sensor whose target refuses the login this many times in a row is
-    # paused, so a stale credential is not tried on every tick.
-    sensor_auth_failure_park_threshold: int = Field(default=3, ge=1, le=1000)
-    # #2763 — evaluation-loop watchdog. A stall is "no completed runner tick
-    # for stall_after_ticks x tick interval" (default 6 x 10 s = 60 s).
-    # Floor of 2: a threshold at or below one tick interval would flag every
-    # ordinary sleep-then-tick gap. The watchdog always starts alongside the
-    # checks runner (a watchdog with its own kill switch is how the
-    # silent-stall class stays invisible).
-    sensor_runner_stall_after_ticks: int = Field(default=6, ge=2, le=1000)
     # Initiative #2416 (#2507) — tiered-triage investigator wiring. A Dashboard
     # green→non-green transition (detected at #2505's persist seam) fires a
     # diagnose-only agent run via ``AgentInvoker.run_scheduled`` against the
     # tenant's enabled definition whose name matches ``checks_investigator_agent``
     # (opt-in: absent/disabled ⇒ the wiring logs and skips). A deep investigation
     # routinely outlives ``agent.limits.SYNC_TIMEOUT_SECONDS`` (converts to async), so
-    # ``checks_investigation_poll_timeout_seconds`` bounds the background poll that
-    # waits for the terminal finding before the memory write-back. Set via
-    # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
+    # ``checks.investigate`` polls for the finding for a fixed time. Set via
+    # ``CHECKS_INVESTIGATOR_AGENT``.
     checks_investigator_agent: str = "checks-investigator"
-    checks_investigation_poll_timeout_seconds: int = Field(default=600, ge=1, le=86400)
     # With this switch on, the stored result of a check run whose call failed
     # also names the HTTP status of the call, or the phase when no HTTP
     # answer came. Off by default: the result is as before. Set via
@@ -498,6 +437,7 @@ class RuntimeSettings(BaseModel):
     )
 
     otel_exporter_otlp_endpoint: str = Field(default="", repr=False)
+    otel_export_bearer_token: SecretStr = SecretStr("")
 
     @field_validator("agent_model_backend")
     @classmethod
@@ -589,31 +529,6 @@ def runtime_env() -> dict[str, Any]:
         checks_evidence_prune_enabled=parse_bool_env(
             os.environ.get("CHECKS_EVIDENCE_PRUNE_ENABLED", "true"),
         ),
-        agent_run_reaper_enabled=parse_bool_env(
-            os.environ.get("AGENT_RUN_REAPER_ENABLED", "true"),
-        ),
-        agent_run_reaper_tick_interval_seconds=int(
-            os.environ.get("AGENT_RUN_REAPER_TICK_INTERVAL_SECONDS", "30"),
-        ),
-        agent_run_reaper_max_per_tick=int(
-            os.environ.get("AGENT_RUN_REAPER_MAX_PER_TICK", "50"),
-        ),
-        agent_run_lease_ttl_seconds=int(
-            os.environ.get("AGENT_RUN_LEASE_TTL_SECONDS", "60"),
-        ),
-        # Async governed dispatch (#3079) -- operation-run reaper knobs.
-        operation_run_reaper_enabled=parse_bool_env(
-            os.environ.get("OPERATION_RUN_REAPER_ENABLED", "true"),
-        ),
-        operation_run_reaper_tick_interval_seconds=int(
-            os.environ.get("OPERATION_RUN_REAPER_TICK_INTERVAL_SECONDS", "30"),
-        ),
-        operation_run_reaper_max_per_tick=int(
-            os.environ.get("OPERATION_RUN_REAPER_MAX_PER_TICK", "50"),
-        ),
-        operation_run_lease_ttl_seconds=int(
-            os.environ.get("OPERATION_RUN_LEASE_TTL_SECONDS", "60"),
-        ),
         shutdown_drain_seconds=int(os.environ.get("SHUTDOWN_DRAIN_SECONDS", "60")),
         # Dispatch flight recorder (#3212, F1/F4/F6).
         flight_recorder_enabled=parse_bool_env(
@@ -630,21 +545,6 @@ def runtime_env() -> dict[str, Any]:
         ),
         flight_recorder_reaper_max_per_tick=int(
             os.environ.get("FLIGHT_RECORDER_REAPER_MAX_PER_TICK", "500"),
-        ),
-        gateway_deadman_enabled=parse_bool_env(
-            os.environ.get("GATEWAY_DEADMAN_ENABLED", "true"),
-        ),
-        gateway_deadman_tick_interval_seconds=int(
-            os.environ.get("GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS", "30"),
-        ),
-        gateway_runner_stale_after_multiplier=int(
-            os.environ.get("GATEWAY_RUNNER_STALE_AFTER_MULTIPLIER", "3"),
-        ),
-        gateway_unreported_mint_enabled=parse_bool_env(
-            os.environ.get("GATEWAY_UNREPORTED_MINT_ENABLED", "true"),
-        ),
-        gateway_unreported_mint_tick_interval_seconds=int(
-            os.environ.get("GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS", "60"),
         ),
         anthropic_api_key=SecretStr(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
         agent_default_model=os.environ.get(
@@ -681,18 +581,9 @@ def runtime_env() -> dict[str, Any]:
             os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip()
         ),
         vcf_paif_oidc_scope=os.environ.get("VCF_PAIF_OIDC_SCOPE", "").strip(),
-        sensor_auth_failure_park_threshold=int(
-            os.environ.get("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3"),
-        ),
-        sensor_runner_stall_after_ticks=int(
-            os.environ.get("SENSOR_RUNNER_STALL_AFTER_TICKS", "6"),
-        ),
         checks_investigator_agent=os.environ.get(
             "CHECKS_INVESTIGATOR_AGENT",
             "checks-investigator",
-        ),
-        checks_investigation_poll_timeout_seconds=int(
-            os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
         runner_check_results_retention_days=int(
@@ -713,4 +604,5 @@ def runtime_env() -> dict[str, Any]:
             "secret/data/agents/{tenant_id}_{client_id}/credentials",
         ),
         otel_exporter_otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip(),
+        otel_export_bearer_token=SecretStr(os.environ.get("OTEL_EXPORT_BEARER_TOKEN", "").strip()),
     )

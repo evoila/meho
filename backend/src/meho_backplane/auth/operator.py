@@ -173,6 +173,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meho_backplane.auth.narrowing_record import NarrowingRecord
+
 __all__ = [
     "MACHINE_PRINCIPAL_KINDS",
     "RUN_STOP_RULE",
@@ -472,19 +474,17 @@ class Operator(BaseModel):
     #: the connectors and, when read-only, the changes. It never gives a
     #: right.
     mcp_tool_profile: str | None = None
+    #: What the permission restrictions of the one who asked are looked up by,
+    #: for a login that MEHO rebuilds from an approval request. ``None`` for
+    #: every other call: then the facts of the call count. No token claim,
+    #: header or request field sets it; see
+    #: :mod:`meho_backplane.operations.narrowing`.
+    narrowing: NarrowingRecord | None = None
     #: The profile named by the ``mcp_profile`` claim of the login token
     #: (#6099), or ``None`` when the token has no such claim. Only the token
     #: check sets it. MEHO takes such a token only at
     #: ``/mcp?profile=<this name>``.
     mcp_profile_claim: str | None = None
-    #: The MCP client asked for the short tool texts with ``?texts=short``
-    #: (#6293). Only the MCP route sets it, from the URL; see
-    #: :mod:`meho_backplane.mcp.short_texts`. It changes only tool texts.
-    mcp_short_tool_texts: bool = False
-    #: The MCP client asked for each result once, in ``structuredContent``,
-    #: with ``?results=structured`` (#4716). Only the MCP route sets it, from
-    #: the URL; see :mod:`meho_backplane.mcp.structured_results`.
-    mcp_structured_results: bool = False
     #: The token of this call was checked by the REST or MCP token check,
     #: for every kind of login, also on the status route. Only the four
     #: token checks set it: :func:`~meho_backplane.auth.jwt.verify_jwt`,

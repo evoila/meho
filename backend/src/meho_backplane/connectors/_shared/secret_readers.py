@@ -20,7 +20,9 @@ Callers are told apart by their kind and their ``operator.sub``
 background job that runs Sensors) has its own token and Vault role, but it
 may run a Sensor under the ``sub`` of the person who made it, so its kind
 (``check_runner_dispatch``) is part of the key: it never counts as that
-person and reads the secret with its own login. The synthesised system
+person and reads the secret with its own login. A satellite runner is a kind
+of its own as well: its read of a password kept at its site counts for no
+other caller, also not for one with the same ``sub``. The synthesised system
 operator (operator-less probes) is never recorded: it runs the loader
 every time, as before, and the loader fails closed on a live Vault.
 
@@ -108,8 +110,8 @@ __all__ = ["DEFAULT_READ_TTL_SECONDS", "SecretReaders", "caller_id"]
 #: How long a caller's read of a target's secret counts: 15 minutes.
 DEFAULT_READ_TTL_SECONDS: Final[float] = 900.0
 
-#: The kind of a caller: how it logs in to Vault.
-SecretReaderKind = Literal["operator", "check-runner"]
+#: The kind of a caller: how it reads a secret.
+SecretReaderKind = Literal["operator", "check-runner", "runner"]
 
 #: A caller, and the secret reference their read passed for.
 _ReadKey = tuple[str, tuple[SecretReaderKind, str]]
@@ -129,10 +131,16 @@ def caller_id(operator: Operator) -> tuple[SecretReaderKind, str]:
 
     The check runner (``check_runner_dispatch``) reads with its own token
     and role, also when it runs a Sensor under a person's ``sub``, so it is
-    its own kind. Everything else is a person or machine login reading with
+    its own kind. A satellite runner reads the passwords kept at its own site,
+    which no other caller may read, so it is its own kind too, whatever its
+    ``sub`` is. Everything else is a person or machine login reading with
     its own token.
     """
-    kind: SecretReaderKind = "check-runner" if operator.check_runner_dispatch else "operator"
+    kind: SecretReaderKind = "operator"
+    if operator.in_code_kind == "runner":
+        kind = "runner"
+    elif operator.check_runner_dispatch:
+        kind = "check-runner"
     return (kind, operator.sub)
 
 

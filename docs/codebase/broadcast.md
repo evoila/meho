@@ -479,7 +479,6 @@ operation activity is not on Broadcast (#3758) and never appears in it.
 _dispatch.reduce_answer._reduce_and_audit_success(...)   # after the audit commit
   → build_target_activity_advisory(operator, op_class, target_name)
       [returns {} without any read when:]
-        · settings.dispatch_activity_advisory_window_minutes == 0
         · op_class not in {write, credential_write, credential_mint}
           (op_class = descriptor_op_class(descriptor), the audit row's class)
         · target_name is None
@@ -527,8 +526,8 @@ Design contract:
   warn-logged (`target_activity_advisory_failed`), yielding no advisory
   rather than failing the op. The lookup *is* awaited on the success path,
   so it adds one small, bounded archive read to a write dispatch.
-- **Disable knob.** `DISPATCH_ACTIVITY_ADVISORY_WINDOW_MINUTES` (default
-  `30`, `0` = off) gates the whole feature and sets the window.
+- **Always on.** The window is 30 minutes (`WINDOW_MINUTES`), and no
+  setting changes it or turns the advisory off.
 
 Three independent extras fragments now ride the same dispatcher success
 path, merged as a clobber-free union of distinct keys

@@ -417,12 +417,10 @@ class GatewayCommand(Base):
     ------------------------------------------------
 
     * ``safety_level`` -- Text NOT NULL. The op's ``safety_level``
-      denormalised at mint so the delivery path can tier-scope the
-      write-capable-runner revocation refusal without a second descriptor
-      lookup: a revoked runner's ``claim_next_command`` narrows to
-      ``safety_level NOT IN`` the remote-write set, so an already-minted
-      ``remote-write`` capability is never delivered post-revocation while a
-      ``safe`` (read) capability is unaffected. The constant ``'safe'``
+      denormalised at mint so the envelope and the alarm for a write that
+      was never reported need no second descriptor lookup. It does not
+      decide what a revoked runner gets: ``claim_next_command`` gives a
+      revoked runner no command of any level. The constant ``'safe'``
       server_default is the read-tier fail-safe for the ADD COLUMN on the
       empty clean-slate table; every minted row is stamped by
       ``enqueue_command``.
@@ -532,8 +530,7 @@ class GatewayCommand(Base):
     )
     # --- Revocation hardening (#3192, migration 0091) ------------------
     # The op's ``safety_level`` denormalised onto the row at mint, so the
-    # DB-side delivery path can tier-scope the write-capable-runner
-    # revocation refusal (``claim_next_command``) without a second
+    # envelope and the un-reported-mint alarm know it without a second
     # descriptor lookup -- the same "bind at mint, check at delivery"
     # discipline ``params_hash`` / ``expires_at`` follow. NOT NULL with a
     # constant ``'safe'`` server_default: the ADD COLUMN lands on the empty

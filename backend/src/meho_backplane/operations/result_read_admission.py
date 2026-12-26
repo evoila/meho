@@ -17,7 +17,7 @@ module bounds it in three ways, all checked **before** the Valkey ``GET``:
   counter. ``result_query_rate_per_minute=0`` (the default) turns it off
   with no Valkey round-trip.
 * **Process-wide worker slots** -- a non-queuing gate sized to the
-  dedicated worker pool (``result_query_executor_workers``). When every
+  dedicated worker pool (:data:`EXECUTOR_WORKERS`). When every
   slot is busy the read is rejected at once; it never waits in a queue.
 * **Per-tenant lease** -- at most ``result_query_tenant_concurrency``
   reads of one tenant hold a slot at the same time, so one tenant cannot
@@ -41,7 +41,7 @@ reclaims it.
 Each lease carries an owner token. Releasing or renewing uses that token,
 so a stale caller can never free a slot that a newer read now owns.
 
-The app lifespan sizes the pool and the limits from settings at startup
+The app lifespan makes the pool and reads the limits at startup
 (:func:`configure_result_read_admission`) and stops the pool at shutdown.
 Before that, for example in unit tests that call the read cores directly,
 the ``Settings`` field defaults apply.
@@ -67,6 +67,7 @@ from meho_backplane.broadcast.client import get_broadcast_client
 from meho_backplane.settings import Settings
 
 __all__ = [
+    "EXECUTOR_WORKERS",
     "RESULT_READ_CAPACITY_RETRY_AFTER_SECONDS",
     "RESULT_READ_RATE_WINDOW_SECONDS",
     "ResultReadCapacityError",
@@ -81,6 +82,10 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+#: Threads that run result reads, and so the most result reads that run at
+#: the same time in one copy of MEHO.
+EXECUTOR_WORKERS: Final = 4
 
 #: Fixed window of the per-principal rate check. The setting is "per
 #: minute", so the window is 60 s; an operator tunes the count, not the
@@ -212,7 +217,7 @@ class _Limits:
     @classmethod
     def from_settings(cls, settings: Settings) -> _Limits:
         return cls(
-            workers=settings.result_query_executor_workers,
+            workers=EXECUTOR_WORKERS,
             tenant_concurrency=settings.result_query_tenant_concurrency,
             rate_per_minute=settings.result_query_rate_per_minute,
         )
@@ -222,7 +227,7 @@ class _Limits:
 #: (unit tests that drive the read cores directly). Taken from the
 #: ``Settings`` field defaults so the two can never drift.
 _DEFAULT_LIMITS: Final[_Limits] = _Limits(
-    workers=Settings.model_fields["result_query_executor_workers"].default,
+    workers=EXECUTOR_WORKERS,
     tenant_concurrency=Settings.model_fields["result_query_tenant_concurrency"].default,
     rate_per_minute=Settings.model_fields["result_query_rate_per_minute"].default,
 )

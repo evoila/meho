@@ -212,7 +212,6 @@ the activity feed.
 |---|---|---|
 | `RESULT_CACHE_REDIS_URL` | The address of the store. The chart fills it when you set `resultCache.enabled: true`. | MEHO uses the store of the activity feed. |
 | `RESULT_CACHE_REDIS_PASSWORD` | The password of the store. The chart makes it. | MEHO connects without a password. |
-| `RESULT_CACHE_WRITER_ENABLED` | MEHO writes new answers to the store. Set `resultCache.writerEnabled: true` after the store runs. | New answers go to the store of the activity feed. |
 
 ## Three choices for any install
 

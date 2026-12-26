@@ -131,6 +131,7 @@ from meho_backplane.operations.approval_context import (
 )
 from meho_backplane.operations.approval_outcome import resume_outcome
 from meho_backplane.operations.approval_outcome_check import (
+    OUTCOME_UNKNOWN_AFTER_MINUTES,
     OutcomeAlreadyCheckedError,
     OutcomeCheckVerdict,
     OutcomeNotUnknownError,
@@ -407,8 +408,8 @@ class OutcomeUnknownView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     #: ``uncertain`` (the stored result says MEHO does not know) or
-    #: ``started_no_result`` (the run started more than
-    #: ``APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES`` ago and stored no result).
+    #: ``started_no_result`` (the run started more than 15 minutes
+    #: ago and stored no result).
     reason: OutcomeUnknownReason
     #: What to do: do not run it again, check the target first.
     advice: str
@@ -1244,9 +1245,9 @@ async def list_approvals(
         description=(
             "List only approved requests whose outcome MEHO does not know and "
             "that nobody marked as checked: the result says 'uncertain', or the "
-            "latest run started more than APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES "
-            "(default 15) ago and stored no result. When true, 'status' is "
-            "ignored. Defaults to false."
+            f"latest run started more than {OUTCOME_UNKNOWN_AFTER_MINUTES} minutes "
+            "ago and stored no result. When true, 'status' is ignored. "
+            "Defaults to false."
         ),
     ),
     operator: Operator = _require_approvals_access,

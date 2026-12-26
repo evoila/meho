@@ -23,6 +23,7 @@ Operator keeps its answers. The console call form is in
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 from unittest.mock import AsyncMock
@@ -204,7 +205,7 @@ async def test_a_reader_mcp_call_is_a_change_by_its_params_as_at_the_gate(
 
     if kind == "read":
         status, ran = _read_answer(login)
-        assert body["result"]["structuredContent"]["status"] == status, body
+        assert json.loads(body["result"]["content"][0]["text"])["status"] == status, body
         assert ran == _RUNS
     else:
         assert body["error"]["code"] == INVALID_PARAMS, body

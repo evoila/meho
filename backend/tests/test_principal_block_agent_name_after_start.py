@@ -67,6 +67,7 @@ from meho_backplane.ui.routes.approvals.routes import _commit_decision
 
 from . import _agent_block_paths as p
 from ._block_order import _block_written_after_the_end_step
+from ._oidc_jwt_helpers import APPROVAL_CLIENT_ID
 from .test_principal_block_agent_paths import _env, world
 
 __all__ = ["_env", "world"]
@@ -506,7 +507,7 @@ async def test_a_rest_approve_of_a_blocked_agents_request_is_refused_and_stores_
     refused = await ac.post(
         f"/api/v1/approvals/{request_id}/{door}",
         json=body,
-        headers=p.auth(p.person_token(key, "reviewer-person")),
+        headers=p.auth(p.person_token(key, "reviewer-person", extra={"azp": APPROVAL_CLIENT_ID})),
     )
 
     assert refused.status_code == 409, refused.text
@@ -648,7 +649,7 @@ async def test_a_block_in_tenant_b_stops_the_approved_run_in_tenant_a_only_when_
     approved = await ac.post(
         f"/api/v1/approvals/{request_id}/approve",
         json={"params": {"name": "one"}},
-        headers=p.auth(p.person_token(key, "reviewer-person")),
+        headers=p.auth(p.person_token(key, "reviewer-person", extra={"azp": APPROVAL_CLIENT_ID})),
     )
 
     if stops:

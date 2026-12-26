@@ -12,7 +12,7 @@
 # 1-hour installation token those skills export as GH_TOKEN for the
 # review-posting call — and nothing else.
 #
-# Flow (see docs/codebase/automation-review-identity.md):
+# Flow (decision: docs/decisions/automation-review-identity.md):
 #   1. RS256-signed JWT: iss = client id, iat = now-60s, exp = now+9min
 #      (inside GitHub's 10-minute cap).
 #   2. GET /repos/<repo>/installation with the JWT -> installation id.
@@ -222,7 +222,7 @@ installation="${response%$'\n'*}"
 case "$status" in
   200) ;;
   401) err "GitHub rejected the App JWT (401) — wrong client id, wrong/rotated key, or clock skew"; exit 6 ;;
-  404) err "no App installation found on ${REPO} (404) — the App is not installed there, or the client id is unknown; see the provisioning runbook in docs/codebase/automation-review-identity.md"; exit 7 ;;
+  404) err "no App installation found on ${REPO} (404) — the App is not installed there, or the client id is unknown; an admin of the organisation installs it"; exit 7 ;;
   *)   err "unexpected HTTP ${status} discovering the installation on ${REPO}"; exit 8 ;;
 esac
 

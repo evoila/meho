@@ -3,7 +3,7 @@
   "name": "MEHO",
   "short_name": "MEHO",
   "description": "Approve requests and follow the broadcast feed of your MEHO.",
-  "start_url": "/ui/approvals",
+  "start_url": "/ui/approvals?app=1",
   "scope": "/ui/",
   "display": "standalone",
   "background_color": "#101316",

@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -131,6 +132,85 @@ def test_incomplete_review_record_is_refused(
     _record(tmp_path / "reviews", wheel, "example-connectors", "1.2.0", **change)
     with pytest.raises(oc.BuildError, match=message):
         oc.check_reviews(wheel.parent, tmp_path / "reviews")
+
+
+def test_a_record_with_a_note_passes_and_the_output_shows_the_note(
+    tmp_path: Path, wheel: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    note = "Exception for target_address_only: see issue 1. " + "x" * 900
+    _record(tmp_path / "reviews", wheel, "example-connectors", "1.2.0", notes=f" {note}\n")
+    reviews = str(tmp_path / "reviews")
+    args = ["check-reviews", "--connectors", str(wheel.parent), "--reviews", reviews]
+    assert oc.main(args) == 0
+    first, second = capfd.readouterr().out.splitlines()
+    assert first.startswith("review ok, with a note: example-connectors 1.2.0 sha256:")
+    assert second == f"  note: {note}"
+
+
+def test_a_record_without_a_note_says_only_review_ok(
+    tmp_path: Path, wheel: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    _record(tmp_path / "reviews", wheel, "example-connectors", "1.2.0")
+    reviews = str(tmp_path / "reviews")
+    args = ["check-reviews", "--connectors", str(wheel.parent), "--reviews", reviews]
+    assert oc.main(args) == 0
+    [line] = capfd.readouterr().out.splitlines()
+    assert line.startswith("review ok: example-connectors 1.2.0 sha256:")
+
+
+def test_a_note_does_not_replace_an_open_checklist_point(tmp_path: Path, wheel: Path) -> None:
+    checklist = dict.fromkeys(oc.REVIEW_CHECKLIST, True) | {"target_address_only": False}
+    _record(
+        tmp_path / "reviews",
+        wheel,
+        "example-connectors",
+        "1.2.0",
+        checklist=checklist,
+        notes="A known exception.",
+    )
+    with pytest.raises(oc.BuildError, match="did not confirm: target_address_only"):
+        oc.check_reviews(wheel.parent, tmp_path / "reviews")
+
+
+@pytest.mark.parametrize(
+    "notes",
+    [None, 7, True, ["a note"], {"a": "note"}, "", "  ", "x" * 1001, "one\n```\ntwo", "a\x1b[31m"],
+    ids=[
+        "null",
+        "number",
+        "true",
+        "list",
+        "object",
+        "empty",
+        "blank",
+        "too long",
+        "more than one line",
+        "control character",
+    ],
+)
+def test_a_note_that_is_not_a_short_line_of_text_is_refused(
+    tmp_path: Path, wheel: Path, notes: object
+) -> None:
+    _record(tmp_path / "reviews", wheel, "example-connectors", "1.2.0", notes=notes)
+    with pytest.raises(oc.BuildError, match="notes must be a text on one line, of 1 to 1000"):
+        oc.check_reviews(wheel.parent, tmp_path / "reviews")
+
+
+def test_the_docs_and_the_help_text_say_the_checklist_in_the_same_words(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    page = _BUILD_SH.parents[2] / "docs" / "codebase" / "connector-packages.md"
+    section = page.read_text(encoding="utf-8").split("#### The review checklist\n")[1]
+    section = section.split("#### The review record\n")[0]
+    points = re.findall(r"^- (.+?) \(`(\w+)`\)$", section, flags=re.MULTILINE | re.DOTALL)
+    in_docs = {point: " ".join(words.split()) for words, point in points}
+    assert in_docs == oc.REVIEW_CHECKLIST
+    with pytest.raises(SystemExit) as stopped:
+        oc.main(["check-reviews", "--help"])
+    assert stopped.value.code == 0
+    shown = capfd.readouterr().out
+    for point, words in oc.REVIEW_CHECKLIST.items():
+        assert f"- {words} ({point})\n" in shown
 
 
 def test_main_reports_a_missing_review(

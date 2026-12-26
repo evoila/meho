@@ -45,6 +45,7 @@ from meho_backplane.connectors._shared.microsoft_login import (
     MicrosoftLoginError,
     fetch_client_credentials_token,
 )
+from meho_backplane.connectors._shared.no_redirect_client import NoRedirectClient
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
@@ -61,7 +62,7 @@ from meho_backplane.connectors.azure._errors import (
     AzureForbiddenError,
     AzureNotFoundError,
 )
-from meho_backplane.connectors.azure._http import NoRedirectClient, send
+from meho_backplane.connectors.azure._http import send
 from meho_backplane.connectors.azure._paths import SUBSCRIPTIONS_API_VERSION, subscription_path
 from meho_backplane.connectors.azure.session import (
     AzureCredentials,

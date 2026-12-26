@@ -23,6 +23,7 @@ capability-service test's pattern).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -258,7 +259,7 @@ async def test_call_succeeds_when_active() -> None:
     result: dict[str, Any] = await handle_tools_call(
         op, {"name": _AUTOMATION_TOOL, "arguments": {}}
     )
-    providers = result["structuredContent"]["providers"]
+    providers = json.loads(result["content"][0]["text"])["providers"]
     assert [p["addon"] for p in providers] == [_AUTOMATION_FAMILY]
     kinds = {surface["kind"] for surface in providers[0]["surfaces"]}
     assert CapabilityKind.META_TOOL_FAMILY.value in kinds

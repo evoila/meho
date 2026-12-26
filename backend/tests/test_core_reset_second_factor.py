@@ -8,7 +8,8 @@ The module runs against saved Keycloak Admin REST answers (a fake
 Cases: a user with a one-time code and recovery codes, a user without them,
 an unknown user, a failure part-way, a write whose reply was lost, a user in
 two tenants, a database that cannot be reached, and an audit row that cannot
-be written. No output holds the client secret.
+be written. The cases of ``--passkeys`` are in
+``test_core_reset_passkeys.py``. No output holds the client secret.
 """
 
 from __future__ import annotations
@@ -116,10 +117,25 @@ class FakeAdmin:
 _OTP = {"id": "cred-otp", "type": "otp", "userLabel": "phone"}
 _CODES = {"id": "cred-codes", "type": "recovery-authn-codes"}
 _PASSWORD = {"id": "cred-password", "type": "password"}
+#: Groups answers of a wrong shape. The empty-looking ones are not "no tenants".
+UNREADABLE_GROUPS: list[Any] = [
+    None,
+    {"error": "unexpected"},
+    [None],
+    ["odd"],
+    *([{"attributes": value}] for value in ("odd", "", [], 0, False)),
+    *([{"attributes": {"meho_tenant": value}}] for value in ("odd", "", {}, 0, False)),
+    *([{"attributes": {"meho_tenant": [value]}}] for value in (None, 0, False, {})),
+    # One good group does not hide a bad one.
+    [
+        {"attributes": {"meho_tenant": [f"{_TENANT}:acme:Admins"]}},
+        {"attributes": {"meho_tenant": ""}},
+    ],
+]
 
 
 def _args(user: str = "admin") -> argparse.Namespace:
-    return argparse.Namespace(user=user, by="alice", host="meho-node-1")
+    return argparse.Namespace(user=user, by="alice", host="meho-node-1", passkeys=False)
 
 
 async def _audit_rows() -> list[AuditLog]:
@@ -230,6 +246,64 @@ async def test_failed_read_changes_nothing(capfd: pytest.CaptureFixture[str]) ->
     assert "cannot read the credentials of admin: Keycloak answered HTTP 500" in err
     assert "Nothing was changed." in err
     assert await _audit_rows() == []
+
+
+@pytest.mark.parametrize(
+    ("path", "data", "text"),
+    [
+        (_CREDS, {"error": "unexpected"}, "the answer is not a list"),
+        (_CREDS, [_OTP, "odd"], "an entry has no type"),
+        (_CREDS, [_OTP, {"id": "x", "type": ""}], "an entry has no type"),
+        (
+            _CREDS,
+            [_OTP, {"type": "recovery-authn-codes"}],
+            "the entry of the recovery codes has no id",
+        ),
+        (_CREDS, [_CODES, {"id": None, "type": "otp"}], "the entry of the one-time code has no id"),
+        *((f"{_USER}/groups", data, "the answer is not readable") for data in UNREADABLE_GROUPS),
+    ],
+)
+async def test_an_unreadable_answer_is_not_read_as_none(
+    path: str, data: Any, text: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    admin = FakeAdmin([_OTP])
+    admin.replies[("GET", path)] = Reply(200, data)
+
+    assert await _run(admin) == rsf.EXIT_FAILED
+
+    assert admin.writes() == []
+    assert f"{text}. Nothing was changed." in capfd.readouterr().err
+    assert await _audit_rows() == []
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        [],
+        [{"name": "Staff"}],
+        [{"attributes": None}],
+        [{"attributes": {}}],
+        [{"attributes": {"meho_tenant": None}}],
+        [{"attributes": {"meho_tenant": []}}],
+    ],
+)
+async def test_a_person_in_no_tenant_can_be_reset(groups: list[Any]) -> None:
+    admin = FakeAdmin([_OTP])
+    admin.replies[("GET", f"{_USER}/groups")] = Reply(200, groups)
+
+    assert await _run(admin) == rsf.EXIT_DONE
+
+    assert ("DELETE", f"{_CREDS}/cred-otp") in admin.writes()
+    assert [row.tenant_id for row in await _audit_rows()] == [None]
+
+
+async def test_an_entry_of_another_type_needs_no_id() -> None:
+    admin = FakeAdmin([_OTP])
+    admin.replies[("GET", _CREDS)] = Reply(200, [{"type": "password"}, _OTP])
+
+    assert await _run(admin) == rsf.EXIT_DONE
+
+    assert ("DELETE", f"{_CREDS}/cred-otp") in admin.writes()
 
 
 async def test_database_down_changes_nothing(

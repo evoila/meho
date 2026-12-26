@@ -43,7 +43,7 @@ Source: `backend/src/meho_backplane/connectors/windows_dns/`.
 | `windns.zone.get` | safe | no | `Get-DnsServerZone -Name` + the zone's SOA record |
 | `windns.zone.set` | dangerous | **yes** | `Set-DnsServerPrimaryZone -DynamicUpdate` and/or SOA minimum TTL via `Set-DnsServerResourceRecord` |
 | `windns.forwarder.list` | safe | no | `Get-DnsServerForwarder` |
-| `windns.forwarder.set` | dangerous | **yes** | `Set-DnsServerForwarder -IPAddress @(...) [-UseRootHint]` |
+| `windns.forwarder.set` | dangerous | **yes** | `Set-DnsServerForwarder -IPAddress @(...) [-UseRootHint]`; for an empty list `Remove-DnsServerForwarder` |
 
 `record.add` is `safety_level="caution"` (a DNS change is global — no
 per-caller scoping), mirroring bind9's `record.add`; `requires_approval=false`.
@@ -284,18 +284,22 @@ are safe to run twice.
   names (`dynamic_update`) and the SOA timers. `soa_minimum_ttl_seconds` is
   how long resolvers keep a "name does not exist" answer (RFC 2308).
 - **`windns.zone.set`** takes `zone` plus `dynamic_update` (`None`, `Secure`,
-  `NonsecureAndSecure`), `soa_minimum_ttl_seconds` (0 to 86400), or both.
+  `NonsecureAndSecure`), `soa_minimum_ttl_seconds`, or both. The TTL takes
+  every value of the 4-byte field (0 to 4294967295), so an old value can be set
+  back; one day (86400) or less is the usual advice.
   The TTL change follows the documented pattern: read the SOA record, copy
   it with `[ciminstance]::new`, change the copy, and pass old and new to
   `Set-DnsServerResourceRecord`.
   Only a primary zone can be changed; `Secure` needs a zone stored in AD.
 - **`windns.forwarder.list`** returns the forwarders in order, the root-hint
   flag, the timeout and the reordering flag.
-- **`windns.forwarder.set`** replaces the whole list with 1 to 8 addresses
-  and can set the root-hint flag. Each address is checked with Python's
+- **`windns.forwarder.set`** replaces the whole list with up to 50 addresses
+  (the script must fit a Windows command line of 8191 characters) and can set
+  the root-hint flag. An empty list removes every forwarder with
+  `Remove-DnsServerForwarder`. Each address is checked with Python's
   `ipaddress` and written back in its normal form, so a host name or any
-  other text is refused before the script runs. Clearing the list is not
-  offered.
+  other text is refused before the script runs. A read that gives no list of
+  addresses is an error, so it never looks like "no forwarders".
   `ip_addresses` is an address from the caller: the server sends queries
   there. Since release 0.50, a standing grant or a run approval covers it by its risk level, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
 

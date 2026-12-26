@@ -61,6 +61,8 @@
     list_since        -- str: when the list was drawn; "Show" sends it back
     in_order_work_ref -- str | None: the change ticket the "Approve group in
                          order" button runs (#3597); None hides the button
+    one_touch         -- bool: also show "Approve this change", which opens
+                         the list that one passkey touch approves
 -#}
 {%- set order_q = "&order=" ~ order_choice if order_choice else "" -%}
 <div
@@ -176,6 +178,19 @@
       <span class="text-xs text-subtle">
         Approves the steps oldest first and stops at the first failure.
       </span>
+      {% if one_touch %}
+        <button
+          type="button"
+          class="btn btn-sm btn-outline btn-primary"
+          data-approval-list-open
+          hx-get="/ui/approvals/lists?work_ref={{ in_order_work_ref | urlencode }}"
+          hx-target="#meho-approvals-modal-container"
+          hx-swap="innerHTML"
+        >
+          Approve this change
+        </button>
+        <span class="text-xs text-subtle">Shows the whole list. One passkey touch approves it.</span>
+      {% endif %}
     </div>
   {% endif %}
 

@@ -77,8 +77,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.features import FEATURE_MATURITY
-from meho_backplane.mcp.profiles import profile_admits
-from meho_backplane.settings import get_settings
+from meho_backplane.mcp.profiles import profile_admits, profile_admits_resource
 
 __all__ = [
     "MCP_ADMIN_SCOPE",
@@ -108,7 +107,6 @@ __all__ = [
     "tool_for_settings",
     "tool_role_gate_met",
     "tool_role_refusal",
-    "tool_surface",
     "tool_visible_for_settings",
 ]
 
@@ -269,30 +267,11 @@ def surface_visible(operator: Operator, surface: ToolSurface) -> bool:
     return MCP_ADMIN_SCOPE in operator.scopes
 
 
-#: The one working-surface tool an operator can move off the default list,
-#: with ``MCP_TOPOLOGY_OFF_DEFAULT_LIST`` (:attr:`Settings.mcp_topology_off_default_list`).
-_TOPOLOGY_TOOL: Final[str] = "query_topology"
-
-
 def tool_visible_for_settings(defn: ToolDefinition) -> bool:
     """Return True when *defn* has no settings visibility predicate or it returns True."""
     if defn.visible_for_settings is None:
         return True
     return bool(defn.visible_for_settings())
-
-
-def tool_surface(defn: ToolDefinition) -> ToolSurface:
-    """Return the surface *defn* is on in this deploy.
-
-    This is :attr:`ToolDefinition.surface`, except for ``query_topology``
-    when the operator turned on ``MCP_TOPOLOGY_OFF_DEFAULT_LIST``: then the
-    tool is on :attr:`ToolSurface.OPERATOR`, so only an ``mcp:admin``
-    session lists and calls it. The list filter and the call-time check
-    both use this function, so the two always agree.
-    """
-    if defn.name == _TOPOLOGY_TOOL and get_settings().mcp_topology_off_default_list:
-        return ToolSurface.OPERATOR
-    return defn.surface
 
 
 def addon_family_active(
@@ -729,13 +708,10 @@ class ToolDefinition(BaseModel):
 
     ``inputSchema`` is a JSON Schema 2020-12 object the handler validates
     incoming ``tools/call.arguments`` against. ``outputSchema`` is
-    optional; when present the dispatcher emits the handler's return
-    value as ``structuredContent`` alongside the serialised text block
-    (MCP 2025-06-18 §Tools/Output Schema — a declaring tool MUST return
-    conforming structured results; #2774). Conformance is validated at
-    emission time in tests
-    (``tests/test_mcp_output_schema_conformance.py``), not per-request
-    in prod.
+    optional and says what the answer looks like. No session gets it
+    (:func:`tool_for_settings`), so an answer has no ``structuredContent``.
+    ``tests/test_mcp_output_schema_conformance.py`` checks the answers
+    against it.
 
     ``required_capability`` (G4.5-T1) is an optional second gating axis
     *orthogonal* to ``required_role``. When set, the tool is filtered out
@@ -817,8 +793,8 @@ class ToolDefinition(BaseModel):
 
     ``for_settings`` is an optional function that gives the tool as it is
     shown under the current settings, to the session of the given
-    :class:`Operator` (a session can ask for the short tool texts, see
-    :mod:`meho_backplane.mcp.short_texts`). A tool whose text or input talks about
+    :class:`Operator`. The biggest tools use it to show their short text
+    (:mod:`meho_backplane.mcp.short_texts`). A tool whose text or input talks about
     a feature behind a switch uses it to leave that text out while the
     switch is off, so an agent reads nothing about a feature that is off.
     :func:`all_tools_for` and the ``tools/call`` handler apply it (through
@@ -947,6 +923,12 @@ class ResourceTemplateDefinition(BaseModel):
     ``audit_*`` contextvar convention so the row stays correlatable.
     ``False`` (the default) preserves the per-URI forensic path every
     other resource relies on.
+
+    ``profile_tools`` names the tools that give the same data as this
+    resource. A session with a tool profile lists and reads the resource
+    only when its profile keeps all of them. An empty tuple: every known
+    profile keeps the resource. ``None`` (the default): no profile keeps
+    it, so a new resource without the value fails closed.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -959,6 +941,7 @@ class ResourceTemplateDefinition(BaseModel):
     required_role: TenantRole = TenantRole.OPERATOR
     required_capability: str | None = None
     audit_redact_uri: bool = False
+    profile_tools: tuple[str, ...] | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """Serialise to the MCP wire shape, dropping internal fields."""
@@ -1127,21 +1110,17 @@ def get_tool(name: str) -> tuple[ToolDefinition, ToolHandler] | None:
 def tool_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
     """Return *definition* as *operator*'s session sees it under the current settings.
 
-    A session that sees the short tool texts (``MCP_SHORT_TOOL_TEXTS``, or
-    ``?texts=short``; see :mod:`meho_backplane.mcp.short_texts`) also gets
-    no ``outputSchema`` (#4714). The output schema is optional in MCP, and
-    the result stays the same JSON in the text block. The ``tools/call``
-    handler uses this tool too, so it sends ``structuredContent`` only when
-    the session's listing has an output schema.
+    No session gets an ``outputSchema`` (#4714): it is optional in MCP, it
+    takes up room in the model's context, and the result is the same JSON in
+    the text block. The registered tool keeps its schema, so the tests can
+    check each answer against it.
     """
     shown = (
         definition
         if definition.for_settings is None
         else definition.for_settings(definition, operator)
     )
-    if shown.outputSchema is not None and (
-        get_settings().mcp_short_tool_texts or operator.mcp_short_tool_texts
-    ):
+    if shown.outputSchema is not None:
         return shown.model_copy(update={"outputSchema": None})
     return shown
 
@@ -1218,7 +1197,7 @@ def all_tools_for(
         if tool_visible_for_settings(defn)
         and tool_role_gate_met(operator, defn)
         and capability_satisfied(operator, defn.required_capability)
-        and surface_visible(operator, tool_surface(defn))
+        and surface_visible(operator, defn.surface)
         and addon_family_active(active_addon_families, defn.required_addon_family)
         and profile_admits(operator.mcp_tool_profile, defn.name)
     ]
@@ -1281,14 +1260,18 @@ def all_resource_templates_for(
 ) -> list[ResourceTemplateDefinition]:
     """Return resource templates the operator may see, in registration order.
 
-    Same two-gate (role AND capability) filter as :func:`all_tools_for`.
+    Same role and capability gates as :func:`all_tools_for`, then the
+    session's tool profile (:func:`profile_admits_resource`).
     """
-    return [
-        defn
-        for defn, _ in _RESOURCES.values()
-        if role_at_least(operator.effective_tenant_role, defn.required_role)
+    return [defn for defn, _ in _RESOURCES.values() if _resource_visible(operator, defn)]
+
+
+def _resource_visible(operator: Operator, defn: ResourceTemplateDefinition) -> bool:
+    return (
+        role_at_least(operator.effective_tenant_role, defn.required_role)
         and capability_satisfied(operator, defn.required_capability)
-    ]
+        and profile_admits_resource(operator.mcp_tool_profile, defn.profile_tools)
+    )
 
 
 def all_listed_resources_for(operator: Operator) -> list[dict[str, Any]]:
@@ -1298,8 +1281,8 @@ def all_listed_resources_for(operator: Operator) -> list[dict[str, Any]]:
     the ``list_uris`` provider passed to :func:`register_mcp_resource`
     (default: none). For every contributed URI the concrete
     :class:`Resource` wire object is built from the owning template
-    (:meth:`ResourceTemplateDefinition.to_listed_wire`). The same two-gate
-    (role AND capability) filter as :func:`all_resource_templates_for` is
+    (:meth:`ResourceTemplateDefinition.to_listed_wire`). The same role,
+    capability and profile filter as :func:`all_resource_templates_for` is
     applied on the *owning template*, so a concrete resource never leaks
     past the gate its template enforces. Registration order is preserved
     (the Python dict guarantee) for a deterministic wire shape (#2746).
@@ -1309,10 +1292,7 @@ def all_listed_resources_for(operator: Operator) -> list[dict[str, Any]]:
         provider = _LISTED_URI_PROVIDERS.get(template)
         if provider is None:
             continue
-        if not (
-            role_at_least(operator.effective_tenant_role, defn.required_role)
-            and capability_satisfied(operator, defn.required_capability)
-        ):
+        if not _resource_visible(operator, defn):
             continue
         listed.extend(defn.to_listed_wire(uri) for uri in provider(operator))
     return listed

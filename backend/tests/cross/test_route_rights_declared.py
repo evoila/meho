@@ -102,7 +102,6 @@ RIGHTS_CHECKS: Final[frozenset[str]] = frozenset(
         "meho_backplane.ui.routes.connectors.classify_view:_classify_admin_or_403",
         "meho_backplane.ui.routes.connectors.high_risk:_admin_or_platform_admin",
         "meho_backplane.ui.routes.connectors.operator:resolve_human_admin_or_403",
-        "meho_backplane.ui.routes.connectors.operator:resolve_operator_or_403",
         "meho_backplane.ui.routes.connectors.operator:resolve_person_admin_or_403",
         "meho_backplane.ui.routes.conventions.operator:resolve_read_context",
         "meho_backplane.ui.routes.conventions.operator:resolve_write_context",

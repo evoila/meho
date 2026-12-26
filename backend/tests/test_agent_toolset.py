@@ -70,6 +70,7 @@ from structlog.testing import capture_logs
 
 import meho_backplane.agent.toolset as toolset_mod
 import meho_backplane.agent.toolset_discovery as toolset_discovery
+from meho_backplane import answer_limits
 from meho_backplane.agent import AgentDefinition, PydanticAgentRun
 from meho_backplane.agent import run as agent_run_module
 from meho_backplane.agent.hosted_context import (
@@ -105,7 +106,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, TenantConvention
 from meho_backplane.kb.service import KbService
 from meho_backplane.mcp.registry import ToolSurface, get_tool
-from meho_backplane.mcp.tools._kb_wiki_order_text import INTERLEAVED_ORDER, PLAIN_ORDER
 from meho_backplane.mcp.tools._kb_word_hint import QUERY_HINT
 from meho_backplane.memory.schemas import MemoryScope
 from meho_backplane.memory.service import MemoryService
@@ -114,7 +114,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import BLOCK_START as UNTRUSTED_BLOCK_START
 from tests._kb_embedding_stub import fake_embedding_service
 from tests._request_usage_helpers import read_usage_events
-from tests._switches_off import kb_plain_sentences_off  # noqa: F401 — pytest-discovered fixture
+from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
 
 _TENANT_A = UUID("11111111-1111-1111-1111-111111111111")
 
@@ -785,7 +785,7 @@ async def test_retrieval_tools_reject_a_smuggled_tenant_argument() -> None:
         await _tool("query_topology").function(ctx, kind="edges", tenant_id=str(_TENANT_B))
 
 
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_search_knowledge_runs_under_the_run_tenant() -> None:
     """The real MCP handler searches the tenant of the call's operator."""
     captured: dict[str, Any] = {}
@@ -803,14 +803,11 @@ async def test_search_knowledge_runs_under_the_run_tenant() -> None:
     assert result["hits"] == []
 
 
-@pytest.mark.parametrize("on", [False, True])
-def test_hosted_search_knowledge_has_the_texts_mcp_shows(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
-    """A hosted run reads the order of the hits and the ``query`` hint as MCP shows them."""
-    monkeypatch.setenv("KB_WIKI_INTERLEAVE", "true" if on else "false")
-    monkeypatch.setenv("KB_SEARCH_WORD_HINT", "true" if on else "false")
-    get_settings.cache_clear()
+def test_hosted_search_knowledge_says_the_same_order_and_hint_as_mcp() -> None:
+    """A hosted run and an MCP session read the same order of the hits and ``query`` hint.
+
+    MCP shows the short text of the tool. A hosted run keeps the full one.
+    """
     registered = get_tool("search_knowledge")
     assert registered is not None
     definition = registered[0]
@@ -821,11 +818,12 @@ def test_hosted_search_knowledge_has_the_texts_mcp_shows(
     hosted = _tool("search_knowledge").tool_def
     hosted_query = hosted.parameters_json_schema["properties"]["query"]["description"]
 
-    assert hosted.description == on_mcp.description + toolset_discovery._HOSTED_READ_NOTE
-    assert hosted_query == mcp_query
-    assert (INTERLEAVED_ORDER in hosted.description) is on
-    assert (PLAIN_ORDER in hosted.description) is not on
-    assert (hosted_query == QUERY_HINT) is on
+    assert hosted.description is not None
+    assert hosted.description.endswith(toolset_discovery._HOSTED_READ_NOTE)
+    assert len(hosted.description) > len(on_mcp.description)
+    for text in (hosted.description, on_mcp.description):
+        assert "store hits and knowledge repo hits in turns" in text
+    assert hosted_query == mcp_query == QUERY_HINT
 
 
 async def test_search_memory_runs_under_the_run_operator() -> None:
@@ -951,8 +949,7 @@ async def test_read_context_resource_omits_oversized_body(
 ) -> None:
     """A body over the shared read limit is omitted whole, never cut."""
     await _insert_convention(_TENANT_A, "long-rule", "Long rule", "y" * 4000)
-    monkeypatch.setenv("RESULT_QUERY_RESPONSE_WIRE_MAX_BYTES", "1024")
-    get_settings.cache_clear()
+    monkeypatch.setattr(answer_limits, "QUERY_WIRE_BYTES", 1024)
     uri = f"meho://tenant/{_TENANT_A}/conventions/long-rule"
 
     result = await read_context_resource(_tenant_operator(_TENANT_A), {"uri": uri})

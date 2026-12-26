@@ -73,6 +73,7 @@ from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     post_mcp,
+    registered_tools,
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
     seed_doc_collection,
     seeded_operator_tenant,  # noqa: F401 — pytest-discovered fixture
@@ -252,9 +253,7 @@ def test_search_docs_description_names_collection_and_siblings(
     docs_client: tuple[TestClient, Operator],
 ) -> None:
     """The description names the collection scope, the sibling tools, and the resource."""
-    client, _op = docs_client
-    response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
     desc = tools_by_name["search_docs"]["description"]
 
     assert "collection" in desc.lower()
@@ -286,9 +285,7 @@ def test_refinement_descriptions_use_the_collection_vocabulary(
     filter. Both say the refinements are ignored unless the collection
     enables scope forwarding.
     """
-    client, _op = docs_client
-    response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
     properties = tools_by_name[tool_name]["inputSchema"]["properties"]
     product = properties["product"]["description"]
     version = properties["version"]["description"]
@@ -691,9 +688,7 @@ def test_search_docs_description_explains_score_kind(
     A ``distance`` score is lower-is-better; without the hint an agent can
     read a distance as a similarity and rank the hits backwards.
     """
-    client, _op = docs_client
-    response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
+    tools_by_name = registered_tools()
     desc = tools_by_name["search_docs"]["description"]
 
     assert "`score_kind`" in desc

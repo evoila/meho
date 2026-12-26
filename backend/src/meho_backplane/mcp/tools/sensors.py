@@ -43,7 +43,7 @@ untrusted-text envelope
 (:func:`~meho_backplane.untrusted_text.wrap_untrusted_strings`), and both
 answers carry ``data_notice``.
 
-Both answers also stay under ``result_complete_response_wire_max_bytes``
+Both answers also stay under ``answer_limits.COMPLETE_ANSWER_WIRE_BYTES``
 on the wire. When a page does not fit, its last rows are left out,
 ``delivery`` is ``partial`` and the answer says where to go on:
 ``next_offset`` for the list, ``next_cursor`` for the results. So paging
@@ -64,6 +64,7 @@ import structlog
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope
 from meho_backplane.checks.runner_binding import SensorRunnerBindingError
@@ -179,7 +180,7 @@ async def _list_handler(
     )
     more_rows = len(sensors) > limit
     rows = [_wrapped(_row_to_dict(s), _TARGET_SENT_SENSOR_FIELDS) for s in sensors[:limit]]
-    max_bytes = get_settings().result_complete_response_wire_max_bytes
+    max_bytes = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
 
     def build(kept: int) -> dict[str, Any]:
         answer: dict[str, Any] = {"sensors": rows[:kept], "delivery": "complete"}
@@ -631,7 +632,7 @@ async def _results_handler(
     rows = [
         _wrapped(item.model_dump(mode="json"), _TARGET_SENT_RESULT_FIELDS) for item in page.items
     ]
-    max_bytes = get_settings().result_complete_response_wire_max_bytes
+    max_bytes = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
 
     def build(kept: int) -> dict[str, Any]:
         if kept == len(rows):

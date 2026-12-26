@@ -1,0 +1,5 @@
+## Note
+Knowledge search has no hidden switches any more. `KB_SEARCH_PLAIN_SENTENCES`, `KB_SEARCH_WORD_HINT`, `KB_WIKI_FILTERED_SEARCH` and `KB_WIKI_INTERLEAVE`, and the Helm values `config.kbSearchWordHint`, `config.kbWikiFilteredSearch` and `config.kbWikiInterleave`, are gone; what they did is always on, as it was by default since release 0.50. The meaning search now reads the whole vector index (`RETRIEVAL_IVFFLAT_PROBES` is 100 by default, before 0), so a knowledge or memory search on a new install no longer misses entries. MEHO now supports the embedding model `intfloat/multilingual-e5-small` for knowledge in more than one language; the default model does not change.
+
+## Action
+Remove the four variables from `extraEnv` and the three values from your values file; Helm refuses a file that still sets one. To keep the old index setting, set `RETRIEVAL_IVFFLAT_PROBES=0` in `extraEnv`. To use the multilingual model, read "Choosing a multilingual model" in https://github.com/evoila/meho/blob/main/docs/codebase/retrieval.md first: it needs more memory and one run of the re-embed command.

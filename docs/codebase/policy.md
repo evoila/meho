@@ -359,6 +359,10 @@ on every install.
   `policy/named_actions.py`: `kb.create`, `kb.delete`, `kb.ingest`,
   `kb.import`, the ids of the knowledge writes). Any other id is refused,
   and the sentence names it. Each operation is listed once.
+- A satellite runner runs its list with no person there, so it never gets a
+  listed operation: `runner_op_refusal` in `gateway/assignment_service.py`
+  takes it off the list at the next poll, and MEHO refuses it in a new list
+  and in a Sensor for a runner (see [satellite-runner.md](satellite-runner.md)).
 - "Waits for every caller" holds for a direct call: a call of the
   operation itself. A named operation that runs as a step of a multi-step
   operation gets the answer "wait" too (`model:operation_waits`). With no
@@ -518,10 +522,10 @@ mark of the call's target (`is_high_risk`).
    logins. So only an Admin or a Platform Admin approves them, also for a
    target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
-   connector whose handlers live in one of nine packages under
+   connector whose handlers live in one of eight packages under
    `meho_backplane.connectors` is missing from the list: `addon`, `audit`,
    `inventory` (without its inventory sources of vendor systems), `policy`,
-   `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
+   `secret`, `targets`, `tools` and `topology`. A new package of
    MEHO itself must be added to the package list of that test too.
 6. The raise of an imported change of rights. An operation imported from
    an API file that declares `changes_rights=True` is `destructive` on
@@ -756,6 +760,10 @@ What `decide_call` reads, in this order:
    machine, a console, or a read of stored secrets through a generic
    call); and every call of an operation that its connector marked "a
    person approves each call" (`declare_per_call_approval`).
+   At that level a permission restriction of the caller's session, hosted
+   agent run or login client can refuse the call (`model:narrowed`), before
+   any grant or rule lets it run
+   ([permission-narrowing.md](permission-narrowing.md)).
 3. **Run or wait** (`decide`): the level, the caller's column, the role,
    the agent rules as cells, the outer limits and the operation rules of
    `approvals.operations`. It reads only the parts `agents`, `limits` and
@@ -902,7 +910,9 @@ a call, its approval and the run after it.
 
 **The two covers.** A live standing grant and a live run approval cover a
 waiting call of a service login by level only: up to `dangerous`, never
-`destructive`. A `dangerous` operation with a credential or an address from
+`destructive`. The person who made the grant or approved the run approval must
+still be allowed to approve the call: not blocked, and with a role now that may
+approve the level in force under the stored policy. A `dangerous` operation with a credential or an address from
 the caller can be covered. This holds for an operation that declares all
 nine facts. For an operation that leaves out a fact, no cover helps a call
 that `never_covered_reason` names (a credential call, the mark "a person
@@ -1326,6 +1336,8 @@ level. Nothing is written before the click.
   `changed_operations` (0). The MCP tool `meho_connector_edit_op` waits too and still
   refuses a looser edit first. `meho connector edit-op` and
   `remove-override` print the request id and who approves it.
+  The review drawer of the console cannot make this edit: its PATCH route
+  answers `403` when a request names one of the two fields.
 - Every check of the edit runs before the request waits
   (`ReviewService.check_op_edit`, `check_override_removal`), except the
   fresh sign-in: the sign-in that counts is the one of the person who

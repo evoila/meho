@@ -348,9 +348,12 @@ proposal of Task #5360; a person may change it.
   new user has no password until an administrator sets one. The ops carry no
   tag `password`, because it would hide FreeIPA's error text.
 - `expires` is a UTC time such as `2030-01-01T00:00:00Z`. The body sends it
-  in FreeIPA's date form (`{"__datetime__": "20300101000000Z"}`) and refuses
-  a time that is not in the future, before any call. A password that an
-  administrator sets runs out at once; a past date would do the same.
+  in FreeIPA's date form (`{"__datetime__": "20300101000000Z"}`). A time in
+  the past is allowed, so an old date can be set back. The password then
+  counts as run out at once, and the approval card says so. The operation
+  refuses 1970-01-01T00:00:00Z and earlier, because Kerberos reads that
+  moment as "no end date". It cannot take the date away, so it cannot set
+  back a user that had no date.
 - Adding a member never creates a user, group or host. A member that does
   not exist is in `failed`, so the call fails and names it (see below).
 - A delete sends one name, no `continue` and no `preserve`, so the user is
@@ -530,7 +533,7 @@ The other writes show the generic echo of their parameters.
   a sudo rule, the `allow_all` preview with and without other enabled
   rules, and the global password policy warning.
 - `backend/tests/test_connectors_freeipa_identity_writes.py`: the same for the
-  user, group and role writes, plus the three previews and their failed
+  user, group and role writes, plus the four previews and their failed
   reads, an expiry date in the past, and a password parameter that is refused
   and never shown.
 - `backend/tests/test_connectors_freeipa_spec_reconcile.py`: the command

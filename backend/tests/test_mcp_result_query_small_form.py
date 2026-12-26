@@ -36,7 +36,6 @@ from tests.mcp_test_fixtures import (
 from tests.test_mcp_tool_text_budget import (
     MAX_CHARS_PER_TOOL,
     MAX_CHARS_TOTAL,
-    MAX_CHARS_TOTAL_SHORT,
     _default_session_tools,
     tool_text_size,
 )
@@ -89,8 +88,8 @@ def _call(client: TestClient, args: dict[str, Any]) -> dict[str, Any]:
 def _payload(body: dict[str, Any]) -> dict[str, Any]:
     assert "error" not in body, body
     result = body["result"]
-    structured: dict[str, Any] | None = result.get("structuredContent")
-    return structured if structured is not None else json.loads(result["content"][0]["text"])
+    payload: dict[str, Any] = json.loads(result["content"][0]["text"])
+    return payload
 
 
 def _listed(client: TestClient) -> dict[str, Any]:
@@ -124,7 +123,6 @@ def test_tool_lists_contains_and_no_match(
     op = _op_schema(tool)
     assert op["enum"][-1] == "contains"
     assert "contains" in op["description"]
-    assert "no_match" in tool["outputSchema"]["properties"]
 
 
 def test_registered_tool_includes_contains_and_no_match(small_form: None) -> None:
@@ -257,19 +255,10 @@ def test_paging_does_not_change(
 # ---------------------------------------------------------------------------
 
 
-def test_tool_text_stays_inside_the_budget(
-    monkeypatch: pytest.MonkeyPatch, small_form: None
-) -> None:
+def test_tool_text_stays_inside_the_budget(small_form: None) -> None:
     tools = _default_session_tools()
     assert all(d.surface is ToolSurface.WORKING for d in tools)
     result_query = next(d for d in tools if d.name == "result_query")
     assert "contains" in str(result_query.inputSchema)
     assert tool_text_size(result_query) <= MAX_CHARS_PER_TOOL
     assert sum(tool_text_size(d) for d in tools) <= MAX_CHARS_TOTAL
-
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true")
-    get_settings.cache_clear()
-    short_tools = _default_session_tools()
-    short_query = next(d for d in short_tools if d.name == "result_query")
-    assert "contains" in str(short_query.inputSchema)
-    assert sum(tool_text_size(d) for d in short_tools) <= MAX_CHARS_TOTAL_SHORT

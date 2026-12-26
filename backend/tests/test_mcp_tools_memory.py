@@ -56,7 +56,9 @@ import pytest
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.mcp.tools.memory import _MAX_BODY_CHARS, _MAX_QUERY_CHARS
 from meho_backplane.memory.schemas import MemoryScope
@@ -64,7 +66,6 @@ from meho_backplane.memory.service import MemoryService
 from meho_backplane.memory.snippet import SNIPPET_MAX_CHARS
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.retrieval.retriever import RetrievalHit
-from meho_backplane.settings import RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES, get_settings
 from meho_backplane.untrusted_text import BLOCK_END, BLOCK_START, DATA_NOTICE, wrap_untrusted_text
 from tests.mcp_test_fixtures import (
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -186,7 +187,15 @@ def test_tool_descriptions_satisfy_ai_engineering_anchor(
     )
     tools_by_name = {t["name"]: t for t in response.json()["result"]["tools"]}
 
-    search_desc = tools_by_name["search_memory"]["description"]
+    # A session sees the short text: what, when, how to read on, where else.
+    short_desc = tools_by_name["search_memory"]["description"]
+    for part in ("memories", "Search here first", "`locator`", "`scope`", "search_knowledge"):
+        assert part in short_desc
+
+    # The registered text has the rest. The reference page shows it.
+    found = get_tool("search_memory")
+    assert found is not None
+    search_desc = found[0].description
     # What: memory recall.
     assert "memor" in search_desc.lower()
     # When to use: recall established conventions / preferences.
@@ -308,8 +317,7 @@ async def test_tools_call_search_memory_returns_ranked_hits(
     assert payload["omitted_hits"] == 0
     assert payload["snippet_max_chars"] == SNIPPET_MAX_CHARS
     assert payload["data_notice"] == DATA_NOTICE
-    # Text block and structuredContent carry the same object.
-    assert body["result"]["structuredContent"] == payload
+    assert "structuredContent" not in body["result"]
     hit = payload["hits"][0]
     assert hit["rank"] == 1
     assert hit["id"] == str(fake_hit.document_id)
@@ -371,7 +379,7 @@ def _search(client: TestClient, hits: list[RetrievalHit], query: str) -> dict[st
     result = response.json()["result"]
     assert result["isError"] is False
     payload: dict[str, Any] = json.loads(result["content"][0]["text"])
-    assert result["structuredContent"] == payload
+    assert "structuredContent" not in result
     return payload
 
 
@@ -420,9 +428,8 @@ def test_search_memory_drops_low_ranked_hits_over_wire_limit(
 ) -> None:
     """Over the wire limit, the lowest-ranked hits are left out and delivery says ``partial``."""
     # About three hits of this size fit; ten do not.
-    max_bytes = 3 * RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(max_bytes))
-    get_settings.cache_clear()
+    max_bytes = 3 * answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", max_bytes)
     client, op = client_with_operator
     hits = [_memory_hit(op, f"note-{i}", "disk " * 100, rank=i + 1) for i in range(10)]
     payload = _search(client, hits, "disk")

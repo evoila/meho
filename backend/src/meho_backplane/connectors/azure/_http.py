@@ -11,12 +11,13 @@
   the shared HTTP base, and it handles a 401 itself (one new login, one more
   try, counted in the same budget). So the dispatcher's own retry after a 401
   never runs on top, and no layer multiplies the tries of another.
-* **Waiting when Azure throttles.** A 429 answer waits ``Retry-After`` (or a
-  short back-off when it is missing) and tries again if the budget allows;
-  otherwise the call fails with :class:`AzureThrottledError`, which says when
-  to try again. A write (POST, PUT, PATCH, DELETE) is repeated only after a
-  429 or a 401, because then Azure did not run it. It is never repeated after
-  a timeout, a lost connection or a 5xx, because Azure may have run it.
+* **Waiting when Azure throttles.** A 429 answer waits as long as Azure asks
+  (:func:`retry_after_seconds`; a short back-off when it does not say) and
+  tries again if the budget allows; otherwise the call fails with
+  :class:`AzureThrottledError`, which says when to try again. A write (POST,
+  PUT, PATCH, DELETE) is repeated only after a 429 or a 401, because then
+  Azure did not run it. It is never repeated after a timeout, a lost
+  connection or a 5xx, because Azure may have run it.
 * **A limit per Azure login.** At most :data:`MAX_CALLS_IN_FLIGHT_PER_LOGIN`
   calls of one login (Azure tenant ID and client ID) run at the same time,
   and Resource Graph queries are paced to
@@ -27,8 +28,10 @@
 Before a token goes to a URL that came from Azure (a next page or a poll
 URL), :func:`check_azure_url` checks it. Any other URL is refused, and no
 request is sent. The Azure client follows no redirects at all
-(:class:`NoRedirectClient`): a 3xx answer fails the call, so a redirect on
-the same host can never carry the token to another subscription.
+(:class:`~meho_backplane.connectors._shared.no_redirect_client.NoRedirectClient`):
+every subscription shares one host, so a redirect on the same host could carry
+the token to another subscription. Azure Resource Manager never redirects a
+call, so a 3xx answer comes back as it is and :func:`send` fails on it.
 
 ``docs/codebase/connectors-azure.md`` describes the numbers and why they were
 chosen.
@@ -49,15 +52,16 @@ from typing import TYPE_CHECKING, Any, Final
 import httpx
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import (
     SsrfBlockedError,
     _read_capped_json_response,
 )
-from meho_backplane.connectors.adapters.http import (
-    _SameOriginRedirectClient as _SharedClient,
+from meho_backplane.connectors.azure._errors import (
+    AzureUnauthorizedError,
+    AzureUrlRefusedError,
+    azure_error_body,
+    error_for_response,
 )
-from meho_backplane.connectors.azure._errors import AzureUrlRefusedError, error_for_response
 from meho_backplane.connectors.azure.session import AzureTargetLike, resolve_target_config
 from meho_backplane.flight_recorder import capture as flight_recorder_capture
 
@@ -71,7 +75,6 @@ __all__ = [
     "MAX_WAIT_SECONDS",
     "RESOURCE_GRAPH_CALLS_PER_WINDOW",
     "RESOURCE_GRAPH_WINDOW_SECONDS",
-    "NoRedirectClient",
     "check_azure_url",
     "retry_after_seconds",
     "send",
@@ -115,28 +118,6 @@ _monotonic = time.monotonic
 _sleep = asyncio.sleep
 
 Login = tuple[str, str]
-
-
-class NoRedirectClient(_SharedClient):
-    """The shared pooled client, but it follows no redirect at all.
-
-    The shared client follows a redirect on the same origin. On Azure the
-    origin is one host for every subscription, so such a redirect could carry
-    the token to another subscription. Azure Resource Manager never redirects
-    a call, so the answer is returned as it is and :func:`send` fails on it.
-    """
-
-    async def send(
-        self,
-        request: httpx.Request,
-        *,
-        stream: bool = False,
-        auth: Any = httpx.USE_CLIENT_DEFAULT,
-        follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
-    ) -> httpx.Response:
-        return await httpx.AsyncClient.send(
-            self, request, stream=stream, auth=auth, follow_redirects=False
-        )
 
 
 # ----------------------------------------------------------------------
@@ -251,6 +232,12 @@ def check_azure_url(
 # ----------------------------------------------------------------------
 
 
+#: Cost Management names its own wait headers. One answer can hold several, one per
+#: limit it counts (``entity``, ``tenant``, ``client`` or ``clienttype``, ``qpu``).
+_COST_WAIT_PREFIX: Final[str] = "x-ms-ratelimit-microsoft.costmanagement-"
+_COST_WAIT_SUFFIX: Final[str] = "-retry-after"
+
+
 def _seconds_from_clock_text(raw: str) -> float | None:
     """Read ``hh:mm:ss`` (Resource Graph's ``x-ms-user-quota-resets-after``)."""
     parts = raw.strip().split(":")
@@ -264,12 +251,38 @@ def _seconds_from_clock_text(raw: str) -> float | None:
     return total if math.isfinite(total) and total >= 0 else None
 
 
+def _cost_management_waits(response: httpx.Response) -> list[float]:
+    """The waits in Cost Management's own headers, in seconds. Unreadable ones are left out."""
+    waits: list[float] = []
+    for name, raw in response.headers.multi_items():
+        name = name.lower()
+        if name.startswith(_COST_WAIT_PREFIX) and name.endswith(_COST_WAIT_SUFFIX):
+            try:
+                value = float(raw)
+            except ValueError:
+                continue
+            if math.isfinite(value) and value >= 0:
+                waits.append(value)
+    return waits
+
+
 def retry_after_seconds(response: httpx.Response) -> float | None:
     """Return how many seconds Azure asks MEHO to wait, or ``None``.
 
-    Reads ``Retry-After`` as seconds or as an HTTP date. When it is missing,
-    reads Resource Graph's ``x-ms-user-quota-resets-after``.
+    Reads ``Retry-After`` and Cost Management's own headers and returns the
+    longest wait, because every limit must have passed. When none of them can
+    be read, reads Resource Graph's ``x-ms-user-quota-resets-after``. The
+    retry budget decides whether MEHO waits that long.
     """
+    waits = _cost_management_waits(response)
+    standard = _standard_wait(response)
+    if standard is not None:
+        waits.append(standard)
+    return max(waits) if waits else None
+
+
+def _standard_wait(response: httpx.Response) -> float | None:
+    """The wait in ``Retry-After`` (seconds or a date), else in Resource Graph's header."""
     raw = response.headers.get("retry-after")
     if raw:
         try:
@@ -337,8 +350,8 @@ async def send(
 
     Returns the answer for any status below 300. Raises
     :class:`AzureUrlRefusedError` for a redirect (MEHO follows none), an
-    error from :mod:`._errors` for an error answer, ``ConnectorAuthError``
-    when Azure still answers 401 after a new login, or the ``httpx`` error
+    error from :mod:`._errors` for an error answer (``AzureUnauthorizedError``
+    when Azure still answers 401 after a new login), or the ``httpx`` error
     of a lost connection or a timeout.
     """
     method = method.upper()
@@ -366,7 +379,7 @@ async def send(
             raise _redirect_refused(target, status)
         if status == 401:
             if logged_in_again or budget.attempts >= MAX_ATTEMPTS:
-                raise _still_unauthorized(target, logged_in_again)
+                raise _still_unauthorized(target, response, logged_in_again)
             logged_in_again = True
             await connector.invalidate_session(target)
             continue
@@ -441,15 +454,22 @@ def _redirect_refused(target: AzureTargetLike, status: int) -> AzureUrlRefusedEr
     )
 
 
-def _still_unauthorized(target: AzureTargetLike, logged_in_again: bool) -> ConnectorAuthError:
-    """The error when Azure keeps answering 401."""
+def _still_unauthorized(
+    target: AzureTargetLike, response: httpx.Response, logged_in_again: bool
+) -> AzureUnauthorizedError:
+    """The error when Azure keeps answering 401. It keeps Azure's error code and message."""
+    code, message = azure_error_body(response)
+    note = f" (Azure error code {code})" if code else ""
     remediation = (
         "Azure did not accept a new token of this login. Check that the login's "
         "service principal still exists in the target's tenant and that the "
         "subscription belongs to that tenant, then run azure.about."
     )
-    return ConnectorAuthError(
-        f"Azure target {target.name!r}: Azure answered 401 again after a new login. {remediation}",
+    return AzureUnauthorizedError(
+        f"Azure target {target.name!r}: Azure answered 401 again after a new login{note}. "
+        f"{remediation}",
+        azure_error_code=code,
+        azure_message=message,
         status_code=401,
         cause="session_dispatch_401_after_relogin" if logged_in_again else "dispatch_401",
         target_name=target.name,

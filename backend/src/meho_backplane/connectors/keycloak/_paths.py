@@ -70,6 +70,7 @@ __all__ = [
     "_IDENTITY_PROVIDERS_PATH",
     "_REQUIRED_ACTIONS_PATH",
     "_ROLE_BY_ID_COMPOSITES_PATH",
+    "_UNREGISTERED_REQUIRED_ACTIONS_PATH",
     "_USER_BRUTE_FORCE_PATH",
     "_USER_CREDENTIALS_PATH",
     "_USER_CREDENTIAL_PATH",
@@ -163,6 +164,9 @@ _AUTH_EXECUTION_RAISE_PRIORITY_PATH = (
 _IDENTITY_PROVIDERS_PATH = "/admin/realms/{realm}/identity-provider/instances"
 # Safe reads of the login setup: required actions and the event settings.
 _REQUIRED_ACTIONS_PATH = "/admin/realms/{realm}/authentication/required-actions"
+_UNREGISTERED_REQUIRED_ACTIONS_PATH = (
+    "/admin/realms/{realm}/authentication/unregistered-required-actions"
+)
 _EVENTS_CONFIG_PATH = "/admin/realms/{realm}/events/config"
 # Safe reads of the saved login events and admin events.
 _EVENTS_PATH = "/admin/realms/{realm}/events"

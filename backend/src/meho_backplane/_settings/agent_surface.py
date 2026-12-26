@@ -26,14 +26,6 @@ class AgentSurfaceSettings(BaseModel):
 
     Attributes
     ----------
-    mcp_topology_off_default_list:
-        Whether ``query_topology`` leaves the default MCP tool list.
-        Default ``False``: every session lists it, as before. Set
-        ``MCP_TOPOLOGY_OFF_DEFAULT_LIST=true`` to move it to the tools a
-        session gets only when it asks for the ``mcp:admin`` scope. A
-        session without the scope does not list it, and a call answers
-        with the same message as for the other admin tools. This saves
-        its text in every session that has no use for the tool.
     topology_estate_graph:
         On by default. When on, turns on the estate-graph features:
         identity indexing and cross-target auto-stitching during topology
@@ -54,47 +46,12 @@ class AgentSurfaceSettings(BaseModel):
         the caller's newest Memory notes. When off, none of this is shown.
         It stays off until model tests show it helps. Env
         ``TEAM_KNOWLEDGE_RECALL``.
-    kb_wiki_filtered_search:
-        On by default. When on, a knowledge search whose only filters are
-        ``product`` and/or ``version`` still searches the tenant's wiki
-        (:func:`meho_backplane.kb.wiki_search.wiki_exact_filters`), and
-        sends them to its index as exact filters. It does so only when the
-        wiki's collection has ``scope_filters`` on; else the wiki is still
-        not searched and the answer says ``filtered``. Any other filter, a
-        time window or scope ``shared`` skips the wiki as before. When off,
-        every filter skips the wiki. Env ``KB_WIKI_FILTERED_SEARCH``.
-    kb_wiki_interleave:
-        On by default. When on, ``search_knowledge`` lists the store hits
-        and the knowledge repo hits in turns (store 1, knowledge repo 1,
-        store 2, ...), so the knowledge repo's hits are not always last
-        and cut first when the answer is too large. When off, the store
-        hits come first. Env ``KB_WIKI_INTERLEAVE``.
-    mcp_short_tool_texts:
-        Off by default. When on, the biggest tools on the default MCP tool
-        list send a short description and short input texts
-        (:mod:`meho_backplane.mcp.short_texts`), and no tool sends an
-        output schema. The inputs a tool accepts stay the same. A small
-        model keeps more of its context window for the job. It stays off
-        until model tests show it helps. Env
-        ``MCP_SHORT_TOOL_TEXTS``.
-    mcp_call_flow_guide:
-        Off by default. When on, the MCP session-start text starts with a
-        short guide that explains, in order, how to find and call an
-        operation (:mod:`meho_backplane.mcp.call_flow_guide`). It names
-        only tools the session can see. It stays off until model tests
-        show it helps. Env ``MCP_CALL_FLOW_GUIDE``.
-    mcp_profile_connector_lists:
-        Off by default. When on, the profiles of ``mcp_connector_profiles``
-        count: a session that names one at ``/mcp?profile=<name>`` may use
-        only the connectors of that profile
-        (:mod:`meho_backplane.mcp.profiles`). When off, MEHO does not know
-        these profile names. It stays off until model tests show it helps.
-        Env ``MCP_PROFILE_CONNECTOR_LISTS``.
     mcp_connector_profiles:
         The extra MCP tool profiles, each with a connector list, as one JSON
         object (:mod:`meho_backplane.mcp_profile_config`). Empty by default.
-        A bad value stops the start. Read only when
-        ``mcp_profile_connector_lists`` is on. Env ``MCP_CONNECTOR_PROFILES``.
+        A session that names one at ``/mcp?profile=<name>`` may use only the
+        connectors of that profile (:mod:`meho_backplane.mcp.profiles`). A
+        bad value stops the start. Env ``MCP_CONNECTOR_PROFILES``.
     """
 
     # Tenants whose knowledge entries marked ``shared`` every tenant on this
@@ -109,18 +66,8 @@ class AgentSurfaceSettings(BaseModel):
     # written as before, and a dry run lists no entries. It stays off until
     # model tests show it helps. Set via ``KB_SIMILAR_CHECK``.
     kb_similar_check: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # On by default. When on, `search_knowledge` tells the agent to search
-    # with a few key words, and its answer has `word_match` (some / none).
-    # Set via ``KB_SEARCH_WORD_HINT``.
-    kb_search_word_hint: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     topology_estate_graph: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    kb_wiki_filtered_search: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    kb_wiki_interleave: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    mcp_short_tool_texts: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    mcp_call_flow_guide: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    mcp_profile_connector_lists: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
@@ -165,16 +112,6 @@ class AgentSurfaceSettings(BaseModel):
     #: (:func:`~meho_backplane.docs_search.call_log.log_query_text`). Set via
     #: ``KEEP_SEARCH_QUESTION_TEXT``.
     keep_search_question_text: bool = False
-    #: Word half of the knowledge search (#6784). ``False``: a passage
-    #: needs every word of the question. ``True`` (default): only
-    #: when that finds no passage, a second word search keeps passages that
-    #: hold one of the first 32 different words of the question
-    #: (``ANY_WORD_MAX_WORDS`` in ``retrieval/retriever.py``). The choice
-    #: is made once for the whole knowledge search:
-    #: if a passage of any searched tenant (own and shared) holds every word,
-    #: no tenant uses the any-word search. Only ``source="kb"``; memory and
-    #: operations search do not change. Set via ``KB_SEARCH_PLAIN_SENTENCES``.
-    kb_search_plain_sentences: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     #: Why a probe failed, in the answer of ``targets.probe``. ``False``
     #: (default): the answer, its response schema and the operation's text
     #: for the agent are those of v0.49.0. ``True``: the answer holds
@@ -292,30 +229,11 @@ def agent_surface_env() -> dict[str, Any]:
     return env_kwargs(
         kb_shared_tenant_ids=os.environ.get("KB_SHARED_TENANT_IDS", "").strip(),
         kb_similar_check=parse_bool_env(os.environ.get("KB_SIMILAR_CHECK")),
-        kb_search_word_hint=parse_bool_env(os.environ.get("KB_SEARCH_WORD_HINT", "true")),
-        mcp_topology_off_default_list=parse_bool_env(
-            os.environ.get("MCP_TOPOLOGY_OFF_DEFAULT_LIST"),
-        ),
         topology_estate_graph=parse_bool_env(
             os.environ.get("TOPOLOGY_ESTATE_GRAPH", "true"),
         ),
         team_knowledge_recall=parse_bool_env(
             os.environ.get("TEAM_KNOWLEDGE_RECALL"),
-        ),
-        kb_wiki_filtered_search=parse_bool_env(
-            os.environ.get("KB_WIKI_FILTERED_SEARCH", "true"),
-        ),
-        kb_wiki_interleave=parse_bool_env(
-            os.environ.get("KB_WIKI_INTERLEAVE", "true"),
-        ),
-        mcp_short_tool_texts=parse_bool_env(
-            os.environ.get("MCP_SHORT_TOOL_TEXTS"),
-        ),
-        mcp_call_flow_guide=parse_bool_env(
-            os.environ.get("MCP_CALL_FLOW_GUIDE"),
-        ),
-        mcp_profile_connector_lists=parse_bool_env(
-            os.environ.get("MCP_PROFILE_CONNECTOR_LISTS"),
         ),
         mcp_connector_profiles=parse_connector_profiles(
             os.environ.get("MCP_CONNECTOR_PROFILES", ""),
@@ -326,9 +244,6 @@ def agent_surface_env() -> dict[str, Any]:
         corpus_allowed_hosts=os.environ.get("CORPUS_ALLOWED_HOSTS", "").strip(),
         keep_search_question_text=parse_bool_env(
             os.environ.get("KEEP_SEARCH_QUESTION_TEXT"),
-        ),
-        kb_search_plain_sentences=parse_bool_env(
-            os.environ.get("KB_SEARCH_PLAIN_SENTENCES", "true"),
         ),
         targets_probe_reason=parse_bool_env(
             os.environ.get("TARGETS_PROBE_REASON"),

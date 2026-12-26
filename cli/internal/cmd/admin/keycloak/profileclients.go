@@ -153,6 +153,6 @@ func profileConfigKeySummary(opts BootstrapOptions) []string {
 			name, profileClientID(name), name))
 	}
 	return append(lines,
-		"# A profile with a connector list must also be in MCP_CONNECTOR_PROFILES,",
-		"# with MCP_PROFILE_CONNECTOR_LISTS=true; else MEHO refuses its tokens.")
+		"# A profile with a connector list must also be in MCP_CONNECTOR_PROFILES;",
+		"# else MEHO refuses its tokens.")
 }

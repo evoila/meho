@@ -633,7 +633,6 @@ async def test_approval_mcp_read_back_paths_wrap_declared_fields(
     """Both ``read_own_request_over_mcp`` and ``run_approved_over_mcp`` wrap declared text."""
     register_untrusted_text_fields(_OP, ["comment"])
     monkeypatch.setenv("MCP_OWN_REQUEST_STATUS", "true")
-    monkeypatch.setenv("MCP_RUN_APPROVED_REQUEST", "true")
     get_settings.cache_clear()
 
     operator = _operator()

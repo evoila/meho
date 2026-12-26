@@ -8,8 +8,8 @@ The approval request a person reads always holds the cards of
 ``keycloak.realm.update``. ``meho_approvals_get`` and
 ``meho_approvals_list`` give the caller what ``preview_operation`` gives:
 with ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` off (the default), the generic params
-echo for client update and mapper create, and the realm card without the
-values now for realm update. With the switch on, the full cards.
+echo for mapper create, and the card without the values now for client
+update and realm update. With the switch on, the full cards.
 
 Fixture values are made up.
 """
@@ -169,11 +169,10 @@ def _rest_effect(rid: uuid.UUID) -> dict[str, Any]:
     return dict(_view(asyncio.run(_load()), operator=person).proposed_effect or {})
 
 
-@pytest.mark.parametrize("case", [_CLIENT_UPDATE, _MAPPER_CREATE], ids=["client", "mapper"])
-def test_switch_off_mcp_tools_echo_the_params_of_client_update_and_mapper_create(
-    case: tuple[str, dict[str, Any], dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+def test_switch_off_mcp_tools_echo_the_params_of_mapper_create(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    op_id, params, now = case
+    op_id, params, now = _MAPPER_CREATE
     _switch(monkeypatch, on=False)
     rid = _park(op_id, params, now)
     agent_preview = _effect(op_id, params, now, for_agent=True)
@@ -185,6 +184,23 @@ def test_switch_off_mcp_tools_echo_the_params_of_client_update_and_mapper_create
     assert got["params_echo"]["representation"] == params["representation"]
     # The person still reads the full card.
     assert "preview" in _rest_effect(rid)
+
+
+def test_switch_off_mcp_tools_show_the_client_card_without_the_values_now(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    op_id, params, now = _CLIENT_UPDATE
+    _switch(monkeypatch, on=False)
+    rid = _park(op_id, params, now)
+    agent_preview = _effect(op_id, params, now, for_agent=True)
+
+    got, listed = _mcp_effects(rid)
+
+    assert got == listed
+    # The stored card also names the client MEHO found; the preview reads nothing.
+    assert got["preview"] == {**agent_preview["preview"], "client_id": "example-app"}
+    assert {"current_values", "current_values_available", "grant"}.isdisjoint(got["preview"])
+    assert _rest_effect(rid)["preview"]["current_values"] == {"fullScopeAllowed": False}
 
 
 def test_switch_off_mcp_tools_show_the_realm_card_without_the_values_now(

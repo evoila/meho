@@ -45,7 +45,9 @@ from meho_backplane.conventions.render import ConventionEntry, render_convention
 from meho_backplane.conventions.schemas import DEFAULT_MAX_PREAMBLE_TOKENS, estimate_tokens
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Tenant, TenantConvention
+from meho_backplane.mcp.call_flow_guide import CALL_FLOW_BLOCK_START, call_flow_guide
 from meho_backplane.mcp.maturity import FEATURE_MATURITY_BAND, MATURITY_BLOCK_END
+from meho_backplane.mcp.registry import all_tools_for
 from meho_backplane.mcp.schemas import PROTOCOL_VERSION
 from meho_backplane.untrusted_text import VENDOR_TEXT_BAND, VENDOR_TEXT_RULE
 from tests.mcp_test_fixtures import (
@@ -76,26 +78,34 @@ def _initialize_envelope() -> dict[str, object]:
     }
 
 
+def _guide_for(operator: Operator) -> str:
+    """Return the call flow guide of *operator*'s session. It must not be empty."""
+    guide = call_flow_guide({tool.name for tool in all_tools_for(operator)})
+    assert guide.startswith(CALL_FLOW_BLOCK_START)
+    return guide
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
 async def test_initialize_instructions_omitted_for_empty_tenant(
     client_with_operator: tuple[TestClient, Operator],
     seeded_operator_tenant: None,
 ) -> None:
-    """Empty tenant -> ``instructions`` carries the three static bands.
+    """Empty tenant -> ``instructions`` carries the call flow guide and the three static bands.
 
     Since G6.5-T6 (#2546) the static broadcast-discipline band is
     injected into the assembled preamble, so even a tenant with no
     operational conventions receives it. #5032 adds the static
     vendor-text band after the preamble, and #2675 appends the static
     feature-maturity band last. The ``instructions`` field is therefore
-    present and equals exactly those three bands (no conventions block).
+    present and equals exactly the call flow guide (#4715) and those three
+    bands (no conventions block).
     Since #4113 the broadcast band needs a session that can call
     ``meho_broadcast_announce``, so this test uses an ``operator``
     session. The fixture operator is a person's login, so since #5770 the
     broadcast band is the reader form (read the feed, do not post).
     """
-    client, _op = client_with_operator
+    client, op = client_with_operator
 
     response = post_mcp(client, _initialize_envelope())
     assert response.status_code == 200
@@ -103,7 +113,7 @@ async def test_initialize_instructions_omitted_for_empty_tenant(
     assert "error" not in body
     instructions = body["result"]["instructions"]
     assert instructions == (
-        f"{BROADCAST_READER_BAND}\n\n{VENDOR_TEXT_BAND}\n\n{FEATURE_MATURITY_BAND}"
+        f"{_guide_for(op)}\n\n{BROADCAST_READER_BAND}\n\n{VENDOR_TEXT_BAND}\n\n{FEATURE_MATURITY_BAND}"
     )
     assert BLOCK_START not in instructions  # no conventions block
 
@@ -131,7 +141,7 @@ async def test_initialize_instructions_omit_broadcast_for_read_only_session(
     body = response.json()
     assert "error" not in body
     instructions = body["result"]["instructions"]
-    assert instructions == f"{VENDOR_TEXT_BAND}\n\n{FEATURE_MATURITY_BAND}"
+    assert instructions == f"{_guide_for(op)}\n\n{VENDOR_TEXT_BAND}\n\n{FEATURE_MATURITY_BAND}"
     assert "meho_broadcast_announce" not in instructions
     assert BROADCAST_BLOCK_START not in instructions
 
@@ -178,12 +188,13 @@ async def test_initialize_instructions_populated_for_seeded_tenant(
     assert isinstance(instructions, str)
     assert instructions  # non-empty
     # Since G6.5-T6 (#2546) the broadcast-discipline band (shown to an
-    # ``operator`` session, #4113) leads the preamble; the conventions block follows and (with no
+    # ``operator`` session, #4113) leads the preamble, after the call flow
+    # guide (#4715); the conventions block follows and (with no
     # priming / catalogue) closes the preamble text. #2675 appends the
     # feature-maturity band after the preamble, so it now closes the
     # instructions payload. #5032 puts the vendor-text band between the
     # conventions delimiter and the maturity band.
-    assert instructions.startswith(BROADCAST_BLOCK_START)
+    assert instructions.startswith(f"{_guide_for(op)}\n\n{BROADCAST_BLOCK_START}")
     assert BLOCK_START in instructions
     assert instructions.endswith(MATURITY_BLOCK_END)
     assert f"{BLOCK_END}\n\n{VENDOR_TEXT_BAND}\n\n{FEATURE_MATURITY_BAND}" in instructions

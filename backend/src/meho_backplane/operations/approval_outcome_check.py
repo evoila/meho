@@ -14,8 +14,7 @@ outcome:
   happened (#5025): a lost answer, a failed audit write, a restart in the
   middle of the run.
 * ``started_no_result`` -- the latest run started more than
-  ``APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES`` minutes ago (default 15) and
-  stored no result yet.
+  :data:`OUTCOME_UNKNOWN_AFTER_MINUTES` minutes ago and stored no result yet.
 
 These requests form the "outcome unknown" list. REST, MCP, the CLI and the
 console all read it with :func:`list_outcome_unknown`, so they show the same
@@ -55,10 +54,10 @@ from meho_backplane.operations.uncertain_outcome import (
     UNCERTAIN_OUTCOME,
     envelope_is_uncertain,
 )
-from meho_backplane.settings import get_settings
 from meho_backplane.work_ref import work_ref_filter_values
 
 __all__ = [
+    "OUTCOME_UNKNOWN_AFTER_MINUTES",
     "STARTED_NO_RESULT_ADVICE",
     "OutcomeAlreadyCheckedError",
     "OutcomeCheck",
@@ -88,6 +87,9 @@ class OutcomeUnknownReason(StrEnum):
     UNCERTAIN = "uncertain"
     STARTED_NO_RESULT = "started_no_result"
 
+
+#: A started run with no stored result is listed after this many minutes. Fixed.
+OUTCOME_UNKNOWN_AFTER_MINUTES: Final[int] = 15
 
 #: What to check for a run that started and stored no result.
 STARTED_NO_RESULT_ADVICE: Final[str] = (
@@ -139,7 +141,7 @@ class OutcomeAlreadyCheckedError(ApprovalError):
 
 def outcome_unknown_after() -> timedelta:
     """How long a started run may go without a result before it is listed."""
-    return timedelta(minutes=get_settings().approval_outcome_unknown_after_minutes)
+    return timedelta(minutes=OUTCOME_UNKNOWN_AFTER_MINUTES)
 
 
 def _as_utc(value: datetime) -> datetime:

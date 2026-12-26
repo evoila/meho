@@ -81,6 +81,7 @@ from meho_backplane.connectors.keycloak.ops_write_delete_lookup import (
 )
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
 from meho_backplane.operations.secondary_target_policy import approved_requester_sub
+from meho_backplane.own_message import ConnectorOwnMessage
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.keycloak_realm_warnings import backplane_login_realms
 
@@ -143,7 +144,7 @@ _REFUSED: Final = "this write was refused"
 NO_APPROVAL: Final = "No approval and no grant allows this write."
 
 
-class MehoAccessRefusedError(KeycloakDeleteRefusedError):
+class MehoAccessRefusedError(ConnectorOwnMessage, KeycloakDeleteRefusedError):
     """A user write that would take away MEHO's own access was refused.
 
     ``code`` is one of ``meho_service_login``, ``last_platform_admin``,

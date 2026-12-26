@@ -118,6 +118,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, WebSession
 from meho_backplane.db.timestamps import as_utc
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.auth.session_kind import BROWSER
 
 __all__ = [
     "ActiveSessionRow",
@@ -234,6 +235,8 @@ class DecryptedSession:
     tenant_chosen: bool = True
     can_switch_tenant: bool = False
     display_name: str | None = None
+    #: ``installed_app`` or ``browser``: how the sign-in started.
+    session_kind: str = BROWSER
 
 
 @dataclass(frozen=True)
@@ -380,6 +383,7 @@ async def create_session(
     display_name: str | None = None,
     tenant_admin: bool | None = None,
     client_block: dict[str, Any] | None = None,
+    session_kind: str = BROWSER,
 ) -> DecryptedSession:
     """Insert a fresh ``web_session`` row and return its decrypted view.
 
@@ -428,6 +432,9 @@ async def create_session(
         console's user menu. Encrypted before insert with the same key
         as the tokens. ``None`` or blank stores no name; the console
         then shows a neutral label, never ``operator_sub``.
+    session_kind
+        ``installed_app`` when the sign-in started from the start page of
+        the installed app, else ``browser``.
 
     Returns
     -------
@@ -459,6 +466,7 @@ async def create_session(
         revoked_at=None,
         tenant_chosen=tenant_chosen,
         can_switch_tenant=can_switch_tenant,
+        session_kind=session_kind,
         display_name=_encrypt(name) if name is not None else None,
     )
     session.add(row)
@@ -482,6 +490,7 @@ async def create_session(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        session_kind=row.session_kind or BROWSER,
         display_name=name,
     )
 
@@ -557,6 +566,7 @@ async def load_session(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        session_kind=row.session_kind or BROWSER,
         display_name=_decrypt_display_name(row),
     )
 
@@ -614,6 +624,7 @@ async def load_session_for_update(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        session_kind=row.session_kind or BROWSER,
         display_name=_decrypt_display_name(row),
     )
 
@@ -967,6 +978,7 @@ async def _apply_rotation(
         last_seen_at=row.last_seen_at,
         tenant_chosen=row.tenant_chosen,
         can_switch_tenant=row.can_switch_tenant,
+        session_kind=row.session_kind or BROWSER,
         display_name=_decrypt_display_name(row),
     )
 

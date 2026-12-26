@@ -126,7 +126,7 @@ def _check_namespace(value: str) -> None:
 def _check_object_name(value: str) -> None:
     if len(value) > 253 or ".." in value or not _OBJECT_NAME.fullmatch(value):
         raise VksNameError(
-            "The cluster name is not a valid Kubernetes name, so MEHO sent no request."
+            "The object name is not a valid Kubernetes name, so MEHO sent no request."
         )
 
 

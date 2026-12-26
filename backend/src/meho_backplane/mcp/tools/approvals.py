@@ -54,6 +54,7 @@ from meho_backplane.mcp.tools._work_ref_argument import work_ref_argument
 from meho_backplane.operations._preview import proposed_effect_for_agent
 from meho_backplane.operations.approval_outcome import ResumeOutcome, resume_outcome
 from meho_backplane.operations.approval_outcome_check import (
+    OUTCOME_UNKNOWN_AFTER_MINUTES,
     list_outcome_unknown,
     outcome_check,
     outcome_unknown,
@@ -378,10 +379,9 @@ register_mcp_tool(
                         "List only approved requests whose outcome MEHO does "
                         "not know and that nobody marked as checked: the "
                         "result says 'uncertain', or the latest run started more "
-                        "than APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES (default "
-                        "15) ago and stored no result. Do not run these "
-                        "again; a person checks the target. When true, "
-                        "`status` is ignored."
+                        f"than {OUTCOME_UNKNOWN_AFTER_MINUTES} minutes ago and "
+                        "stored no result. Do not run these again; a "
+                        "person checks the target. When true, `status` is ignored."
                     ),
                 },
             },

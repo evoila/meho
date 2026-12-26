@@ -13,6 +13,7 @@ import pytest
 from fastapi.responses import JSONResponse
 from structlog.testing import capture_logs
 
+from meho_backplane import answer_limits
 from meho_backplane.connectors.schemas import (
     DrillInUnavailableReason,
     FetchMore,
@@ -22,7 +23,6 @@ from meho_backplane.connectors.schemas import (
     ResultHandle,
 )
 from meho_backplane.operations.delivery_budget import (
-    RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES,
     bound_complete_response,
     handle_is_readable,
     measure_call_operation_bytes,
@@ -49,12 +49,15 @@ def _body_len(value: Any) -> int:
 
 @pytest.mark.parametrize("value", [_AWKWARD, {"rows": []}, {"x": "plain"}])
 def test_measurement_matches_the_real_response_encoder(value: dict[str, Any]) -> None:
-    """Each block is measured with the encoder the HTTP layer uses."""
+    """Each block is measured with the encoder the HTTP layer uses.
+
+    MEHO sends only the text block, so the bytes really sent are that block alone.
+    """
     spaced = json.dumps(value)
     assert measure_delivered_wire_bytes(value) == _body_len(spaced) + _body_len(value)
     assert measure_delivered_wire_bytes(value, structured=False) == _body_len(spaced)
     text = tool_result_text(value)
-    assert sent_wire_bytes(value) == _body_len(text) + _body_len(value)
+    assert sent_wire_bytes(value) == _body_len(text)
 
 
 def test_escaping_is_counted() -> None:
@@ -117,7 +120,7 @@ def _ok(
     )
 
 
-_LIMIT = RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
+_LIMIT = answer_limits.COMPLETE_ANSWER_WIRE_FLOOR_BYTES
 
 
 def test_in_budget_response_is_unchanged() -> None:

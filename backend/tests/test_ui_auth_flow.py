@@ -591,6 +591,7 @@ def _console_login(
     key: Any = None,
     *,
     name: str | None = "Alice",
+    return_to: str = "/ui/sentinel",
 ) -> httpx.Response:
     """Run login then callback with a valid token; return the callback response.
 
@@ -614,9 +615,32 @@ def _console_login(
                 },
             ),
         )
-        login = client.get("/ui/auth/login?return_to=/ui/sentinel")
+        login = client.get("/ui/auth/login", params={"return_to": return_to})
         state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
         return client.get(f"/ui/auth/callback?code=test-code&state={state}")
+
+
+@pytest.mark.parametrize(
+    ("return_to", "kind"),
+    [("/ui/approvals?app=1", "installed_app"), ("/ui/approvals", "browser")],
+)
+def test_the_session_keeps_how_its_sign_in_started(
+    monkeypatch: pytest.MonkeyPatch, return_to: str, kind: str
+) -> None:
+    """The start page of the installed app marks the session; opening it later does not."""
+    client = _https_client()
+    callback = _console_login(client, monkeypatch, return_to=return_to)
+    session_id = uuid.UUID(callback.cookies[SESSION_COOKIE_NAME])
+
+    async def _kind() -> str:
+        async with get_sessionmaker()() as session:
+            loaded = await load_session(session, session_id)
+            assert loaded is not None
+            return loaded.session_kind
+
+    assert asyncio.run(_kind()) == kind
+    client.get("/ui/approvals?app=1")
+    assert asyncio.run(_kind()) == kind
 
 
 async def _tenant_rows() -> list[tuple[str, str]]:

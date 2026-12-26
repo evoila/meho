@@ -719,6 +719,7 @@ async def _grant_disable() -> None:
                 target_id=(await _target(_LOGIN_REALM_TARGET)).id,
                 reason="unattended clean-up",
                 created_by_sub="kc-access-admin",
+                creator_role="Admin",
             )
         )
         await session.commit()

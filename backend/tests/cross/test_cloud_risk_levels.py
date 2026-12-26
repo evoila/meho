@@ -61,7 +61,7 @@ def _row(**changes: Any) -> dict[str, Any]:
 def test_the_page_lists_every_operation_once() -> None:
     page = render_cloud_risk_levels(_REPO_ROOT)
     lists = page[page.index("## All Azure operations") :]
-    listed = re.findall(r"^\| `[a-z]+` \| `([a-z0-9_.]+)` \|", lists, flags=re.MULTILINE)
+    listed = re.findall(r"^\| `[a-z_]+` \| `([a-z0-9_.]+)` \|", lists, flags=re.MULTILINE)
     assert sorted(listed) == sorted(op.op_id for op in [*AZURE_TYPED_OPS, *ENTRA_TYPED_OPS])
 
 
@@ -70,7 +70,7 @@ def test_the_page_never_shows_a_lower_level_than_the_code() -> None:
     page = render_cloud_risk_levels(_REPO_ROOT)
     for op in [*AZURE_TYPED_OPS, *ENTRA_TYPED_OPS]:
         match = re.search(
-            rf"^\| `[a-z]+` \| `{re.escape(op.op_id)}` \| `(\w+)` \| (.+) \|$", page, re.M
+            rf"^\| `[a-z_]+` \| `{re.escape(op.op_id)}` \| `(\w+)` \| (.+) \|$", page, re.M
         )
         assert match is not None, op.op_id
         assert levels.index(match[1]) >= levels.index(op.safety_level), op.op_id

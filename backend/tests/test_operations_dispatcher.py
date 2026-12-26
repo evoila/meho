@@ -169,6 +169,7 @@ _TEST_AGENT_RECORD = {
     "platform_admin": False,
     "act": None,
     "mcp_profile": None,
+    "narrowing": {"keys": [], "ids": [], "recorded": True},
 }
 
 

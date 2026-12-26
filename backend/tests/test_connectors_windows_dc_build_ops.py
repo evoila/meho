@@ -167,7 +167,7 @@ async def test_zone_set_quotes_the_zone_name() -> None:
         {"zone": "example.test"},
         {"zone": "example.test", "dynamic_update": "Anyone"},
         {"zone": "example.test", "soa_minimum_ttl_seconds": -1},
-        {"zone": "example.test", "soa_minimum_ttl_seconds": 86401},
+        {"zone": "example.test", "soa_minimum_ttl_seconds": 4294967296},
         {"zone": "example.test", "soa_minimum_ttl_seconds": "300"},
         {"zone": "example.test", "soa_minimum_ttl_seconds": True},
     ],
@@ -223,14 +223,16 @@ async def test_forwarder_set_leaves_root_hint_alone_when_not_given() -> None:
 @pytest.mark.parametrize(
     "addresses",
     [
-        [],
+        None,
+        "",
+        [None],
         ["dns.example.test"],
         ["192.0.2.53'; Remove-Item C:\\x; '"],
         ["192.0.2.53", "192.0.2.53"],
-        [f"192.0.2.{n}" for n in range(1, 10)],
+        [f"192.0.2.{n}" for n in range(1, 52)],
     ],
 )
-async def test_forwarder_set_refuses_anything_but_ip_addresses(addresses: list[str]) -> None:
+async def test_forwarder_set_refuses_anything_but_ip_addresses(addresses: Any) -> None:
     connector = WindowsDnsConnector()
     run_mock = _run({})
     with patch.object(connector, "_run_command", run_mock), pytest.raises(ValueError):
@@ -308,7 +310,7 @@ async def test_time_set_without_reliable_keeps_the_flag() -> None:
         ["$(Get-Process)"],
         ["ntp1.example.test,0x8,0x2"],
         ["a.example.test", "a.example.test"],
-        [f"ntp{n}.example.test" for n in range(6)],
+        [f"ntp{n}.example.test" for n in range(21)],
     ],
 )
 async def test_time_set_refuses_bad_peers(peers: list[str]) -> None:
@@ -563,6 +565,16 @@ async def test_password_policy_set_builds_typed_arguments() -> None:
         {"max_age_days": "42"},
         {"lockout_threshold": True},
         {"complexity_enabled": "yes"},
+        {"max_age": "42"},
+        {"max_age": "1.24:00:00"},
+        {"max_age": "-1.00:00:00"},
+        {"max_age": "1.00:00:00'); Remove-Item C:\\x; ('"},
+        {"max_age": "1.00:00:00\n"},
+        {"max_age": "\u0661.00:00:00"},
+        {"max_age": "10675199.02:48:05.4775808"},
+        {"max_age": 42},
+        {"max_age": "1.00:00:00", "max_age_days": 1},
+        {"min_age": "1.00:00:00", "min_age_days": 0},
     ],
 )
 async def test_password_policy_set_refuses_bad_input(params: dict[str, Any]) -> None:
@@ -582,7 +594,7 @@ async def test_machine_account_quota_set_replaces_the_attribute() -> None:
     assert result["op_class"] == "write"
 
 
-@pytest.mark.parametrize("quota", [-1, 1001, "0", None, False])
+@pytest.mark.parametrize("quota", [-1, 2147483648, "0", None, False])
 async def test_machine_account_quota_set_refuses_bad_values(quota: Any) -> None:
     connector = MsadConnector()
     run_mock = _run(_SETTINGS)

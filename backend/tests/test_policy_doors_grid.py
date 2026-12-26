@@ -51,6 +51,7 @@ run, with the reason. A control fails when a cell is in neither.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Final
@@ -335,7 +336,7 @@ def _check_explained(got: Answer, level: str, expect: Expected) -> None:
 
 def _mcp_result(flag: bool | None, content: dict[str, Any]) -> dict[str, Any]:
     """An MCP ``tools/call`` answer with *content*; *flag* is its ``isError``, None for no flag."""
-    result: dict[str, Any] = {"structuredContent": content}
+    result: dict[str, Any] = {"content": [{"type": "text", "text": json.dumps(content)}]}
     if flag is not None:
         result["isError"] = flag
     return {"jsonrpc": "2.0", "id": 1, "result": result}

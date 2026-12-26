@@ -163,7 +163,9 @@ def _pool_login_kind(operator: Operator | None) -> str:
 
     Each kind logs in to Vault in its own way, so each gets its own slot
     even for the same ``sub``: ``operator=None`` is the system caller,
-    whose Vault read fails closed on a live Vault; an operator with an
+    whose Vault read fails closed on a live Vault; a satellite runner
+    (``in_code_kind`` ``runner``) reads the passwords kept at its own site,
+    which no other caller may read; an operator with an
     empty ``raw_jwt`` (a runbook verification runs under the assigned
     person's ``sub`` this way) has no token, so Vault refuses its read;
     the check runner (``check_runner_dispatch``) uses its own token and
@@ -172,6 +174,8 @@ def _pool_login_kind(operator: Operator | None) -> str:
     """
     if operator is None:
         return "system"
+    if operator.in_code_kind == "runner":
+        return "runner"
     if not operator.raw_jwt:
         return "no-token"
     if operator.check_runner_dispatch:

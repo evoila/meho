@@ -178,7 +178,7 @@ def _refusal(response: Any) -> dict[str, Any]:
     assert SECRET_VALUE not in response.text
     result = response.json()["result"]
     assert result["isError"] is True
-    structured: dict[str, Any] = result["structuredContent"]
+    structured: dict[str, Any] = json.loads(result["content"][0]["text"])
     assert structured["status"] == "denied"
     return structured
 
@@ -259,7 +259,7 @@ async def test_status_switch_off_lists_nothing_and_refuses_the_input(
 ) -> None:
     _switch(monkeypatch, status=False, removed=removed)
     listed = _listed_call_operation(client)
-    assert "approval_request_id" not in str(listed)
+    assert "approval_request_id" not in listed["inputSchema"]["properties"]
 
     request_id = await approved_reveal(_REQUESTER)
     response = _call(client, request_id)

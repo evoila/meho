@@ -35,7 +35,7 @@ marks the cmdlet surface (stable across Windows Server 2019 → 2025).
 
 Source: `backend/src/meho_backplane/connectors/winsrv/`.
 
-## Op surface (28 ops across eight groups, plus one multi-step read)
+## Op surface (29 ops across eight groups, plus one multi-step read)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
 = `safe` (ride satellite runners); writes = `caution` (satellite-
@@ -58,6 +58,7 @@ for a person (`auth/permissions.py`). An op with a caller-address field
 | `winsrv.system.uptime` | safe | no | `Win32_OperatingSystem.LastBootUpTime` |
 | `winsrv.system.pending-reboot` | safe | no | CBS / WU / Session-Manager marker registry keys |
 | `winsrv.system.hardware` | safe | no | `Win32_ComputerSystem` + `Win32_ComputerSystemProduct.UUID` + `Get-ComputerInfo -Property BiosFirmwareType` + `Confirm-SecureBootUEFI` |
+| `winsrv.system.license` | safe | no | `SoftwareLicensingProduct` CIM class (never a product key) |
 | `winsrv.service.list` | safe | no | `Get-Service` |
 | `winsrv.service.get` | safe | no | `Get-Service -Name` |
 | `winsrv.service.start` | caution | no | `Start-Service` |
@@ -78,7 +79,7 @@ for a person (`auth/permissions.py`). An op with a caller-address field
 | `winsrv.storage.iscsi.connect` | dangerous | **yes** | `Connect-IscsiTarget` (the host connects to `target_portal_address`, a caller address: the field carries the caller-address marker) |
 | `winsrv.storage.disk.format` | dangerous | **yes** | `Initialize-Disk` + `New-Partition` + `Format-Volume` |
 | `winsrv.time.get` | safe | no | W32Time registry (`NtpServer`, `Type`, `AnnounceFlags`) + `w32tm /query /source` |
-| `winsrv.time.set` | dangerous | **yes** | `w32tm /config /manualpeerlist:<peers> /syncfromflags:manual [/reliable:yes\|no] /update` |
+| `winsrv.time.set` | dangerous | **yes** | `w32tm /config [/manualpeerlist:<peers>] /syncfromflags:<source> [/reliable:yes\|no] /update` |
 | `winsrv.forest.status` | safe | no | `Win32_ComputerSystem.DomainRole`, `Get-Service`, `SysvolReady`, `Get-ADForest` |
 | `winsrv.forest.create` | **destructive** | **yes** | `Test-ADDSForestInstallation`, `Install-ADDSForest`, `shutdown.exe /r` |
 
@@ -133,7 +134,14 @@ does not run. When it runs, the answer has the rows, `service_state:
 
 `winsrv.time.set` sets the NTP servers a server takes its time from. On the
 first domain controller of a forest this is the time source of the whole
-domain, so a build sets it, usually with `reliable: true`. The call waits for a
+domain, so a build sets it, usually with `reliable: true`. `sync_from` picks the
+source: `manual` (the default: the peers, type `NTP`), `domain` (`NT5DS`), `all`
+(`AllSync`) or `none` (`NoSync`), so the type that `winsrv.time.get` showed before
+a change can be set back. `manual` needs `peers` (1 to 20); with another source,
+`peers` is optional and the stored list stays when it is left out. An empty
+stored list cannot be set back; with `domain` or `none` the server does not use
+the list. When the server shows another type after the change, the call fails.
+The call waits for a
 person to approve it and is safe to run twice. Each peer must be a host name or
 IPv4 address with an optional `,0x<flags>` suffix (for example `,0x8`), so no
 peer can hold a space, a quote or a PowerShell sign. `w32tm` is a program, not
@@ -177,6 +185,16 @@ by the tier ladder.
 logical processors, memory in bytes, the SMBIOS product UUID, maker and model,
 `Uefi` or `Bios`, and Secure Boot. A part that fails (Secure Boot needs admin
 rights and a UEFI machine) is `null`; the read still answers.
+
+`winsrv.system.license` (`ops_license.py`) says if Windows is activated and
+until when: `product`, `channel`, `evaluation`, `status`, `activated`,
+`minutes_left`, `days_left`, `ends_at`, `evaluation_end_date` and `read_at`. It
+reads the source of `slmgr /dlv`, and no part of a product key leaves the host.
+`ends_at` is the clock of the host plus the minutes that Windows still counts.
+`activated: true` with `days_left: null` means no end date. `activated: false`
+with `days_left: null` means the time is over. No Windows product with a key,
+more than one, an unknown status or a missing time ends the call with an error,
+never with `activated: false`.
 
 The multi-step read `winsrv.migration.inventory` (group `migration`, `safe`)
 returns the host as one server record in the common migration inventory

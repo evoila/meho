@@ -40,7 +40,7 @@ from meho_backplane.retrieval.retriever import (
 )
 from meho_backplane.retrieval.time_window import TimeWindow, parse_time_limit
 from meho_backplane.settings import get_settings
-from tests._switches_off import kb_plain_sentences_off  # noqa: F401 — pytest-discovered fixture
+from tests._switches_off import kb_every_word_found  # noqa: F401 — pytest-discovered fixture
 
 OWNER = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 OTHER = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
@@ -182,7 +182,6 @@ async def test_no_window_binds_nulls(helper: Any) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
 async def test_retrieve_hands_the_same_window_to_both_signals() -> None:
     seen: list[TimeWindow | None] = []
 
@@ -199,7 +198,8 @@ async def test_retrieve_hands_the_same_window_to_both_signals() -> None:
         patch("meho_backplane.retrieval.retriever._cosine_candidates", side_effect=fake),
     ):
         await retrieve(OWNER, "q", source="kb", session=MagicMock(), time_window=window)
-    assert seen == [window, window]
+    # The word search, its any-word fallback and the meaning search.
+    assert seen == [window, window, window]
 
 
 # --- the knowledge service: scope and source tenant -------------------------
@@ -216,7 +216,7 @@ def _fake_retrieve(calls: list[dict[str, Any]]) -> Any:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_a_second_tenant_finds_the_shared_note_marked_with_its_tenant() -> None:
     calls: list[dict[str, Any]] = []
     with patch("meho_backplane.kb.service.retrieve", side_effect=_fake_retrieve(calls)):
@@ -228,7 +228,7 @@ async def test_a_second_tenant_finds_the_shared_note_marked_with_its_tenant() ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_scope_tenant_searches_only_the_own_tenant() -> None:
     calls: list[dict[str, Any]] = []
     with patch("meho_backplane.kb.service.retrieve", side_effect=_fake_retrieve(calls)):
@@ -238,7 +238,7 @@ async def test_scope_tenant_searches_only_the_own_tenant() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_scope_shared_from_a_tenant_that_shares_nothing_searches_only_owners() -> None:
     calls: list[dict[str, Any]] = []
     with patch("meho_backplane.kb.service.retrieve", side_effect=_fake_retrieve(calls)):
@@ -249,7 +249,7 @@ async def test_scope_shared_from_a_tenant_that_shares_nothing_searches_only_owne
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_scope_shared_from_the_owner_asks_its_own_rows_for_shared_only() -> None:
     calls: list[dict[str, Any]] = []
     with patch("meho_backplane.kb.service.retrieve", side_effect=_fake_retrieve(calls)):
@@ -271,7 +271,7 @@ async def test_scope_shared_with_a_shared_false_filter_searches_nothing() -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_an_owner_that_is_no_longer_listed_is_not_marked_shared(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -284,7 +284,7 @@ async def test_an_owner_that_is_no_longer_listed_is_not_marked_shared(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_the_time_window_reaches_the_own_and_the_shared_search() -> None:
     calls: list[dict[str, Any]] = []
     window = TimeWindow(confirmed_after=AUG_1)
@@ -346,7 +346,7 @@ async def test_search_knowledge_without_filters_changes_nothing() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("kb_plain_sentences_off")
+@pytest.mark.usefixtures("kb_every_word_found")
 async def test_search_knowledge_hit_shows_its_source_tenant() -> None:
     calls: list[dict[str, Any]] = []
     with patch("meho_backplane.kb.service.retrieve", side_effect=_fake_retrieve(calls)):

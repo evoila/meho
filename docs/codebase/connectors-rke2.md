@@ -328,8 +328,8 @@ Source: `backend/src/meho_backplane/connectors/rke2/`.
     at import via `register_rke2_write_previews`). Access model for these
     node ops: the connector operates as `root` over SSH (the posture tier
     already `stat`s `0600 root:root` token files), so they run via
-    `_run_command` without a separate sudo-password stream — the sudo primitive
-    is reserved for the credential-minting `token.rotate` flow.
+    `_run_command` without a separate sudo-password stream. Only
+    `token.rotate` and the snapshot ops use the sudo primitive.
   - Shared: `WRITE_OPS` (all three ops) and
     `RKE2_WHEN_TO_USE_WRITE_BY_GROUP` (`rke2-token-write` + `rke2-node-write`,
     merged into the connector's `_WHEN_TO_USE_BY_GROUP`).
@@ -543,25 +543,27 @@ once, and then runs exactly the path it found.
 - `rke2.about` and `fingerprint()` show the version of the first `rke2` that
   answers `--version`. When the one on `PATH` fails, MEHO tries the next place.
 
-## Root access (etcd-snapshot.save)
+## Root access (snapshots and token rotation)
 
-The snapshot op runs both remote commands (the precondition guard and the
-`rke2 etcd-snapshot save` itself) **as root over plain SSH** via
-`_run_command` — no `sudo` argv. The connector authenticates as root (the
-same posture the read tier relies on when it `stat`s `0600 root:root` token
-files, and the same model the T3 node-write ops use for `systemctl` and
-config-file writes), so no sudo elevation is constructed here. This
-deliberately avoids hand-rolling a `sudo` argv, which the repo-wide
-sudo-guard (`test_sudo_is_only_referenced_via_the_safe_primitive` + its
-integration twin `test_remote_bash_with_sudo_is_only_sudo_construction_in_connectors_tree`)
-forbids in any `connectors/` file outside the sanctioned safe-sudo
-primitives. The only operator input, `name`, is charset-bounded and
-`shlex.quote`'d. The credential-minting `token.rotate` flow is the one RKE2
-op that needs the sudo-password wire shape (`_sudo.py`); a non-secret snapshot
-does not. The precondition guard's own exit status is checked before its
-stdout verdict is interpreted, so a transport/SSH failure surfaces as a
-distinct error rather than a mislabeled node-role verdict (fail-closed either
-way).
+Both snapshot ops need root. The guard first checks the login's user id:
+
+- **A root login** runs the guard and the `rke2` command over plain SSH
+  (`_run_command`).
+- **A normal login** gets the answer `needs-root` from the guard. Both
+  commands then run through the safe sudo helper
+  (`_sudo.run_remote_bash_with_sudo`) with `sudo_password`, else `password`,
+  from the target's secret. With neither, the op fails with "this operation
+  needs root".
+
+`rke2.token.rotate` always runs through the safe sudo helper, also for a root
+login, so its target secret needs `sudo_password` or `password`.
+
+`ops_snapshot.py` builds no `sudo` command itself: the repo-wide sudo guard
+(`test_sudo_is_only_referenced_via_the_safe_primitive`) allows that only in
+the safe sudo helpers. The one input of `rke2.etcd-snapshot.save`, `name`, is
+limited to a fixed set of characters and quoted. The guard's own exit status
+is checked before its answer is read, so a failed SSH call is an error and
+never a wrong answer about the node's role.
 
 ## List output parsing (#2853)
 
@@ -622,13 +624,10 @@ log line.
   (T4 #2431) are all landed — the Initiative #2172 SSH write/maintenance
   surface is complete. `rke2.etcd-snapshot.list` (#2853) adds the snapshot
   read counterpart on top of that surface.
-- The node-write ops (service.restart / config.update) and the snapshot ops
-  assume `root` SSH access (consistent with the read posture tier); a future
-  non-root + sudo-password path would route the mutating node ops through
-  `_sudo.run_remote_bash_with_sudo` (as `token.rotate` already does) if a
-  target ever connects as a non-root user. `rke2.etcd-snapshot.save` /
-  `rke2.etcd-snapshot.list` would surface a `connector_error` on such a
-  target rather than executing.
+- `rke2.node.service.restart` and `rke2.node.config.update` need a `root` SSH
+  login: they run over plain SSH and never use sudo. The snapshot ops and
+  `rke2.token.rotate` also work with a normal login, see
+  [Root access](#root-access-snapshots-and-token-rotation).
 - `rke2.etcd-snapshot.list` parses the documented `Name/Location/Size/Created`
   table (not `-o json`) because the JSON flag's schema and per-version
   availability are undocumented; if a future RKE2 pins a stable JSON contract,

@@ -413,10 +413,6 @@ tenant text, so they are **opt-in**: they register only when the spec's
   response size limits are the same code as on MCP. For the two search
   tools the hosted description is the MCP description plus one sentence:
   there is no `resources/read` here, use `read_context_resource`.
-  With `KB_WIKI_INTERLEAVE` or `KB_SEARCH_WORD_HINT` on, `search_knowledge`
-  is built for each run (`build_search_knowledge_meta_tool`), so its text
-  names the order of the hits and the `query` hint, as the full MCP text
-  does.
 - `read_context_resource(uri)` — hosted only (there is no MCP tool of this
   name; MCP clients use `resources/read`). Lives in `agent/hosted_context.py`.
   It accepts only these MCP resource templates (`READABLE_URI_TEMPLATES`):
@@ -437,7 +433,7 @@ content: `{"uri", "delivery": "omitted", "reason", "fallback"}`.
   give the same answer, as on MCP, so the reply does not show whether an
   entry exists.
 - `reason="output_too_large"` — the body is over the shared read limit
-  (`result_query_response_wire_max_bytes`, measured like a `resources/read`
+  (2 MiB, `answer_limits.QUERY_WIRE_BYTES`, measured like a `resources/read`
   text block). The body is never cut.
 - `fallback` tells the model to work from the search snippets and passages.
 
@@ -1076,7 +1072,7 @@ whichever it hits first:
   `INVOKE_MAX_DEPTH` (4, fixed in `agent/limits.py`)
   *before* the child run starts, so an over-depth invocation never spends. This
   mirrors the composite-recursion cap exactly (`composite_depth_var` +
-  `Settings.composite_max_depth`).
+  `MAX_DEPTH`).
 - **Budget** — the *total turn count* across the whole cascade. The child loop
   is driven with `usage=ctx.usage` (Pydantic AI's budget-propagation knob), so
   the parent's `RunUsage` accumulator is shared with the child. The shared
@@ -1890,5 +1886,5 @@ the architecture grounding it links back to.
   (`call_operation`, `list_operation_groups`, `search_operations`),
   `mcp/registry.py` (`role_at_least`), `auth/operator.py`; composition cap
   precedent `operations/composite.py` (`composite_depth_var` +
-  `Settings.composite_max_depth`) and `operations/agent_run.py`
+  `MAX_DEPTH`) and `operations/agent_run.py`
   (`create_run(parent_run_id=...)`).

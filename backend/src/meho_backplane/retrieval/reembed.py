@@ -60,7 +60,7 @@ from meho_backplane.kb.revisions import ExpectedRevision, current_revision_id, w
 from meho_backplane.kb.schemas import KB_PASSAGE_SOURCE, KB_SOURCE
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
 from meho_backplane.operations.embed import build_embedding_text
-from meho_backplane.retrieval.embedding import EmbeddingService, get_embedding_service
+from meho_backplane.retrieval.embedding import EmbeddingService, get_embedding_service, passage_text
 from meho_backplane.retrieval.embedding_state import write_embedding_state
 from meho_backplane.settings import get_settings
 
@@ -202,7 +202,7 @@ async def _reembed_table(
         last = rows[-1].id
         pending = rows
         for _attempt in range(_ATTEMPTS):
-            vectors = await service.encode(group.texts_of(pending))
+            vectors = await service.encode([passage_text(t) for t in group.texts_of(pending)])
             changed = await _write_vectors(group, pending, vectors)
             pending = await _read_rows(group, changed) if changed else []
             if not pending:

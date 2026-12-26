@@ -93,6 +93,7 @@ _REST_OTHER_DOORS: dict[tuple[str, str], str] = {
     ("/ui/approvals", "work_ref"): _CONSOLE_FILTER,
     ("/ui/approvals/list", "work_ref"): _CONSOLE_FILTER,
     ("/ui/approvals/in-order", "work_ref"): _CONSOLE_FILTER,
+    ("/ui/approvals/lists", "work_ref"): _CONSOLE_FILTER,
 }
 
 #: The search filters that must use the shared type: (router path, parameter).

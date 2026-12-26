@@ -19,8 +19,7 @@ A built-in profile does not change what the person may do.
 the approval rules. The profile only makes the tool list shorter, so a
 small model keeps more of its context window for the job.
 
-Profiles with a connector list (#6099). With the
-``MCP_PROFILE_CONNECTOR_LISTS`` switch on, an admin can add profiles in
+Profiles with a connector list (#6099). An admin can add profiles in
 ``MCP_CONNECTOR_PROFILES`` (:mod:`meho_backplane.mcp_profile_config`). Such
 a profile also limits what the session may do, on top of the person's
 rules:
@@ -40,6 +39,11 @@ rules:
   whose connector cannot be found (:func:`profile_target_denial`), and
   ``list_targets`` shows only the targets of the profile's connectors.
 
+A profile also covers the MCP resources. A resource names the tools that
+give the same data (``profile_tools`` on its definition), and a session
+lists and reads it only when its profile keeps all of them
+(:func:`profile_admits_resource`).
+
 A login token can carry the profile in the ``mcp_profile`` claim. MEHO then
 takes that token only at ``/mcp?profile=<the same name>``; see
 :mod:`meho_backplane.auth.jwt`.
@@ -47,6 +51,7 @@ takes that token only at ``/mcp?profile=<the same name>``; see
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Final
 
 from meho_backplane.mcp_profile_config import ConnectorProfile
@@ -63,10 +68,12 @@ __all__ = [
     "parse_tool_profile",
     "profile_admits",
     "profile_admits_connector",
+    "profile_admits_resource",
     "profile_connectors",
     "profile_denial",
     "profile_target_denial",
     "target_connector_id",
+    "targets_within_profile",
 ]
 
 #: Read the systems and what the team knows. No preview, no broadcast.
@@ -121,11 +128,8 @@ _MAX_SHOWN_CHARS: Final[int] = 64
 
 
 def _configured_profiles() -> dict[str, ConnectorProfile]:
-    """Return the profiles with a connector list, or none when the switch is off."""
-    settings = get_settings()
-    if not settings.mcp_profile_connector_lists:
-        return {}
-    return settings.mcp_connector_profiles
+    """Return the profiles with a connector list, from ``MCP_CONNECTOR_PROFILES``."""
+    return get_settings().mcp_connector_profiles
 
 
 def _known_profile_names() -> list[str]:
@@ -186,6 +190,22 @@ def profile_admits(profile: str | None, tool_name: str) -> bool:
     if profile is None:
         return True
     return tool_name in _profile_tools(profile)
+
+
+def profile_admits_resource(profile: str | None, tools: tuple[str, ...] | None) -> bool:
+    """Return True when *profile* keeps a resource that belongs to *tools*.
+
+    *tools* are the tools that give the same data as the resource; the
+    profile must keep all of them. An empty tuple is a resource that every
+    known profile keeps. ``None`` is a resource that does not say which
+    tools it belongs to: no profile keeps it, so a forgotten value fails
+    closed. No profile keeps every resource, an unknown profile none.
+    """
+    if profile is None:
+        return True
+    if tools is None or not is_known_profile(profile):
+        return False
+    return all(profile_admits(profile, tool) for tool in tools)
 
 
 def connector_in_families(connector_id: str, families: tuple[str, ...]) -> bool:
@@ -252,10 +272,16 @@ async def target_connector_id(target: Any) -> str | None:
     than one, fits the target.
     """
     # Imported here: the dispatcher imports the policy gate, which imports this module.
-    from meho_backplane.connectors import resolve_connector_or_label
     from meho_backplane.operations._dispatch.connector_step import _restore_saved_ingest_profiles
 
     await _restore_saved_ingest_profiles(target)
+    return _resolved_connector_id(target)
+
+
+def _resolved_connector_id(target: Any) -> str | None:
+    """Ask the resolver for the connector of *target*, without the load of saved ones."""
+    from meho_backplane.connectors import resolve_connector_or_label
+
     cls, _label, _message = resolve_connector_or_label(target)
     if cls is None:
         return None
@@ -277,3 +303,27 @@ async def profile_target_denial(profile: str | None, target: Any) -> str | None:
     if connector_id is None or not connector_in_families(connector_id, families):
         return f"the connector of the target is not in your {profile!r} profile"
     return None
+
+
+async def targets_within_profile[T](profile: str | None, targets: Iterable[T]) -> list[T]:
+    """The *targets* that *profile* allows a call on, in their order.
+
+    The same rule as :func:`profile_target_denial`, for many targets: the
+    saved ingested connectors are loaded once for all of them, not once
+    per target.
+    """
+    rows = list(targets)
+    families = profile_connectors(profile)
+    if families is None or not rows:
+        return rows
+    from meho_backplane.operations._target_connector_limit import (
+        restore_saved_ingest_profiles_for,
+    )
+
+    await restore_saved_ingest_profiles_for(rows)
+    return [
+        target
+        for target in rows
+        if (connector_id := _resolved_connector_id(target)) is not None
+        and connector_in_families(connector_id, families)
+    ]

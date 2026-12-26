@@ -777,31 +777,9 @@ async def test_reader_falls_back_to_legacy_when_dedicated_client_fails() -> None
     assert window is not None and window.stored_rows == 1
 
 
-async def test_writer_gate_off_spills_legacy_key_on_shared_client() -> None:
-    shared, dedicated = _FakeRedis(), _FakeRedis()
-    store = ResultHandleStore(shared, dedicated_client=dedicated, writer_enabled=False)
-    tenant, handle = uuid4(), uuid4()
-
-    stored = await store.spill(
-        tenant_id=tenant,
-        operator_sub="op-a",
-        handle_id=handle,
-        op_id="vault.kv.list",
-        rows=_rows(4),
-        total_rows=4,
-        ttl_seconds=60,
-        max_rows=100,
-    )
-
-    assert stored.stored_rows == 4
-    assert list(shared.store) == [store_module._key(tenant, handle)]
-    assert dedicated.store == {}
-    assert not any(":v2:" in key for key in shared.store)
-
-
-async def test_writer_gate_on_spills_v2_key_on_dedicated_client() -> None:
+async def test_spill_writes_only_the_v2_key_on_the_dedicated_client() -> None:
     shared, dedicated = _FakeRedis(), _InfoRedis()
-    store = ResultHandleStore(shared, dedicated_client=dedicated, writer_enabled=True)
+    store = ResultHandleStore(shared, dedicated_client=dedicated)
     tenant, handle = uuid4(), uuid4()
 
     stored = await store.spill(
@@ -825,9 +803,9 @@ async def test_writer_gate_on_spills_v2_key_on_dedicated_client() -> None:
     assert window is not None and window.stored_rows == 4
 
 
-async def test_writer_gate_on_spills_document_record_to_dedicated_client() -> None:
+async def test_spill_document_writes_only_the_v2_key_on_the_dedicated_client() -> None:
     shared, dedicated = _FakeRedis(), _InfoRedis()
-    store = ResultHandleStore(shared, dedicated_client=dedicated, writer_enabled=True)
+    store = ResultHandleStore(shared, dedicated_client=dedicated)
     tenant, handle = uuid4(), uuid4()
 
     stored = await store.spill_document(
@@ -852,11 +830,10 @@ async def test_result_cache_metrics_are_aggregate_and_logs_carry_no_rows(
     from structlog.testing import capture_logs
 
     shared, dedicated = _FakeRedis(), _InfoRedis()
-    store = ResultHandleStore(shared, dedicated_client=dedicated, writer_enabled=True)
+    store = ResultHandleStore(shared, dedicated_client=dedicated)
     broken = ResultHandleStore(
         _FakeRedis(),  # type: ignore[arg-type]
         dedicated_client=_BrokenRedis(),  # type: ignore[arg-type]
-        writer_enabled=True,
     )
     secret_rows = [{"name": "row-content-must-not-leak", "value": "sensitive-cell"}]
     admitted = {"outcome": "admitted", "namespace": "v2"}
@@ -955,7 +932,7 @@ async def test_full_result_cache_does_not_block_broadcast(
     from meho_backplane.broadcast.rate_limit import enforce_announce_rate_limit
 
     shared, full = _SharedValkey(), _OomRedis()
-    store = ResultHandleStore(shared, dedicated_client=full, writer_enabled=True)
+    store = ResultHandleStore(shared, dedicated_client=full)
     rejected = {"outcome": "rejected", "namespace": "v2"}
     before_rejected = _metric("result_cache_records_total", rejected)
     tenant = uuid4()
@@ -1007,12 +984,11 @@ async def test_full_result_cache_does_not_block_broadcast(
 async def test_get_result_handle_store_reuses_broadcast_client_when_urls_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unset ``RESULT_CACHE_REDIS_URL`` → one shared client, writer gate off."""
+    """Unset ``RESULT_CACHE_REDIS_URL`` → one shared client."""
     import meho_backplane.broadcast.client as broadcast_client
 
     shared = _FakeRedis()
     monkeypatch.delenv("RESULT_CACHE_REDIS_URL", raising=False)
-    monkeypatch.delenv("RESULT_CACHE_WRITER_ENABLED", raising=False)
     monkeypatch.setattr(broadcast_client, "get_broadcast_client", lambda: shared)
     get_settings.cache_clear()
     store_module.reset_result_handle_store_for_testing()
@@ -1020,7 +996,55 @@ async def test_get_result_handle_store_reuses_broadcast_client_when_urls_match(
         store = store_module.get_result_handle_store()
         assert store._client is shared
         assert store._dedicated is shared
-        assert store._writer_enabled is False
+    finally:
+        store_module.reset_result_handle_store_for_testing()
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("value", ["false", "0", "", "not a boolean"])
+async def test_the_old_writer_switch_changes_nothing_without_an_own_store(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """Without an own store, a result goes to the broadcast store under the ``v2`` key.
+
+    Its owner reads it back, and another tenant or another person does not.
+    The memory numbers are for an own store only, so they do not change.
+    """
+    import meho_backplane.broadcast.client as broadcast_client
+
+    shared = _InfoRedis()
+    monkeypatch.delenv("RESULT_CACHE_REDIS_URL", raising=False)
+    monkeypatch.setenv("RESULT_CACHE_WRITER_ENABLED", value)
+    monkeypatch.setattr(broadcast_client, "get_broadcast_client", lambda: shared)
+    get_settings.cache_clear()
+    store_module.reset_result_handle_store_for_testing()
+    store_module.RESULT_CACHE_MEMORY_BYTES.labels(kind="used").set(-1)
+    tenant, handle = uuid4(), uuid4()
+    try:
+        store = store_module.get_result_handle_store()
+        stored = await store.spill(
+            tenant_id=tenant,
+            operator_sub="op-a",
+            handle_id=handle,
+            op_id="vault.kv.list",
+            rows=_rows(4),
+            total_rows=4,
+            ttl_seconds=60,
+            max_rows=100,
+        )
+        assert stored.stored_rows == 4
+        assert list(shared.store) == [store_module._v2_key(tenant, handle)]
+        assert _metric("result_cache_memory_bytes", {"kind": "used"}) == -1
+
+        mine = await store.fetch_rows(tenant_id=tenant, operator_sub="op-a", handle_id=handle)
+        assert mine is not None and [row["i"] for row in mine.rows] == [0, 1, 2, 3]
+        for other_tenant, person in ((uuid4(), "op-a"), (tenant, "op-b")):
+            assert (
+                await store.fetch_rows(
+                    tenant_id=other_tenant, operator_sub=person, handle_id=handle
+                )
+                is None
+            )
     finally:
         store_module.reset_result_handle_store_for_testing()
         get_settings.cache_clear()
@@ -1033,7 +1057,6 @@ async def test_get_result_handle_store_builds_dedicated_client_and_disposes_it(
 
     shared = _FakeRedis()
     monkeypatch.setenv("RESULT_CACHE_REDIS_URL", "redis://result-cache.test:6379/0")
-    monkeypatch.setenv("RESULT_CACHE_WRITER_ENABLED", "true")
     monkeypatch.setattr(broadcast_client, "get_broadcast_client", lambda: shared)
     get_settings.cache_clear()
     store_module.reset_result_handle_store_for_testing()
@@ -1041,7 +1064,6 @@ async def test_get_result_handle_store_builds_dedicated_client_and_disposes_it(
         store = store_module.get_result_handle_store()
         assert store._client is shared
         assert store._dedicated is not shared
-        assert store._writer_enabled is True
         await store_module.dispose_result_handle_store()
         assert store_module._STORE is None
     finally:

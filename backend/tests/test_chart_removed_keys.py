@@ -150,9 +150,14 @@ _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.approvalSignInLevel": ("auto", "approvalSignInLevel"),
     "config.databasePoolTimeout": (30.0, "databasePoolTimeout"),
     "config.freshSignInMaxAgeSeconds": ("900", "freshSignInMaxAgeSeconds"),
+    "config.kbSearchWordHint": ("true", "kbSearchWordHint"),
+    "config.kbWikiFilteredSearch": ("true", "kbWikiFilteredSearch"),
+    "config.kbWikiInterleave": ("true", "kbWikiInterleave"),
     "config.keycloakJwksCacheTtlSeconds": ("300", "keycloakJwksCacheTtlSeconds"),
     "config.keycloakJwtLeewaySeconds": ("30", "keycloakJwtLeewaySeconds"),
     "config.knowledgeUpkeepIntervalSeconds": (604800, "knowledgeUpkeepIntervalSeconds"),
+    "config.mcpProfileConnectorLists": ("true", "mcpProfileConnectorLists"),
+    "config.mcpShortToolTexts": ("true", "mcpShortToolTexts"),
     "config.policy.classification": ("false", "policy"),
     "config.policy.engineShadow": ("false", "policy"),
     "config.policy.approverRouting": ("true", "policy"),
@@ -161,6 +166,7 @@ _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.sessionStore.maxUnpackedBytes": ("67108864", "maxUnpackedBytes"),
     "config.sessionStore.maxUploadBytes": ("26214400", "maxUploadBytes"),
     "config.vaultTimeoutSeconds": ("10.0", "vaultTimeoutSeconds"),
+    "resultCache.writerEnabled": (True, "writerEnabled"),
     "sandboxMode.enabled": (False, "sandboxMode"),
     "sandboxMode.confirmHost": (_HOST, "sandboxMode"),
     "sandboxMode.deleteGrantsFromApi": (True, "sandboxMode"),
@@ -179,12 +185,15 @@ _REMOVED_VARIABLES = (
     "KEYCLOAK_JWKS_CACHE_TTL_SECONDS",
     "KEYCLOAK_JWT_LEEWAY_SECONDS",
     "KNOWLEDGE_UPKEEP_INTERVAL_SECONDS",
+    "MCP_PROFILE_CONNECTOR_LISTS",
+    "MCP_SHORT_TOOL_TEXTS",
     "MEHO_SANDBOX_DELETE_GRANTS_FROM_API",
     "MEHO_SANDBOX_MODE",
     "MEHO_SANDBOX_MODE_CONFIRM",
     "POLICY_APPROVER_ROUTING",
     "POLICY_CLASSIFICATION",
     "POLICY_ENGINE_SHADOW",
+    "RESULT_CACHE_WRITER_ENABLED",
     "SESSION_STORE_MAX_FILES",
     "SESSION_STORE_MAX_UNPACKED_BYTES",
     "SESSION_STORE_MAX_UPLOAD_BYTES",
@@ -247,7 +256,10 @@ def test_the_values_file_and_its_schema_name_no_removed_key() -> None:
         assert "keycloakJwksCacheTtlSeconds" not in text, name
         assert "keycloakJwtLeewaySeconds" not in text, name
         assert "maxOutputTokens" not in text, name
+        assert "mcpProfileConnectorLists" not in text, name
+        assert "mcpShortToolTexts" not in text, name
         assert "vaultTimeoutSeconds" not in text, name
+        assert "writerEnabled" not in text, name
         for variable in _REMOVED_VARIABLES:
             assert variable not in text, (name, variable)
 

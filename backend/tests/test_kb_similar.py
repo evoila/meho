@@ -26,6 +26,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from meho_backplane import answer_limits
 from meho_backplane.api.v1 import kb as kb_api
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.kb.schemas import (
@@ -212,13 +213,8 @@ async def test_same_product_and_version_comes_before_close_meaning() -> None:
     assert filters() == [{"product": "vcenter", "version": "8.0"}, None]
 
 
-@pytest.mark.parametrize("switch", ["false", "true"])
-async def test_search_needs_every_word_with_the_plain_sentences_switch(
-    switch: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_search_needs_every_word() -> None:
     """The check passes ``any_word=False`` and never asks ``kb_any_word``."""
-    monkeypatch.setenv("KB_SEARCH_PLAIN_SENTENCES", switch)
-    get_settings.cache_clear()
     tenant = uuid.uuid4()
     await _seed(tenant, "snapshot-revert")
     mock, _ = _fake_retrieve(tenant, close={"snapshot-revert": 0.93})
@@ -774,7 +770,7 @@ def test_mcp_answer_with_long_texts_stays_small() -> None:
     )
     size = measure_delivered_wire_bytes(_similar_check_payload(check), structured=False)
     assert size < 32 * 1024
-    assert size < get_settings().result_complete_response_wire_max_bytes
+    assert size < answer_limits.COMPLETE_ANSWER_WIRE_BYTES
 
 
 # ---------------------------------------------------------------------------

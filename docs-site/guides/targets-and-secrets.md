@@ -474,6 +474,13 @@ target in such a project fails every dispatch with
 `connector_error: GcpSecretManagerReadError` until the project is
 listed. The same list applies to `gsm:` refs in operation parameters.
 
+### A password kept at a site (`local:`)
+
+For a target that only a satellite runner reaches, the password can stay at
+the site: `secret_ref: local:<name>`. The runner reads the file `<name>` from
+a folder at its site. Central stores the name only and refuses to read it.
+See [Passwords kept at the site](satellite-gateway.md#passwords-kept-at-the-site).
+
 ### Share one secret between targets, or not
 
 MEHO lets two targets name the same `secret_ref`. Use one secret for

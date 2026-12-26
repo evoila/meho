@@ -615,7 +615,7 @@ async def dispatch_composite(
       so audit-tree linkage (``parent_audit_id_var`` contextvar -> the
       real ``audit_log.parent_audit_id`` column) and the
       bounded-recursion guard (``composite_depth_var`` checked against
-      :attr:`~meho_backplane.settings.Settings.composite_max_depth`)
+      :data:`~meho_backplane.operations.composite.MAX_DEPTH`)
       apply automatically. Handlers annotate it against the
       :class:`~meho_backplane.operations.composite.DispatchChild`
       Protocol for static type checking.

@@ -16,6 +16,7 @@ knowledge block.
 
 from __future__ import annotations
 
+import json
 import types
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -221,7 +222,9 @@ async def test_an_mcp_call_with_reveal_secret_is_refused(
     assert response.status_code == 200, response.text
     assert response.headers.get("cache-control") != "no-store"
     await _assert_refused_once(
-        response.json()["result"]["structuredContent"], op_id, agent=kind is PrincipalKind.AGENT
+        json.loads(response.json()["result"]["content"][0]["text"]),
+        op_id,
+        agent=kind is PrincipalKind.AGENT,
     )
 
 
@@ -507,7 +510,7 @@ def _mcp_call(client: TestClient, op_id: str, params: dict[str, Any]) -> dict[st
         },
     )
     assert response.status_code == 200, response.text
-    answer: dict[str, Any] = response.json()["result"]["structuredContent"]
+    answer: dict[str, Any] = json.loads(response.json()["result"]["content"][0]["text"])
     return answer
 
 

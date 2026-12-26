@@ -20,8 +20,7 @@ families a session of the profile may use::
   something.
 
 The value is checked when MEHO starts. A mistake stops the start, so it
-never gives a session more than the admin meant. The profiles count only
-when the ``MCP_PROFILE_CONNECTOR_LISTS`` switch is on; see
+never gives a session more than the admin meant. See
 :mod:`meho_backplane.mcp.profiles`.
 
 This module has no MEHO imports, so :mod:`meho_backplane.settings` can use

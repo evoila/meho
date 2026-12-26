@@ -28,6 +28,7 @@ from typing import Any, Final, Literal
 
 import structlog
 
+from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.schemas import ResultHandle
 from meho_backplane.operations.delivery_budget import (
@@ -36,7 +37,6 @@ from meho_backplane.operations.delivery_budget import (
     with_too_large_line,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = ["COMPLETENESS_SCHEMA", "AnswerLimit", "bounded_answer"]
@@ -323,7 +323,7 @@ async def bounded_answer(
     body = {**envelope, **part}
     found = len(rows)
     answer = _finished(body, "complete", limits_hit, found=found, retained=retained, limits=limits)
-    max_bytes = get_settings().result_complete_response_wire_max_bytes
+    max_bytes = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
     size = measure_delivered_wire_bytes(answer)
     if size <= max_bytes:
         return answer

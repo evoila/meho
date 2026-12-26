@@ -176,7 +176,6 @@ from meho_backplane.agent.toolset_discovery import (
     build_docs_meta_tools,
     build_query_topology_meta_tool,
     build_retrieval_meta_tools,
-    build_search_knowledge_meta_tool,
     build_write_meta_tools,
     keep_allowed_connectors,
 )
@@ -289,9 +288,7 @@ def _active_catalog() -> tuple[MetaToolSpec, ...]:
     ``K8S_APPLY_PREVIEW_DRY_RUN`` on, ``preview_operation`` gets the text that
     names the dry run of ``k8s.apply`` (:func:`_preview_with_k8s_apply_dry_run`).
     With ``TOPOLOGY_ESTATE_GRAPH`` on, ``query_topology`` is built again with
-    the facets the switch adds. With ``KB_WIKI_INTERLEAVE`` or
-    ``KB_SEARCH_WORD_HINT`` on, ``search_knowledge`` is built again with the
-    texts these switches set.
+    the facets the switch adds.
     """
     settings = get_settings()
     op_swap: dict[str, MetaToolSpec] = {spec.name: spec for spec in build_operation_meta_tools()}
@@ -301,9 +298,6 @@ def _active_catalog() -> tuple[MetaToolSpec, ...]:
     if settings.topology_estate_graph:
         query_topology = build_query_topology_meta_tool()
         swap[query_topology.name] = query_topology
-    if settings.kb_wiki_interleave or settings.kb_search_word_hint:
-        search_knowledge = build_search_knowledge_meta_tool()
-        swap[search_knowledge.name] = search_knowledge
     return tuple(
         op_swap[m.name]
         if m.name in op_swap and _is_stock_operation_spec(m)

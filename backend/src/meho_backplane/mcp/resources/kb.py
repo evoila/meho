@@ -282,6 +282,7 @@ register_mcp_resource(
         ),
         mimeType="text/markdown",
         required_role=TenantRole.OPERATOR,
+        profile_tools=("search_knowledge",),
     ),
     handler=_kb_entry_handler,
 )
@@ -310,6 +311,7 @@ register_mcp_resource(
         ),
         mimeType="text/markdown",
         required_role=TenantRole.OPERATOR,
+        profile_tools=("search_knowledge",),
     ),
     handler=_kb_revision_handler,
 )
@@ -329,6 +331,7 @@ register_mcp_resource(
         ),
         mimeType="application/json",
         required_role=TenantRole.OPERATOR,
+        profile_tools=("search_knowledge",),
     ),
     handler=_kb_revisions_handler,
 )

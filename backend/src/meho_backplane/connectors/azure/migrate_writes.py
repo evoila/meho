@@ -31,7 +31,7 @@ import asyncio
 import hashlib
 import json
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -51,7 +51,6 @@ from meho_backplane.connectors.azure._errors import (
 from meho_backplane.connectors.azure._http import retry_after_seconds, send
 from meho_backplane.connectors.azure._paths import (
     MIGRATE_API_VERSION,
-    MIGRATE_ASSESSMENT_PATH,
     MIGRATE_ASSESSMENT_WRITE_PATH,
     MIGRATE_GROUP_PATH,
     MIGRATE_GROUP_UPDATE_MACHINES_PATH,
@@ -62,7 +61,6 @@ from meho_backplane.connectors.azure._polling import (
     operation_reference,
     wait_for_operation,
 )
-from meho_backplane.connectors.azure.migrate_reads import read_assessment
 from meho_backplane.connectors.azure.migrate_rows import (
     assessment_row,
     group_row,
@@ -85,12 +83,14 @@ __all__ = [
     "arm_write",
     "assessment_body",
     "assessment_create_impl",
+    "create_and_follow",
     "group_create_impl",
     "group_update_impl",
     "lock_key",
     "poll_error_text",
     "poll_until",
     "provisioning_state",
+    "status_in",
     "wait_until_provisioned",
 ]
 
@@ -617,13 +617,26 @@ _SETTING_NAMES: Final[Mapping[str, str]] = {
     "azureLocation": "region",
     "currency": "currency",
     "sizingCriterion": "sizing",
+    "sizingCriteria": "sizing",
     "reservedInstance": "pricing",
+    "reservedInstanceForVm": "pricing",
+    "savingsOptions": "pricing",
     "azureHybridUseBenefit": "hybrid_benefit",
+    "osLicense": "hybrid_benefit",
+    "sqlServerLicense": "hybrid_benefit",
     "scalingFactor": "comfort_factor",
+    "nodeTypes": "node_types",
+    "serverGroupId": "group",
 }
 
 
 def _same_setting(have: object, want: object) -> bool:
+    if isinstance(want, list):
+        return (
+            isinstance(have, list)
+            and all(isinstance(item, str) for item in have)
+            and {item.casefold() for item in have} == {item.casefold() for item in want}
+        )
     if isinstance(want, float):
         return (
             isinstance(have, int | float)
@@ -633,33 +646,42 @@ def _same_setting(have: object, want: object) -> bool:
     return isinstance(have, str) and have.casefold() == str(want).casefold()
 
 
-def _differences(existing: Mapping[str, Any], body: Mapping[str, Any]) -> list[str]:
+def _settings(want: Mapping[str, Any], have: object) -> Iterator[tuple[str, object, object]]:
+    """Each setting of *want*, also inside a nested block, with the value in *have*."""
+    for field, value in want.items():
+        found = have.get(field) if isinstance(have, Mapping) else None
+        if isinstance(value, Mapping):
+            yield from _settings(value, found)
+        else:
+            yield field, value, found
+
+
+def _differences(existing: object, body: Mapping[str, Any]) -> list[str]:
     """The settings of an existing assessment that differ from the wanted body.
 
     Every setting the body sends is compared with Azure's own field, so an
     assessment with another offer, percentile or time range never counts
     as the same.
     """
-    raw = existing.get("properties")
-    have: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
-    return [
+    names = [
         _SETTING_NAMES.get(field, field)
-        for field, want in body["properties"].items()
-        if not _same_setting(have.get(field), want)
+        for field, want, have in _settings(body, existing)
+        if not _same_setting(have, want)
     ]
+    return list(dict.fromkeys(names))
 
 
 async def _existing_assessment(
     connector: AzureConnector,
     operator: Operator,
     target: AzureTargetLike,
-    names: Mapping[str, str],
+    resource_id: str,
 ) -> dict[str, Any] | None:
     """Azure's own answer for the assessment, or ``None`` when there is none."""
     try:
         return await connector.arm_get(
             target,
-            _paths(target, MIGRATE_ASSESSMENT_PATH, names),
+            resource_id,
             operator=operator,
             api_version=MIGRATE_API_VERSION,
         )
@@ -667,22 +689,23 @@ async def _existing_assessment(
         return None
 
 
-def _status_in(row: Mapping[str, Any] | None, statuses: frozenset[str]) -> bool:
+def status_in(row: Mapping[str, Any] | None, statuses: frozenset[str]) -> bool:
     status = row.get("status") if row else None
     return isinstance(status, str) and status.casefold() in statuses
 
 
 def _is_final(row: Mapping[str, Any]) -> bool:
     """True when the assessment's numbers do not change by themselves any more."""
-    return _status_in(row, ASSESSMENT_COMPUTED_STATUSES | ASSESSMENT_FAILED_STATUSES)
+    return status_in(row, ASSESSMENT_COMPUTED_STATUSES | ASSESSMENT_FAILED_STATUSES)
 
 
 async def _create_or_check(
     connector: AzureConnector,
     operator: Operator,
     target: AzureTargetLike,
-    names: Mapping[str, str],
+    resource_id: str,
     body: dict[str, Any],
+    name: str,
 ) -> tuple[dict[str, Any] | None, WriteOutcome | None]:
     """Make the assessment when it is missing, or check the settings of the one there.
 
@@ -691,7 +714,6 @@ async def _create_or_check(
     (a second ``PUT`` would change the first one's settings). Returns
     Azure's answer for an existing assessment, or the outcome of the ``PUT``.
     """
-    resource_id = _paths(target, MIGRATE_ASSESSMENT_PATH, names)
     async with advisory_lock(
         lock_key("assessment", resource_id),
         subsystem="azure_migrate_assessment",
@@ -700,20 +722,20 @@ async def _create_or_check(
         if not locked:
             raise AzureConflictError(
                 f"Azure target {target.name!r}: another call is still making assessment "
-                f"{names['assessment']!r}. MEHO sent nothing.",
+                f"{name!r}. MEHO sent nothing.",
                 http_status=409,
                 azure_error_code=None,
                 azure_message=None,
                 remediation="Send the same call again in a few minutes.",
             )
-        existing = await _existing_assessment(connector, operator, target, names)
+        existing = await _existing_assessment(connector, operator, target, resource_id)
         if existing is not None:
             differs = _differences(existing, body)
             if differs:
                 raise ValueError(
-                    f"Assessment {names['assessment']!r} already exists in group "
-                    f"{names['group']!r} with other settings ({', '.join(differs)}). MEHO "
-                    "did not change it. Use a new assessment name."
+                    f"Assessment {name!r} already exists with other settings "
+                    f"({', '.join(differs)}). MEHO did not change it. Use a new assessment "
+                    "name."
                 )
             return existing, None
         outcome = await arm_write(
@@ -721,13 +743,65 @@ async def _create_or_check(
             operator,
             target,
             "PUT",
-            _paths(target, MIGRATE_ASSESSMENT_WRITE_PATH, names),
+            resource_id,
             MIGRATE_API_VERSION,
             body,
             resource_id=resource_id,
             repeatable=True,
         )
         return None, outcome
+
+
+async def create_and_follow(
+    connector: AzureConnector,
+    operator: Operator,
+    target: AzureTargetLike,
+    resource_id: str,
+    body: dict[str, Any],
+    *,
+    name: str,
+    to_row: Callable[[Mapping[str, Any]], dict[str, Any]],
+    read_op: str,
+) -> dict[str, Any]:
+    """Make the assessment *resource_id* when it is missing, and read it until it is computed.
+
+    An assessment of this name that already has the same settings is not sent
+    again: its computation is followed. One with other settings is refused,
+    so a retry or a second caller never changes an assessment someone else
+    reads. *to_row* turns Azure's answer into the row of the result;
+    *read_op* is the operation to call when the assessment could not be read.
+    """
+    existing, outcome = await _create_or_check(connector, operator, target, resource_id, body, name)
+
+    async def read() -> dict[str, Any]:
+        payload: object = await connector.arm_get(
+            target, resource_id, operator=operator, api_version=MIGRATE_API_VERSION
+        )
+        return to_row(payload if isinstance(payload, Mapping) else {})
+
+    errors: list[str] = []
+    if outcome is not None and outcome.poll_error:
+        errors.append(outcome.poll_error)
+    row = None if existing is None else to_row(existing)
+    try:
+        polled, _ = await poll_until(read, _is_final)
+        row = polled
+    except POLL_ERRORS as exc:
+        errors.append(
+            f"The assessment was sent but could not be read: {poll_error_text(exc)} "
+            f"Call {read_op} to see where it stands."
+        )
+    return {
+        "state": "existing" if existing is not None else "created",
+        "done": status_in(row, ASSESSMENT_COMPUTED_STATUSES),
+        "failed": status_in(row, ASSESSMENT_FAILED_STATUSES),
+        "status": row.get("status") if row else None,
+        "machine_count": row.get("machine_count") if row else None,
+        "readiness_summary": row.get("readiness_summary", {}) if row else {},
+        "assessment": row,
+        "operation": outcome.operation if outcome is not None else None,
+        "poll_error": " ".join(errors) or None,
+    }
 
 
 async def assessment_create_impl(
@@ -738,12 +812,9 @@ async def assessment_create_impl(
 ) -> dict[str, Any]:
     """``azure.migrate.assessment.create``: make an Azure VM assessment and follow it.
 
-    An assessment of this name that already has the same settings is not sent
-    again: its computation is followed. One with other settings is refused,
-    so a retry or a second caller never changes an assessment someone else
-    reads. Reads the assessment until Azure has computed it, until Azure says
-    it cannot (``failed``), or until MEHO's wait is over (``done`` is false
-    then).
+    Reads the assessment until Azure has computed it, until Azure says it
+    cannot (``failed``), or until MEHO's wait is over (``done`` is false
+    then). :func:`create_and_follow` says what a repeated call does.
     """
     names = {
         **project_params(params),
@@ -751,29 +822,13 @@ async def assessment_create_impl(
         "assessment": migrate_name_param(params, "assessment"),
     }
     body = assessment_body(params)
-    existing, outcome = await _create_or_check(connector, operator, target, names, body)
-    errors: list[str] = []
-    if outcome is not None and outcome.poll_error:
-        errors.append(outcome.poll_error)
-    row = None if existing is None else assessment_row(existing, group=names["group"])
-    try:
-        polled, _ = await poll_until(
-            lambda: read_assessment(connector, operator, target, names), _is_final
-        )
-        row = polled
-    except POLL_ERRORS as exc:
-        errors.append(
-            f"The assessment was sent but could not be read: {poll_error_text(exc)} "
-            "Call azure.migrate.assessment.list to see where it stands."
-        )
-    return {
-        "state": "existing" if existing is not None else "created",
-        "done": _status_in(row, ASSESSMENT_COMPUTED_STATUSES),
-        "failed": _status_in(row, ASSESSMENT_FAILED_STATUSES),
-        "status": row.get("status") if row else None,
-        "machine_count": row.get("machine_count") if row else None,
-        "readiness_summary": row.get("readiness_summary") if row else {},
-        "assessment": row,
-        "operation": outcome.operation if outcome is not None else None,
-        "poll_error": " ".join(errors) or None,
-    }
+    return await create_and_follow(
+        connector,
+        operator,
+        target,
+        _paths(target, MIGRATE_ASSESSMENT_WRITE_PATH, names),
+        body,
+        name=names["assessment"],
+        to_row=lambda item: assessment_row(item, group=names["group"]),
+        read_op="azure.migrate.assessment.list",
+    )

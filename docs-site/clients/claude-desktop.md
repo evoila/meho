@@ -403,7 +403,8 @@ discovery — is a standing limitation** with no fix yet.
   client-side with "Tool execution failed" while the server logs a clean
   `200` and writes its audit row. `meho_status` — which declares no
   schema — is unaffected. Pin a build carrying the fix (merged after
-  v0.27.0); on it, `list_targets` returns and renders in a conversation.
+  v0.27.0; since v0.53.0 no tool declares a schema to the client); on it,
+  `list_targets` returns and renders in a conversation.
 
 ### `meho://` resources are not discoverable through the shim
 

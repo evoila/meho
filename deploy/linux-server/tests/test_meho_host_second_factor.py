@@ -70,6 +70,22 @@ class ResetSecondFactorTests(HostTestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn(self.exec_line("admin", by="alice"), self.host.calls().splitlines())
 
+    def test_passkeys_is_passed_to_the_core(self) -> None:
+        result = self.host.run("reset-second-factor", "--passkeys", "admin")
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        line = self.exec_line("admin").replace(" -- admin", " --passkeys -- admin")
+        self.assertIn(line, self.host.calls().splitlines())
+
+    def test_passkeys_not_root_changes_nothing_and_names_the_same_command(self) -> None:
+        self.host.answer("uid", "1000")
+
+        result = self.host.run("reset-second-factor", "--passkeys", "admin")
+
+        self.assertEqual(2, result.returncode, self.output(result))
+        self.assertIn("sudo meho-host reset-second-factor --passkeys admin", result.stderr)
+        self.assertNotIn("kubectl", self.host.calls())
+
     def test_not_root_changes_nothing_and_exits_2(self) -> None:
         self.host.answer("uid", "1000")
 
@@ -102,7 +118,17 @@ class ResetSecondFactorTests(HostTestCase):
         self.assertIn("safe to run twice", result.stderr)
 
     def test_wrong_usage_exits_2(self) -> None:
-        for args in ((), ("a", "b"), ("",), ("--all",)):
+        for args in (
+            (),
+            ("a", "b"),
+            ("",),
+            ("--all",),
+            ("--passkeys",),
+            ("--passkeys", ""),
+            ("--passkeys", "a", "b"),
+            ("--passkeys", "--passkeys"),
+            ("a", "--passkeys"),
+        ):
             with self.subTest(args=args):
                 result = self.host.run("reset-second-factor", *args)
                 self.assert_usage_error(result, "reset-second-factor takes one user name")
@@ -113,3 +139,4 @@ class ResetSecondFactorTests(HostTestCase):
 
         self.assertEqual(0, result.returncode)
         self.assertIn("reset-second-factor <user>", result.stdout)
+        self.assertIn("reset-second-factor --passkeys <user>", result.stdout)

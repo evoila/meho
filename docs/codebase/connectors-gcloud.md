@@ -29,9 +29,9 @@ refused before any token is built. This is not a soft warning — it raises
 Nine read-only ops registered via `register_gcloud_typed_operations()`
 at lifespan startup (eight from G3.7-T5 #848; the ninth,
 `gcloud.iam.service_account_keys.list`, added by #2846). These nine have
-`safety_level="safe"` and `requires_approval=False`. Nine more ops for
-workload identity pools and service-account policies are described in
-the next two sections. They land in the
+`safety_level="safe"` and `requires_approval=False`. Fourteen more ops for
+workload identity pools, service-account policies and backup buckets are
+described in the sections below. All 23 land in the
 `endpoint_descriptor` table under `connector_id="gcloud-rest-1.0"`.
 
 | Op ID | API surface | HTTP verb | Notes |
@@ -230,6 +230,7 @@ with `gcloud`, which left no MEHO approval and no audit row.
 | `gcloud.storage.buckets.update_settings` | `GET`, then `PATCH /storage/v1/b/<bucket>?ifMetagenerationMatch=<n>` | dangerous (a person must approve) |
 | `gcloud.storage.buckets.read` | `GET /b/<bucket>` and `GET /b/<bucket>/iam` | safe |
 | `gcloud.storage.buckets.access.add` | `GET /b/<bucket>`, `GET .../iam`, add one member, `PUT .../iam` with the read `etag` | dangerous (a person must approve) |
+| `gcloud.storage.buckets.access.remove` | the same calls, take one member out | dangerous (a person must approve) |
 | `gcloud.iam.service_accounts.create` | `POST /v1/projects/<id>/serviceAccounts` | dangerous (a person must approve) |
 
 Source: metadata in `ops_backup_bucket.py` (`BACKUP_BUCKET_OPS`, appended
@@ -247,8 +248,8 @@ How they behave:
 - **Name already used.** Bucket names are global. On `409` the create fails
   with a clear message and changes nothing. A bucket in another project
   cannot be read, so MEHO does not guess who owns it.
-- **Only buckets of the target's project.** Read, settings update and
-  access add first read the bucket and the target's project
+- **Only buckets of the target's project.** Read, settings update, access
+  add and access remove first read the bucket and the target's project
   (`GET cloudresourcemanager/v1/projects/<id>`). When the bucket's
   `projectNumber` is not the project's number, or either is missing, the
   call fails before it shows or changes anything. The account MEHO uses
@@ -269,6 +270,14 @@ How they behave:
   member already there sends nothing (`added: false`). A stale etag (`409`
   or `412`) raises `GcloudPolicyChangedError` without a retry. `allUsers`,
   `allAuthenticatedUsers` and `deleted:` members are refused.
+- **Access remove** is the way back from an access add. It takes the member
+  out of the binding without a condition, with the same `etag` rule. A member
+  that is not there sends nothing (`removed: false`). It refuses the members
+  the add refuses, a member that holds the role only through a condition, and
+  the service account MEHO signs in with for the target. When a condition
+  still gives the member the role, `still_has_role_with_condition` is true.
+  MEHO cannot see whether its own login gets access through a group, so the
+  op's text warns about that.
 - **Service account create** makes no key. An ID that exists (`409`) shows
   that account (`already_existed: true`).
 - **No check before approval yet.** These ops have no permission check that
@@ -290,9 +299,9 @@ on a sandbox project follows in a separate Task.
   `op_id`, `handler_attr`, `summary`, `description`, `parameter_schema`,
   `response_schema`, `group_key`, `tags`, `safety_level`,
   `requires_approval`, `llm_instructions`.
-- **`GCLOUD_OPS`** (`ops.py`) — tuple of all 18 `GcloudOp` entries (the
-  nine in `ops.py` plus `WORKLOAD_IDENTITY_OPS` and
-  `WORKLOAD_IDENTITY_WRITE_OPS`).
+- **`GCLOUD_OPS`** (`ops.py`) — tuple of all 23 `GcloudOp` entries (the
+  nine in `ops.py` plus `WORKLOAD_IDENTITY_OPS`,
+  `WORKLOAD_IDENTITY_WRITE_OPS` and `BACKUP_BUCKET_OPS`).
   `register_gcloud_typed_operations()` walks this tuple.
 - **`GcloudTargetLike`** (`session.py`) — runtime-checkable Protocol
   capturing the minimum target shape the connector reads: `name`,
@@ -422,8 +431,7 @@ GCP REST APIs return HTTP 401 when a bearer token has expired.
 ### Bounded answers and paging
 
 Every GET in `_get_json_abs` reads the answer with the shared byte cap
-(`_read_capped_json_response`, `MEHO_CONNECTOR_MAX_RESPONSE_BYTES`, 100 MiB
-by default). Changes go through `HttpConnector._send_traced`, which uses the
+(`_read_capped_json_response`, 100 MiB, fixed). Changes go through `HttpConnector._send_traced`, which uses the
 same capped read. An answer over the cap raises `ResponseTooLargeError`;
 `probe()` and `fingerprint()` show it as not reachable. A body that is
 valid JSON but not a JSON object (`[]`, `null`, a string, a number) raises
@@ -500,9 +508,10 @@ is required and threaded to `_ensure_token` for the SA-JSON-key gate.
 
 ## CLI verbs (G3.7-T6 #851)
 
-The eight G3.7-T5 ops are reachable via `meho gcloud …`. The other ten ops
-(`gcloud.iam.service_account_keys.list` and the nine workload identity and
-service-account policy ops) have no `meho gcloud` verb; run them with
+The eight G3.7-T5 ops are reachable via `meho gcloud …`. The other fifteen
+ops (`gcloud.iam.service_account_keys.list`, the nine workload identity and
+service-account policy ops, and the five backup bucket ops) have no
+`meho gcloud` verb; run them with
 `call_operation`. Source: `cli/internal/cmd/gcloud/`.
 
 | File | Commands |
@@ -545,7 +554,7 @@ Key tests:
 | `test_gcloud_e2e_iam_service_account_keys_list_requires_email` | Missing/blank `service_account_email` raises before any HTTP call |
 | `test_gcloud_e2e_iam_service_account_keys_list_forwards_key_types_filter` | `key_types` → repeated `keyTypes[]` query filter |
 | `test_gcloud_e2e_audit_params_hash_field_present_in_all_ops` | All 9 handlers return non-None results |
-| `test_gcloud_e2e_all_ops_have_op_id_registered` | All 18 op IDs in `GCLOUD_OPS`, handler methods exist |
+| `test_gcloud_e2e_all_ops_have_op_id_registered` | All 24 op IDs in `GCLOUD_OPS`, handler methods exist |
 | `test_gcloud_live_integration_about` _(gated)_ | Live GCP probe; skips unless `CI_GCLOUD_CREDENTIALS_PRESENT=1` |
 | `test_gcloud_live_integration_all_9_ops_return_ok_status` _(gated)_ | Live 9-ops sweep |
 

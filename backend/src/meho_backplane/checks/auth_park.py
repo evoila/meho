@@ -6,8 +6,8 @@
 When the credential of a target is no longer valid, every evaluation starts
 a new login that fails. So the runner counts the evaluations in a row that
 ended with a refused login (``connector_auth_failed``). At the limit
-(``SENSOR_AUTH_FAILURE_PARK_THRESHOLD``, default 3) it pauses the Sensor
-with ``status_reason='auth_failed:ConnectorAuthError'`` and stops calling the
+(:data:`AUTH_FAILURE_LIMIT`) it pauses the Sensor with
+``status_reason='auth_failed:ConnectorAuthError'`` and stops calling the
 target.
 
 Only an evaluation whose call to the target succeeded sets the count back
@@ -20,6 +20,7 @@ count back to 0 as well.
 from __future__ import annotations
 
 import uuid
+from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,10 +28,15 @@ from meho_backplane.db.models import Sensor, SensorStatus
 
 __all__ = [
     "AUTH_FAILED_ERROR_CODE",
+    "AUTH_FAILURE_LIMIT",
     "AUTH_PARK_REASON",
     "RESUMED_AFTER_REFUSED_SIGN_IN_KEY",
     "count_auth_outcome",
 ]
+
+#: How many refused logins in a row pause a Sensor. Fixed, so a login that is
+#: no longer valid is not tried on every tick.
+AUTH_FAILURE_LIMIT: Final[int] = 3
 
 #: The error code the dispatcher gives to a refused login.
 AUTH_FAILED_ERROR_CODE = "connector_auth_failed"
@@ -50,7 +56,6 @@ async def count_auth_outcome(
     *,
     auth_failed: bool,
     dispatch_ok: bool,
-    threshold: int,
 ) -> bool:
     """Count one evaluation result. Return ``True`` when this one paused the Sensor.
 
@@ -68,7 +73,7 @@ async def count_auth_outcome(
             row.auth_failure_count = 0
         return False
     row.auth_failure_count += 1
-    if row.auth_failure_count < threshold:
+    if row.auth_failure_count < AUTH_FAILURE_LIMIT:
         return False
     row.status = SensorStatus.PAUSED.value
     row.status_reason = AUTH_PARK_REASON

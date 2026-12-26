@@ -787,8 +787,7 @@ lines. The **Backfill** item below adds the lines for them.
    upgrade."** so open MCP sessions refresh their tool list. Apply the
    **connector ship-state rubric** — a connector line must state its
    *exact* state (skeleton / dispatch+catalog / loader-wired /
-   production), never the next state up
-   ([`docs/codebase/connector-release-readiness.md`](codebase/connector-release-readiness.md)).
+   production), never the next state up.
 
 3. **Roll.** Move every `[Unreleased]` bullet that ships in this release
    under a new `## [X.Y.Z] - YYYY-MM-DD` heading; leave a fresh empty

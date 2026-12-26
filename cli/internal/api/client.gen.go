@@ -51,6 +51,15 @@ const (
 	ApprovalExpiredReasonReleaseChanged ApprovalExpiredReason = "release_changed"
 )
 
+// Defines values for ApprovalListRunViewState.
+const (
+	ApprovalListRunViewStateDone    ApprovalListRunViewState = "done"
+	ApprovalListRunViewStateEnded   ApprovalListRunViewState = "ended"
+	ApprovalListRunViewStateRunning ApprovalListRunViewState = "running"
+	ApprovalListRunViewStateStopped ApprovalListRunViewState = "stopped"
+	ApprovalListRunViewStateWaiting ApprovalListRunViewState = "waiting"
+)
+
 // Defines values for ApprovalRequestStatus.
 const (
 	ApprovalRequestStatusApproved  ApprovalRequestStatus = "approved"
@@ -2283,6 +2292,88 @@ type AggregateFunc string
 //     “expired“ row with “decided_at < expires_at“ is this case.
 type ApprovalExpiredReason string
 
+// ApprovalListBody POST body: the steps of the list, as a change ticket or as request ids.
+type ApprovalListBody struct {
+	// Exclude Waiting requests of the change to leave out. Only with work_ref.
+	Exclude *[]openapi_types.UUID `json:"exclude,omitempty"`
+
+	// Ids The requests of the list. All must belong to one change ticket.
+	Ids *[]openapi_types.UUID `json:"ids"`
+
+	// WorkRef The change ticket. The list has its waiting requests, oldest first, up to APPROVAL_BATCH_MAX_LINES. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused.
+	WorkRef *string `json:"work_ref"`
+}
+
+// ApprovalListGroupView The steps with the same operation, target, risk level and kind of removed object.
+type ApprovalListGroupView struct {
+	ConnectorId string `json:"connector_id"`
+	Count       int    `json:"count"`
+	OpId        string `json:"op_id"`
+
+	// Removes What the previews say is removed, for example vm.
+	Removes   *string `json:"removes"`
+	RiskLevel string  `json:"risk_level"`
+	Target    *string `json:"target"`
+}
+
+// ApprovalListLineView One step of the list.
+type ApprovalListLineView struct {
+	ApprovalRequestId openapi_types.UUID `json:"approval_request_id"`
+	ConnectorId       string             `json:"connector_id"`
+	OpId              string             `json:"op_id"`
+	Position          int                `json:"position"`
+	RiskLevel         string             `json:"risk_level"`
+	Target            *string            `json:"target"`
+}
+
+// ApprovalListLinkView Response for “POST /api/v1/approvals/lists“.
+type ApprovalListLinkView struct {
+	// Destructive How many steps delete something. With any, only a phone can approve the list.
+	Destructive int `json:"destructive"`
+
+	// ExpiresInSeconds How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS).
+	ExpiresInSeconds int                    `json:"expires_in_seconds"`
+	Lines            []ApprovalListLineView `json:"lines"`
+
+	// ListHash SHA-256 over the steps and the summary.
+	ListHash string             `json:"list_hash"`
+	ListId   openapi_types.UUID `json:"list_id"`
+
+	// MatchCode The 6 characters the console page shows for this list.
+	MatchCode string `json:"match_code"`
+
+	// MoreWaiting Waiting steps of the change that did not fit into this list.
+	MoreWaiting int                     `json:"more_waiting"`
+	Summary     []ApprovalListGroupView `json:"summary"`
+
+	// TouchUrl The path of the console page of the list, on the same server.
+	TouchUrl string `json:"touch_url"`
+	WorkRef  string `json:"work_ref"`
+}
+
+// ApprovalListRunView Response for “GET /api/v1/approvals/lists/{list_id}“.
+type ApprovalListRunView struct {
+	Detail *string                `json:"detail"`
+	Lines  []ApprovalListStepView `json:"lines"`
+	ListId openapi_types.UUID     `json:"list_id"`
+
+	// State waiting: no touch yet. ended: the link was not used in time. running, done: the steps run, or all ran OK. stopped: see stopped_at and detail; the steps after it were not approved.
+	State     ApprovalListRunViewState `json:"state"`
+	StoppedAt *int                     `json:"stopped_at"`
+}
+
+// ApprovalListRunViewState waiting: no touch yet. ended: the link was not used in time. running, done: the steps run, or all ran OK. stopped: see stopped_at and detail; the steps after it were not approved.
+type ApprovalListRunViewState string
+
+// ApprovalListStepView How one step of the list stands now.
+type ApprovalListStepView struct {
+	ApprovalRequestId openapi_types.UUID `json:"approval_request_id"`
+	OpId              string             `json:"op_id"`
+	Position          int                `json:"position"`
+	ResultState       *string            `json:"result_state"`
+	Status            string             `json:"status"`
+}
+
 // ApprovalRequestStatus Closed lifecycle status of an :class:`ApprovalRequest`.
 //
 // Initiative #803 (G11.2 Agent permission model), Task #817 (T4). The
@@ -4157,9 +4248,6 @@ type BodyUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdReviewOperatio
 	CustomDescription *string `json:"custom_description"`
 	IsEnabled         *string `json:"is_enabled"`
 	OpId              string  `json:"op_id"`
-	Reason            *string `json:"reason"`
-	RequiresApproval  *string `json:"requires_approval"`
-	SafetyLevel       *string `json:"safety_level"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
 	//
@@ -8099,6 +8187,11 @@ type HealthCounts struct {
 // (:class:`OperationCatalogStatus`). The “None“ default keeps older
 // response decoders working; the handler always fills it.
 //
+// “otel_export“ is the state of the export of audit events to an
+// OpenTelemetry collector (:class:`OtelExportStatus`). The “None“
+// default keeps older response decoders working; the handler always
+// fills it.
+//
 // “agent_model_spend“ (#5771) says whether the spend limits count the
 // cost of runs on the default agent model (:class:`AgentModelSpend`).
 // The “None“ default keeps older response decoders working; the
@@ -8223,7 +8316,18 @@ type HealthResponse struct {
 	// role of the run that every check uses (#5773). The person's own
 	// login groups may give a higher role, but the agent never gets it.
 	Operator OperatorIdentity `json:"operator"`
-	Pairings *[]PairingHealth `json:"pairings,omitempty"`
+
+	// OtelExport The state of the copy of audit events to an OpenTelemetry collector.
+	//
+	// ``state`` is ``off``, ``starting`` (no answer of the collector yet),
+	// ``ok`` or ``failing``. ``problems`` names the kind of the last failure by
+	// signal, for example ``{"logs": "http_401"}``; never the address, the
+	// token or text of the collector. The counts of waiting and lost events
+	// cover all tenants, so they are only on ``/ready`` and ``/metrics``,
+	// behind the metrics token. A failing export changes no readiness verdict
+	// and loses no audit row.
+	OtelExport *OtelExportStatus `json:"otel_export,omitempty"`
+	Pairings   *[]PairingHealth  `json:"pairings,omitempty"`
 
 	// Readiness The ``/ready`` verdict and its checks (#4830).
 	//
@@ -10094,6 +10198,20 @@ type OrderBy struct {
 
 // OrderByDirection Sort direction.
 type OrderByDirection string
+
+// OtelExportStatus The state of the copy of audit events to an OpenTelemetry collector.
+//
+// “state“ is “off“, “starting“ (no answer of the collector yet),
+// “ok“ or “failing“. “problems“ names the kind of the last failure by
+// signal, for example “{"logs": "http_401"}“; never the address, the
+// token or text of the collector. The counts of waiting and lost events
+// cover all tenants, so they are only on “/ready“ and “/metrics“,
+// behind the metrics token. A failing export changes no readiness verdict
+// and loses no audit row.
+type OtelExportStatus struct {
+	Problems *map[string]string `json:"problems,omitempty"`
+	State    string             `json:"state"`
+}
 
 // OtherNode The end of a listed edge that is not on this page.
 type OtherNode struct {
@@ -14773,6 +14891,7 @@ type UISessionContext struct {
 	DisplayName     *string                 `json:"display_name"`
 	OperatorSub     string                  `json:"operator_sub"`
 	SessionId       openapi_types.UUID      `json:"session_id"`
+	SessionKind     *string                 `json:"session_kind,omitempty"`
 	TenantChosen    *bool                   `json:"tenant_chosen,omitempty"`
 	TenantId        openapi_types.UUID      `json:"tenant_id"`
 	TenantName      *string                 `json:"tenant_name"`
@@ -15409,7 +15528,7 @@ type ListApprovalsApiV1ApprovalsGetParams struct {
 	// Order Sort by creation time. 'newest' (default) lists the newest request first; 'oldest' lists the oldest first, which is the order a chain of requests under one change ticket was sent in.
 	Order *ListApprovalsApiV1ApprovalsGetParamsOrder `form:"order,omitempty" json:"order,omitempty"`
 
-	// OutcomeUnknown List only approved requests whose outcome MEHO does not know and that nobody marked as checked: the result says 'uncertain', or the latest run started more than APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES (default 15) ago and stored no result. When true, 'status' is ignored. Defaults to false.
+	// OutcomeUnknown List only approved requests whose outcome MEHO does not know and that nobody marked as checked: the result says 'uncertain', or the latest run started more than 15 minutes ago and stored no result. When true, 'status' is ignored. Defaults to false.
 	OutcomeUnknown *bool   `form:"outcome_unknown,omitempty" json:"outcome_unknown,omitempty"`
 	Authorization  *string `json:"authorization,omitempty"`
 }
@@ -15448,6 +15567,16 @@ type UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchParams struc
 
 // SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams defines parameters for SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost.
 type SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// MakeApprovalListLinkApiV1ApprovalsListsPostParams defines parameters for MakeApprovalListLinkApiV1ApprovalsListsPost.
+type MakeApprovalListLinkApiV1ApprovalsListsPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ShowApprovalListApiV1ApprovalsListsListIdGetParams defines parameters for ShowApprovalListApiV1ApprovalsListsListIdGet.
+type ShowApprovalListApiV1ApprovalsListsListIdGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -17555,6 +17684,9 @@ type CreateChatopsChannelApiV1ApprovalsChatopsChannelsPostJSONRequestBody = Chat
 
 // UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody defines body for UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch for application/json ContentType.
 type UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatchJSONRequestBody = ChatopsChannelUpdate
+
+// MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody defines body for MakeApprovalListLinkApiV1ApprovalsListsPost for application/json ContentType.
+type MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody = ApprovalListBody
 
 // ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePostJSONRequestBody defines body for ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePost for application/json ContentType.
 type ApproveApprovalRequestApiV1ApprovalsRequestIdApprovePostJSONRequestBody = ApproveRequestBody
@@ -21138,6 +21270,14 @@ type ClientInterface interface {
 	// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost request
 	SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// MakeApprovalListLinkApiV1ApprovalsListsPostWithBody request with any body
+	MakeApprovalListLinkApiV1ApprovalsListsPostWithBody(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	MakeApprovalListLinkApiV1ApprovalsListsPost(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ShowApprovalListApiV1ApprovalsListsListIdGet request
+	ShowApprovalListApiV1ApprovalsListsListIdGet(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetApprovalRequestApiV1ApprovalsRequestIdGet request
 	GetApprovalRequestApiV1ApprovalsRequestIdGet(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -23678,6 +23818,42 @@ func (c *Client) UpdateChatopsChannelApiV1ApprovalsChatopsChannelsChannelIdPatch
 
 func (c *Client) SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPost(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRequest(c.Server, channelId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MakeApprovalListLinkApiV1ApprovalsListsPostWithBody(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) MakeApprovalListLinkApiV1ApprovalsListsPost(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMakeApprovalListLinkApiV1ApprovalsListsPostRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ShowApprovalListApiV1ApprovalsListsListIdGet(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewShowApprovalListApiV1ApprovalsListsListIdGetRequest(c.Server, listId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -34671,6 +34847,110 @@ func NewSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRequ
 	}
 
 	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewMakeApprovalListLinkApiV1ApprovalsListsPostRequest calls the generic MakeApprovalListLinkApiV1ApprovalsListsPost builder with application/json body
+func NewMakeApprovalListLinkApiV1ApprovalsListsPostRequest(server string, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody generates requests for MakeApprovalListLinkApiV1ApprovalsListsPost with any type of body
+func NewMakeApprovalListLinkApiV1ApprovalsListsPostRequestWithBody(server string, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/lists")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewShowApprovalListApiV1ApprovalsListsListIdGetRequest generates requests for ShowApprovalListApiV1ApprovalsListsListIdGet
+func NewShowApprovalListApiV1ApprovalsListsListIdGetRequest(server string, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "list_id", runtime.ParamLocationPath, listId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/lists/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -63546,6 +63826,14 @@ type ClientWithResponsesInterface interface {
 	// SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse request
 	SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostWithResponse(ctx context.Context, channelId openapi_types.UUID, params *SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostParams, reqEditors ...RequestEditorFn) (*SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse, error)
 
+	// MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse request with any body
+	MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error)
+
+	MakeApprovalListLinkApiV1ApprovalsListsPostWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error)
+
+	// ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse request
+	ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*ShowApprovalListApiV1ApprovalsListsListIdGetResponse, error)
+
 	// GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse request
 	GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*GetApprovalRequestApiV1ApprovalsRequestIdGetResponse, error)
 
@@ -66368,6 +66656,52 @@ func (r SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResp
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r SendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type MakeApprovalListLinkApiV1ApprovalsListsPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ApprovalListLinkView
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r MakeApprovalListLinkApiV1ApprovalsListsPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MakeApprovalListLinkApiV1ApprovalsListsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ShowApprovalListApiV1ApprovalsListsListIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ApprovalListRunView
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ShowApprovalListApiV1ApprovalsListsListIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ShowApprovalListApiV1ApprovalsListsListIdGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -77996,6 +78330,32 @@ func (c *ClientWithResponses) SendChatopsChannelTestApiV1ApprovalsChatopsChannel
 	return ParseSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostResponse(rsp)
 }
 
+// MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse request with arbitrary body returning *MakeApprovalListLinkApiV1ApprovalsListsPostResponse
+func (c *ClientWithResponses) MakeApprovalListLinkApiV1ApprovalsListsPostWithBodyWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error) {
+	rsp, err := c.MakeApprovalListLinkApiV1ApprovalsListsPostWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) MakeApprovalListLinkApiV1ApprovalsListsPostWithResponse(ctx context.Context, params *MakeApprovalListLinkApiV1ApprovalsListsPostParams, body MakeApprovalListLinkApiV1ApprovalsListsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error) {
+	rsp, err := c.MakeApprovalListLinkApiV1ApprovalsListsPost(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse(rsp)
+}
+
+// ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse request returning *ShowApprovalListApiV1ApprovalsListsListIdGetResponse
+func (c *ClientWithResponses) ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse(ctx context.Context, listId openapi_types.UUID, params *ShowApprovalListApiV1ApprovalsListsListIdGetParams, reqEditors ...RequestEditorFn) (*ShowApprovalListApiV1ApprovalsListsListIdGetResponse, error) {
+	rsp, err := c.ShowApprovalListApiV1ApprovalsListsListIdGet(ctx, listId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseShowApprovalListApiV1ApprovalsListsListIdGetResponse(rsp)
+}
+
 // GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse request returning *GetApprovalRequestApiV1ApprovalsRequestIdGetResponse
 func (c *ClientWithResponses) GetApprovalRequestApiV1ApprovalsRequestIdGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalRequestApiV1ApprovalsRequestIdGetParams, reqEditors ...RequestEditorFn) (*GetApprovalRequestApiV1ApprovalsRequestIdGetResponse, error) {
 	rsp, err := c.GetApprovalRequestApiV1ApprovalsRequestIdGet(ctx, requestId, params, reqEditors...)
@@ -85430,6 +85790,72 @@ func ParseSendChatopsChannelTestApiV1ApprovalsChatopsChannelsChannelIdTestPostRe
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest ChatopsChannelTestResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse parses an HTTP response from a MakeApprovalListLinkApiV1ApprovalsListsPostWithResponse call
+func ParseMakeApprovalListLinkApiV1ApprovalsListsPostResponse(rsp *http.Response) (*MakeApprovalListLinkApiV1ApprovalsListsPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MakeApprovalListLinkApiV1ApprovalsListsPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ApprovalListLinkView
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseShowApprovalListApiV1ApprovalsListsListIdGetResponse parses an HTTP response from a ShowApprovalListApiV1ApprovalsListsListIdGetWithResponse call
+func ParseShowApprovalListApiV1ApprovalsListsListIdGetResponse(rsp *http.Response) (*ShowApprovalListApiV1ApprovalsListsListIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ShowApprovalListApiV1ApprovalsListsListIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ApprovalListRunView
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

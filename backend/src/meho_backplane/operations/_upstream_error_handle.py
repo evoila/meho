@@ -24,7 +24,7 @@ Security invariants:
   field scrubbing + pinned Tier-1 redaction) *before* spilling; if redaction
   raises, spilling is skipped fail-closed.
 * Raw body decoding is bounded to :data:`MAX_UPSTREAM_ERROR_BYTES` (128 KiB) so
-  the stored document always fits within ``RESULT_QUERY_MAX_OUTPUT_BYTES`` (256 KiB).
+  the stored document always fits within ``answer_limits.QUERY_BYTES`` (256 KiB).
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ _log = structlog.get_logger(__name__)
 
 #: Hard ceiling on raw upstream error bytes read for handle storage (128 KiB),
 #: chosen so a single ``result_query(path="/upstream_error")`` fits inside
-#: ``RESULT_QUERY_MAX_OUTPUT_BYTES`` (256 KiB).
+#: ``answer_limits.QUERY_BYTES`` (256 KiB).
 MAX_UPSTREAM_ERROR_BYTES: Final[int] = 128 * 1024
 
 #: Maximum extracted messages included in the convenience ``messages`` list.

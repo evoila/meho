@@ -16,6 +16,10 @@
   above the file's outer limit, with one warning each. Only when there is
   such a tenant.
 
+Both plans also get ``loosening``, one line for each change that lets more run
+or a lower role approve (:mod:`meho_backplane.policy.loosening`), when there is
+such a change.
+
 ``runs_at_once`` comes from the decision of a call: the policy gate
 (:func:`~meho_backplane.operations._validate.gate_decision`) is asked for
 each operation and each role, once with the stored policy files and once
@@ -76,6 +80,7 @@ from meho_backplane.policy.approvals_part import approvals_diff, not_readable_in
 from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.limits import agent_limit
+from meho_backplane.policy.loosening import exposed_grants, loosening_items
 from meho_backplane.policy.store import connector_id_of
 
 __all__ = ["NO_TARGET_NOTE", "PROTECTED_REALM_NOTE", "agents_plan"]
@@ -192,13 +197,16 @@ async def _runs_at_once(
     after: PolicyDocuments,
     rules: list[AgentRule],
     include_service_agent: bool,
-) -> tuple[dict[str, list[dict[str, str]]], dict[str, list[dict[str, str]]]]:
+    include_grants: bool,
+) -> tuple[dict[str, list[dict[str, str]]], dict[str, list[dict[str, str]]], list[dict[str, Any]]]:
     """For each role, operations that start to run at once with *after*, not with *before*.
 
     Computes both ``personal_agent`` (``machine=False``) and, when
     *include_service_agent* is true, ``service_agent`` (``machine=True``).
     Each answer is the real answer of the policy gate for a call with no
-    target and no params.
+    target and no params. With *include_grants*, the third answer has the
+    standing grants that start to cover calls
+    (:func:`~meho_backplane.policy.loosening.exposed_grants`).
 
     The gate's reads are made once for all operations
     (:func:`~meho_backplane.operations.card_reads.card_reads`), its info
@@ -224,6 +232,11 @@ async def _runs_at_once(
                     personal_out=personal_out,
                     service_out=service_out,
                 )
+            grants = (
+                await exposed_grants(session, tenant_id, rows, before=before, after=after)
+                if include_grants
+                else []
+            )
     _log.info(
         "policy_card_planned",
         tenant_id=str(tenant_id),
@@ -235,7 +248,7 @@ async def _runs_at_once(
         items.sort(key=lambda item: (item["connector_id"], item["op_id"]))
     for items in service_out.values():
         items.sort(key=lambda item: (item["connector_id"], item["op_id"]))
-    return personal_out, service_out
+    return personal_out, service_out, grants
 
 
 async def _row_runs_at_once(
@@ -362,10 +375,11 @@ async def agents_plan(
     (``runs_at_once``), and what starts to run at once for service agents
     (``service_agent_runs_at_once``, when service-agent rules are present or
     affected). An install's plan lists tenants whose stored ``personal_agent``
-    or ``service_agent`` rules exceed a lowered outer limit.
+    or ``service_agent`` rules exceed a lowered outer limit. Both list what
+    the file loosens (``loosening``), when it loosens something.
 
     With *runs_at_once* off (a check that shows no diff) the run lists are
-    not worked out; the warnings stay the same.
+    not worked out, also not ``loosening``; the warnings stay the same.
     """
     if scope == "install":
         limits = {caller: agent_limit(document, caller) for caller in RULE_CALLERS}
@@ -375,22 +389,31 @@ async def agents_plan(
             for item in found
             for sentence in item["entries"]
         ]
-        return ({"agents_above_limit": found} if found else {}), warnings
+        sections: dict[str, Any] = {"agents_above_limit": found} if found else {}
+        if runs_at_once:
+            sections |= _loosening(
+                scope, PolicyDocuments(before, None), PolicyDocuments(document, None), sections
+            )
+        return sections, warnings
     diff = agents_diff(before, document)
-    if tenant_id is None or not runs_at_once or not (diff or _approvals_change(before, document)):
+    approvals_change = _approvals_change(before, document)
+    if tenant_id is None or not runs_at_once or not (diff or approvals_change):
         return diff, []
     # Imported here: the plan service imports this module.
     from meho_backplane.policy.service import builtin_install_document
 
     install = builtin_install_document() if install_document is None else install_document
     include_service = _has_service_agent_rules(before, document)
-    personal_runs, service_runs_at_once = await _runs_at_once(
+    old, new = PolicyDocuments(install, before), PolicyDocuments(install, document)
+    personal_runs, service_runs_at_once, grants = await _runs_at_once(
         session,
         tenant_id,
-        before=PolicyDocuments(install, before),
-        after=PolicyDocuments(install, document),
+        before=old,
+        after=new,
         rules=rules_from_document(document),
-        include_service_agent=include_service,
+        # A removed "always waits" lets a safe call of a service agent run, with no rule for it.
+        include_service_agent=include_service or approvals_change,
+        include_grants=approvals_change,
     )
     if diff or any(personal_runs.values()):
         diff["runs_at_once"] = personal_runs
@@ -398,7 +421,19 @@ async def agents_plan(
         diff["service_agent_runs_at_once"] = service_runs_at_once
     if any(personal_runs.values()) or any(service_runs_at_once.values()):
         diff["runs_at_once_note"] = NO_TARGET_NOTE
-    return diff, []
+    return {**diff, **_loosening(scope, old, new, diff, grants)}, []
+
+
+def _loosening(
+    scope: Scope,
+    before: PolicyDocuments,
+    after: PolicyDocuments,
+    sections: dict[str, Any],
+    grants: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The ``loosening`` part of the diff, or ``{}`` when the file loosens nothing."""
+    items = loosening_items(scope, before, after, sections=sections, grants=grants or [])
+    return {"loosening": items} if items else {}
 
 
 def _approvals_change(before: dict[str, Any] | None, document: dict[str, Any]) -> bool:

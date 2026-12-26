@@ -1,0 +1,36 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  What a policy file loosens: the ``loosening`` part of an import plan, for
+  the file preview (``/ui/policy``) and for the approval window. The include
+  sets ``diff``: the ``diff`` of the plan (``policy/loosening.py``). A diff
+  that loosens nothing renders nothing.
+-#}
+{% set loosening = diff.get("loosening") if diff is mapping else none %}
+{% if loosening is sequence and loosening is not string and loosening %}
+  <div class="alert alert-warning block text-sm" role="alert" data-policy-loosening>
+    <p class="font-semibold">This file loosens the policy</p>
+    <p>After the import more calls can run at once, or a lower role can approve them:</p>
+    <ul class="mt-1 list-disc space-y-1 pl-5">
+      {% for item in loosening if item is mapping %}
+        {% set lists = diff.get(item.get("kind")) %}
+        {% set operations = lists.get(item.get("role")) if lists is mapping else none %}
+        <li class="[overflow-wrap:anywhere]" data-policy-loosens="{{ item.get("kind") }}">
+          {{ item.get("text") }}{% if item.get("target") %} The target is {{ item.get("target") }}.{% endif %}
+          {% if operations is sequence and operations is not string and operations %}
+            <details {% if operations | length <= 20 %}open{% endif %}>
+              <summary class="cursor-pointer">The operations</summary>
+              <ul class="font-mono text-xs">
+                {% for operation in operations if operation is mapping %}
+                  <li data-policy-runs-at-once>{{ operation.get("connector_id") }} {{ operation.get("op_id") }} ({{ operation.get("risk") }}){% if operation.get("note") %}: {{ operation.get("note") }}{% endif %}</li>
+                {% endfor %}
+              </ul>
+            </details>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+    {% if diff.get("runs_at_once_note") %}<p class="mt-1 text-xs">{{ diff.get("runs_at_once_note") }}</p>{% endif %}
+  </div>
+{% endif %}

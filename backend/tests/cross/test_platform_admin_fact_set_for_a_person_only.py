@@ -89,6 +89,15 @@ ALLOWED: Final[dict[tuple[str, str], Allowed]] = {
             "::test_a_stored_machine_requester_gets_no_platform_admin_fact"
         ),
     ),
+    ("policy/explain_logins.py", "login_operator"): Allowed(
+        reason="sets the fact for a person only: a service login in the group is left out",
+        check_function="_people",
+        check="if not person.service_login",
+        behaviour_test=(
+            "test_policy_explain_logins.py"
+            "::test_a_service_login_in_the_platform_group_gets_no_platform_admin_fact"
+        ),
+    ),
     ("web_push/recipients.py", "_operator_of"): Allowed(
         reason=(
             "sets the fact for a person only: the stored login facts are written for a person only"

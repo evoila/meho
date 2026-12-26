@@ -51,6 +51,7 @@ __all__ = [
     "creator_wait_note",
     "end_for_blocked_creator",
     "is_creator_blocked_for_create",
+    "may_approve_call",
     "no_cover_wait_note",
 ]
 
@@ -100,7 +101,7 @@ async def _role_at_call(grant: ServicePrincipalGrant) -> RoleAtCall:
     return RoleAtCall(None, at_call.source)
 
 
-def _may_approve(role: str, level: str, op_id: str, policy: ApprovePolicy) -> bool:
+def may_approve_call(role: str, level: str, op_id: str, policy: ApprovePolicy) -> bool:
     """The two role checks of grant create, with the role of now."""
     from meho_backplane.operations.approval_queue import tenant_role_of
     from meho_backplane.operations.approved_run_rights import approve_rule_answer
@@ -140,7 +141,7 @@ async def creator_at_call(
             role_stored=grant.creator_role is not None,
         )
         return None
-    if not _may_approve(at_call.role, level, grant.op_id, policy):
+    if not may_approve_call(at_call.role, level, grant.op_id, policy):
         refused.append(creator_wait_note(grant.id, level))
         _log.info(
             "service_grant_creator_may_not_approve",

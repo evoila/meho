@@ -114,6 +114,11 @@ _REVIEWED: dict[str, str] = {
         "Finds the grants whose target is gone, for the reader of the grant list. "
         "The grants name those targets already."
     ),
+    "policy/loosening.py::_live_grants": (
+        "Names the target of a standing grant in the plan of a policy file, for a "
+        "person in the console or over REST. The short form, which every MCP answer "
+        "gets, has no target name (connectors/policy/apply_card.py)."
+    ),
     "targets/high_risk_catch_up.py::mark_unmarked": (
         "MEHO's own start-up step, with no caller. It only adds the stored "
         "high-risk mark and answers no one with target data."

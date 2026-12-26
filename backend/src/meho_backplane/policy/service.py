@@ -81,6 +81,7 @@ from meho_backplane.policy.validate import (
     check_document,
     load_known_ops,
     new_risk_or_wait_mistakes,
+    rule_connector_findings,
 )
 
 __all__ = [
@@ -463,8 +464,9 @@ async def build_plan(
 ) -> PolicyPlan:
     """Check *content* for *scope* and work out what it would change. Writes nothing.
 
-    The diff shows the ``limits``, ``agents`` and ``approvals`` parts, and
-    what the personal agent rules let run at once
+    The diff shows first what the file loosens (``loosening``,
+    :mod:`~meho_backplane.policy.loosening`), then the ``limits``,
+    ``agents`` and ``approvals`` parts, and what the personal agent rules let run at once
     (:func:`~meho_backplane.policy.agent_rules_plan.agents_plan`). A
     ``risk_levels`` part that is not exactly the stored risk-level edits is
     a mistake (:func:`~meho_backplane.policy.risk_levels.risk_levels_mistakes`),
@@ -526,6 +528,8 @@ async def _build_plan_now(
     except ValueError as exc:
         plan.mistakes = [f"The install's stored policy is not valid: {exc} Import it again first."]
     plan.mistakes += new_risk_or_wait_mistakes(document, before)
+    unknown, plan.warnings = rule_connector_findings(document, before, ops)
+    plan.mistakes += unknown
     plan.mistakes += part_mistakes
     if plan.mistakes:
         return plan
@@ -561,7 +565,9 @@ async def _build_plan_now(
         install_document=install_document,
         runs_at_once=runs_at_once,
     )
-    plan.diff.update(sections)
+    # What the file loosens comes first: a person must not have to look for it.
+    first = {key: sections.pop(key) for key in ("loosening",) if key in sections}
+    plan.diff = {**first, **plan.diff, **sections}
     plan.warnings.extend(warnings)
     return plan
 

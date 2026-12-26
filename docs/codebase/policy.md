@@ -242,6 +242,22 @@ of `docs-site/guides/policy-file.md`.
   keys a stored rule on its name; a stored rule that is not a mapping, or
   whose `name` is not text, keys on its whole text, so the plan shows it
   as removed and a valid file replaces it.
+- `loosening` is the first part of a plan's `diff`: each change that lets
+  more calls run, or lets a lower role approve, as `{kind, text, ...}`
+  (`loosening_items` in `policy/loosening.py`, whose module text lists the
+  kinds). The import preview, the approval window (`policy/_loosening.html`)
+  and `meho policy diff` (`! loosens: <text>`) show it before the rest. It
+  is part of `diff`, so `plan_as_text` compares it at the approve click and
+  at the run: when it changed, nothing is imported. A standing grant counts
+  when a call that its maker may not approve today is one that they may
+  approve after the import. `classifications`, `routing` and `bindings`
+  decide no call, so a change of them never loosens. The short form of the
+  card cuts the list at 50 items. A plan that works out no run lists has
+  no `loosening`.
+- A new rule that names a connector this tenant does not have is a mistake
+  (`rule_connector_findings` in `policy/validate.py`), with the closest
+  known name as a hint. A name that the stored rule of the same name
+  already has gives a warning only, because the connector can be gone since.
 - `runs_at_once` holds, for each role, the operations that run at once
   under the file's policy, and wait under the stored policy. The card builds it by
   asking the gate (`gate_decision`, the same function a call asks) for
@@ -1300,14 +1316,30 @@ The forms (`ui/routes/policy/edit.py`) post with htmx and need the CSRF
 token, like every console form:
 
 - `POST /ui/policy/file/preview` shows the mistakes and the diff of an
-  uploaded tenant file (`build_plan`). It writes nothing.
-- `POST /ui/policy/file/import` asks for the import of the same file, like
+  uploaded tenant file (`build_plan`), what it loosens first. It writes
+  nothing. The import form it returns holds the file, the `based_on` of the
+  plan and the tenant.
+- `POST /ui/policy/file/import` asks for the import of the previewed file.
+  It asks nothing when the form has no `based_on` or tenant, when the
+  preview was made in another tenant, or when the stored policy changed
+  after the preview (`_previewed`). Else it works like
   the REST import: it needs a person, and the request waits for approval.
   A file can loosen the policy, so the console asks for
   a fresh sign-in before it makes the request (`console_run_auth`, at most
   `PER_ACTION_SIGN_IN_MAX_AGE_SECONDS` old). Without one, nothing is asked.
 - `POST /ui/policy/explain` answers why one call runs, waits or is denied,
-  for yourself or for login groups (`explain_call`). It runs nothing.
+  for yourself, for login groups or for a real login of the tenant
+  (`explain_call`). With a policy file it shows the answer now and the
+  answer after an import of the file. It runs nothing and stores nothing.
+- `GET /ui/policy/explain/logins` lists the logins to pick from
+  (`list_logins` in `policy/explain_logins.py`): people from Keycloak,
+  agents, add-ons, and service logins that MEHO has seen. When Keycloak
+  cannot be read, the page says so and does not show an empty list.
+  `login_operator` builds the asker from the stored facts of the login and
+  refuses a login of another tenant, a blocked one, or one whose role is
+  not sure. MEHO does not know the role of a service login, so the form
+  needs its login groups too. The gate decides, as for the login's own
+  call (`backend/tests/test_policy_explain_logins.py`).
 
 The console works on the tenant's file only. The install's file stays on
 the command line and REST (`scope=install`).

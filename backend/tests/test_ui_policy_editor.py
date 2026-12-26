@@ -26,6 +26,7 @@ from meho_backplane.connectors.policy.apply import (
 from meho_backplane.connectors.policy.classify import POLICY_REGISTRY_CONNECTOR_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
+from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.ui.routes.policy import POLICY_NEEDS_ADMIN
 from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the autouse fixture applies by import
     _CONNECTOR_ID,
@@ -77,6 +78,16 @@ def _register_policy_apply() -> None:
 
 def _upload(content: str) -> dict[str, Any]:
     return {"files": {"file": ("policy.yaml", content.encode(), "application/yaml")}}
+
+
+def _previewed(content: str) -> dict[str, Any]:
+    """The fields of the import form after a preview in tenant A, which stores no policy."""
+    fields = {
+        "file_b64": base64.b64encode(content.encode()).decode(),
+        "based_on": canonical_sha256(None),
+        "tenant_id": str(_TENANT_A),
+    }
+    return {name: (None, value) for name, value in fields.items()}
 
 
 def test_grid_waits_everywhere_with_no_rule(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,12 +188,11 @@ def test_import_asks_and_waits_for_approval(monkeypatch: pytest.MonkeyPatch) -> 
     """The import stores no policy: it makes one request that waits for approval."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _register_policy_apply()
-    encoded = base64.b64encode(_RULE_FILE.encode()).decode()
     with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
         answer = client.post(
             "/ui/policy/file/import",
             headers=_edit_headers(csrf),
-            files={"file_b64": (None, encoded)},
+            files=_previewed(_RULE_FILE),
         )
         page = client.get("/ui/policy")
     assert answer.status_code == 200, answer.text
@@ -198,7 +208,7 @@ def test_import_without_a_fresh_sign_in_asks_nothing(monkeypatch: pytest.MonkeyP
     _register_policy_apply()
     with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, fresh_sign_in=False) as (client, csrf):
         answer = client.post(
-            "/ui/policy/file/import", headers=_edit_headers(csrf), **_upload(_RULE_FILE)
+            "/ui/policy/file/import", headers=_edit_headers(csrf), files=_previewed(_RULE_FILE)
         )
     assert answer.status_code == 200, answer.text
     assert "data-policy-file-sign-in" in answer.text

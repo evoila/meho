@@ -39,6 +39,7 @@ parts are checked the same way on every install.
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -76,6 +77,7 @@ __all__ = [
     "check_document",
     "load_known_ops",
     "new_risk_or_wait_mistakes",
+    "rule_connector_findings",
 ]
 
 #: At most this many mistakes are listed; one more line says how many were left out.
@@ -197,6 +199,49 @@ def new_risk_or_wait_mistakes(
     return mistakes
 
 
+def _rule_connectors(document: Mapping[str, Any] | None) -> list[tuple[int, str, str]]:
+    """Each connector the agent rules of *document* name: (rule index, rule name, connector).
+
+    A stored part that is not a list of rules names no connector.
+    """
+    raw = document.get("agents") if isinstance(document, Mapping) else None
+    found: list[tuple[int, str, str]] = []
+    for index, rule in enumerate(raw if isinstance(raw, list) else []):
+        names = rule.get("connectors") if isinstance(rule, Mapping) else None
+        for name in names if isinstance(names, list) else []:
+            if isinstance(name, str):
+                found.append((index, str(rule.get("name")), name))
+    return found
+
+
+def rule_connector_findings(
+    document: Mapping[str, Any], stored: Mapping[str, Any] | None, ops: Sequence[KnownOp]
+) -> tuple[list[str], list[str]]:
+    """The unknown connectors that the agent rules of *document* name: (mistakes, warnings).
+
+    A rule for a connector name that does not exist never counts, and a
+    broader rule can count in its place. So a new name must be the connector
+    of one of *ops*, the operations the tenant can see. A name that the rule
+    of the same name in *stored* already has gets a warning only: the
+    connector can be gone since, and that must not stop another change.
+    """
+    known = {op.coords.connector_id for op in ops}
+    old = {(rule, name) for _, rule, name in _rule_connectors(stored)}
+    mistakes: list[str] = []
+    warnings: list[str] = []
+    for index, rule, name in _rule_connectors(document):
+        if name in known:
+            continue
+        text = f"`agents[{index}].connectors` (`{rule}`) names `{name}`, but this tenant has no "
+        if (rule, name) in old:
+            warnings.append(f"{text}such connector, so the rule does not count for it.")
+            continue
+        close = difflib.get_close_matches(name, sorted(known), n=1)
+        hint = f" Did you mean `{close[0]}`?" if close else ""
+        mistakes.append(f"{text}such connector.{hint}")
+    return _capped(mistakes), _capped(warnings)
+
+
 def _match_key(raw: Mapping[str, Any]) -> str:
     match = raw.get("match")
     items = sorted(match.items()) if isinstance(match, Mapping) else []
@@ -260,7 +305,7 @@ def _capped(mistakes: list[str]) -> list[str]:
     if len(mistakes) <= MAX_MISTAKES:
         return mistakes
     left_out = len(mistakes) - MAX_MISTAKES
-    return [*mistakes[:MAX_MISTAKES], f"And {left_out} more mistakes like these."]
+    return [*mistakes[:MAX_MISTAKES], f"And {left_out} more like these."]
 
 
 def check_document(

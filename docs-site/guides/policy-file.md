@@ -377,6 +377,13 @@ agents:
   agent run cannot ask for it.
 - `meho policy export` writes the `agents` part. An exported file imports
   again with "No change.", with or without stored bindings.
+- The import plan names first what the file loosens: calls that start to
+  run at once, approvals that are no longer needed, lower approver roles,
+  removed restrictions, and standing grants that count again. The Policy
+  page, the approval window and `meho policy diff` (`! loosens: ...`) show
+  it before the rest.
+- A new rule that names a connector your tenant does not have is refused.
+  A rule that was stored before with that name gives a warning only.
 - `meho policy diff` prints each rule the file adds, changes or removes,
   by name, and for each role the operations that start to run at once.
 - A Keycloak write in the list has a note, in the plan (`note`) and as a

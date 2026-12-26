@@ -41,7 +41,12 @@ from meho_backplane.redaction.secret_assignments import hide_secret_assignment_l
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
 from meho_backplane.redaction.secret_text import hide_secret_text_leaves
 
-__all__ = ["CONTENT_POLICY_ID", "scrub_content"]
+__all__ = [
+    "CONTENT_POLICY_ID",
+    "all_call_secrets_known",
+    "scrub_content",
+    "scrub_recorded",
+]
 
 #: The flight-recorder credential-shape policy id -- surfaced on the
 #: manifest and stable so a reader can attribute a firing to this net.
@@ -190,3 +195,30 @@ def scrub_content(payload: Any, *, op: str | None = None) -> tuple[Any, bool]:
     )
     result = redact(fields_scrubbed, _CONTENT_POLICY, op=op)
     return result.redacted, bool(result.manifest) or fields_scrubbed != payload
+
+
+def all_call_secrets_known() -> bool:
+    """False when the running call has a secret that could not be read, so it cannot be removed."""
+    # Imported here: that module imports the connectors, which import this one.
+    from meho_backplane.redaction.target_secrets import call_secrets_complete
+
+    return call_secrets_complete()
+
+
+def scrub_recorded(payload: Any, *, op: str | None = None) -> tuple[Any, bool]:
+    """Remove the login secrets of the call from *payload*, then the secret shapes.
+
+    The login secret goes first, while the text is whole: a shape rule could
+    hide only a part of it, and the rest would no longer be found. Returns the
+    clean payload and whether any text was replaced. Raises when the secrets
+    of the call are not all known; the caller then drops the payload.
+    """
+    # Imported here: that module imports the connectors, which import this one.
+    from meho_backplane.redaction.call_secrets import CallSecretsIncompleteError
+    from meho_backplane.redaction.target_secrets import scrub_login_secrets
+
+    if not all_call_secrets_known():
+        raise CallSecretsIncompleteError("call secret registry is incomplete")
+    without_login = scrub_login_secrets(payload)
+    scrubbed, fired = scrub_content(without_login, op=op)
+    return scrubbed, fired or without_login != payload

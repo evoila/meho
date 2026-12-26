@@ -222,7 +222,7 @@ production traffic cannot reach that branch.
 | `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). When the lines of more than one key are mixed, every line from the first `BEGIN` line of the group to the `END` line that closes the last open key is hidden as one block; the rule keeps the number of open keys per label, so two keys of the same label count as two. A group with a key that stays open runs to the end of the text. Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. Rows that are plain strings (`linux.log.tail`, `k8s.logs`) are one text for the engine. In a list of objects each field is checked by itself, and a key block that runs over several entries (`linux.journal.tail`, field `message`; `pfsense.openvpn.log`, field `line`) is hidden in all of them. So the key rows and the `END` row become the marker, the rows after it stay, and the other fields of an entry (time, unit) stay |
-| `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config` as a whole word; `kind: ConfigMap` does not match) |
+| `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config` as a whole word; `kind: ConfigMap` does not match), and the value of each `client-key-data` outside such a blob: in JSON (escaped too), in YAML (plain, quoted, block, over more lines, with a tag, an anchor or a comment) and in a sentence. Only a base64 value of 16 or more characters counts, and only the value is replaced. Not a regex: `patterns.py::_Kubeconfig` joins the file rule and the small scanner in `kubeconfig_key.py`, which reads each place of the text once, so its time grows in line with the text. A comment before the value has no length limit; in JSON text it ends at the escaped line end. The next `name:` line after an empty `client-key-data:` or after the key stays, also with a very long name. A word of more than 128 characters before a `:` counts as the key when its start or its end is base64 of plain text, because an error text can put a `:` after the key |
 | `password_hash` | A crypt(3) password hash as in `/etc/shadow`: `$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$7$`, `$y$`, `$gy$`, `$sha1$`, `$argon2id$`/`$argon2i$`/`$argon2d$`. The match stops at `:`, so the other `/etc/shadow` columns stay readable |
 | `ceph_key` | A Ceph key with its label, as in a keyring file (`key = AQ...==`) and in `ceph auth ls` / `ceph auth get` output (`key: AQ...==`). The value starts with `AQ` (the fixed first bytes of a Ceph key in base64) and is at least 32 characters long, so `key = <path>` and short `key` settings do not match. The value shape decides, so the label may be quoted, as in the JSON output of `ceph auth get -f json` (`"key": "AQ...=="`), or be the end of a longer name (`CEPH_KEY=AQ...==`). The whole `key = value` pair is replaced, like `api_key` |
 | `bind_key_secret` | The value after the `secret` keyword in a BIND `key` block (`secret "<base64>";`, TSIG and rndc keys) and after `cookie-secret` in the `options` block, with or without quotes, also when BIND comments (`/* */`, `//`, `#`) sit between the keyword and the value; the keyword and the comments stay so the file stays readable. Not a regex: `bind_secret.py` first splits the text into comments, quoted strings and code the way BIND's lexer does, then reads the value only inside the same scope. So a `secret` word in a comment can never reach past that comment, a commented-out key block is still hidden, an old secret in a comment between the keyword and its value is hidden together with the value (also right after `//`, `#` or `/*` with no space), a key *name* like `"transfer-secret"` or `"my secret"` is never the keyword, and a `#` or `//` inside a quoted string does not start a comment (#4617, #5342 review). A quoted value must be base64 or hex. A value without quotes must be followed by `;` or a comment |
@@ -577,6 +577,10 @@ broadcast scrub and the approval echo use. The full word list:
   stay plain;
 - the whole name `REDISCLI_AUTH` (the password variable of the Redis
   command line client);
+- a name that ends in `client-key-data` (the private key inside a
+  kubeconfig), in any spelling (`clientKeyData`, `CLIENTKEYDATA`,
+  `users.0.user.client-key-data`). `client-key` (a file path in a
+  kubeconfig) and the `...-certificate-data` fields stay plain;
 - the pairs `api_key`, `access_key`, `private_key`, `encryption_key`,
   `license_key`, `licence_key`, `license_keys`, `licence_keys`,
   `product_key`, `secret_id`, `secret_value`, `secret_data`, `pass_phrase`
@@ -2225,7 +2229,19 @@ Where it runs:
 - on every error result, and on a vendor's error body that is stored behind a
   result handle (`redact_error_payload`);
 - on each error text before it is shortened (`_sanitize_free_text`), so the
-  cut cannot leave half a secret.
+  cut cannot leave half a secret;
+- on each request and answer body, header value and kept query value of a
+  flight-recorder trace, before the secret shapes are hidden
+  (`redaction/flight_recorder/_content.py::scrub_recorded`), and once more on
+  every span right before the trace is stored (`flight_recorder/capture.py`).
+  The last pass covers the name and the address, and a login that was read
+  after the span was recorded. When a part of the span's text was already
+  replaced by then, that login may have lost a part and cannot be found any
+  more: the span keeps only its address and MEHO's own names and ids, and only
+  an operator can read the trace. The size limit of a trace is checked again
+  after this pass, because the mark can be longer than the secret. The spans
+  that count the dropped ones are part of that limit.
+  MEHO's own names and ids on a span (`op_id`, `connector_id`, ...) stay.
 
 Rules:
 
@@ -2245,13 +2261,17 @@ Rules:
 - When the secrets of a call could not all be read, the answer is refused
   (including empty or non-text answers and handler-built results). The broken
   read stays on that call only so a later call recovers once the stored secret
-  is fixed.
+  is fixed. The trace of such a call keeps only the kind, times and status of
+  each span, and only an operator can read it. The trace does this also when
+  only a secret parameter could not be read (parameters with more than 32
+  levels, for example), with an empty body and with no span at all. The answer
+  is not refused then: the login secrets are known and are removed from it.
 
 Known limits: a secret of 1 to 3 characters, a secret that comes back as a
 number or in another encoding (hex, for example), previews made before a
-call runs, flight-recorder traces and satellite runner results are not covered
-by this pass; their own redaction still runs. An operation that shows a secret
-on purpose shows the mark when that secret is the target's own login.
+call runs, and satellite runner results are not covered by this pass; their
+own redaction still runs. An operation that shows a secret on purpose shows
+the mark when that secret is the target's own login.
 
 ## References
 

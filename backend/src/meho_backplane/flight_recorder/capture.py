@@ -55,13 +55,14 @@ operator-only degrade).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import time
 import uuid
 from collections.abc import Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final
 
@@ -96,8 +97,15 @@ from meho_backplane.flight_recorder._capture_util import (
 from meho_backplane.flight_recorder.config import should_capture
 from meho_backplane.flight_recorder.store import SpanInput, record_trace
 from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
+from meho_backplane.redaction.call_secrets import CallSecrets, CallSecretsIncompleteError
 from meho_backplane.redaction.flight_recorder import redact_span
 from meho_backplane.redaction.flight_recorder.families import secret_tag_tokens
+from meho_backplane.redaction.target_secrets import (
+    call_secrets_complete,
+    has_new_login_secrets,
+    known_login_secrets,
+    scrub_login_secrets,
+)
 
 __all__ = [
     "FIRST_REQUEST_URL_EXTENSION",
@@ -183,6 +191,10 @@ class _OpContext:
     path_template: str | None = None
 
 
+def _bytes_of(spans: list[SpanInput]) -> int:
+    return sum(approx_span_bytes(span) for span in spans)
+
+
 @dataclass(slots=True)
 class _CaptureScope:
     """The mutable per-trace accumulator, bound once at the root dispatch."""
@@ -198,9 +210,16 @@ class _CaptureScope:
     operator_sub: str | None = None
     #: Per-kind count of spans dropped by the span-count / byte caps (F3).
     overflow: dict[str, int] = field(default_factory=dict)
+    #: Place in ``spans`` -> the login secrets known when a part of its text
+    #: was replaced. One that is read later may have lost a part there.
+    cut_with: dict[int, tuple[CallSecrets, ...]] = field(default_factory=dict)
 
-    def add(self, span: SpanInput) -> None:
-        """Append *span* under the F3 caps; overflow collapses, never errors."""
+    def add(self, span: SpanInput, *, cut_with: tuple[CallSecrets, ...] | None = None) -> None:
+        """Append *span* under the F3 caps; overflow collapses, never errors.
+
+        *cut_with* are the login secrets known before a part of the span's
+        text was replaced; ``None`` when nothing was replaced.
+        """
         if len(self.spans) >= _MAX_SPANS:
             self._collapse(span.span_kind)
             return
@@ -210,24 +229,46 @@ class _CaptureScope:
         if self.spans and self.total_bytes + approx > _MAX_TRACE_BYTES:
             self._collapse(span.span_kind)
             return
+        if cut_with is not None:
+            self.cut_with[len(self.spans)] = cut_with
         self.spans.append(span)
         self.total_bytes += approx
+
+    def refill(self, spans: list[SpanInput]) -> None:
+        """Put the cleaned *spans* in, under the caps again: a mark can be longer than a secret."""
+        self.spans, self.total_bytes = [], 0
+        for span in spans:
+            self.add(span)
 
     def _collapse(self, kind: str) -> None:
         self.overflow[kind] = self.overflow.get(kind, 0) + 1
 
     def finalize(self, now: datetime) -> None:
-        """Append one counted collapse span per overflowed kind (F3)."""
-        for kind, count in self.overflow.items():
-            self.spans.append(
-                SpanInput(
-                    span_kind=kind,
-                    name=f"{kind} (collapsed x{count})",
-                    started_at=now,
-                    attributes={"collapsed": True, "collapsed_count": count},
-                )
-            )
+        """Append one counted collapse span per overflowed kind (F3).
+
+        These spans count for the trace cap too: when there is no room for
+        them, the last recorded spans collapse as well.
+        """
+        counted = self._collapse_spans(now)
+        while self.spans and self.total_bytes + _bytes_of(counted) > _MAX_TRACE_BYTES:
+            last = self.spans.pop()
+            self.total_bytes -= approx_span_bytes(last)
+            self._collapse(last.span_kind)
+            counted = self._collapse_spans(now)
+        self.spans += counted
+        self.total_bytes += _bytes_of(counted)
         self.overflow.clear()
+
+    def _collapse_spans(self, now: datetime) -> list[SpanInput]:
+        return [
+            SpanInput(
+                span_kind=kind,
+                name=f"{kind} (collapsed x{count})",
+                started_at=now,
+                attributes={"collapsed": True, "collapsed_count": count},
+            )
+            for kind, count in self.overflow.items()
+        ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,8 +386,9 @@ async def end_dispatch_capture(handle: CaptureHandle) -> None:
     Resets the per-dispatch op context always; for the owning root dispatch,
     also unbinds the scope and persists the trace on the store's best-effort
     path. Runs in the dispatcher's ``finally``, so it fires after the audit row
-    has committed -- the trace attaches to a durable ``audit_log.id``. Never
-    raises.
+    has committed -- the trace attaches to a durable ``audit_log.id``. Call it
+    inside the call's ``call_secrets_scope``: the login secrets known there are
+    removed from the trace before it is stored. Never raises.
     """
     try:
         if handle.op_token is not None:
@@ -359,15 +401,93 @@ async def end_dispatch_capture(handle: CaptureHandle) -> None:
         _log.warning("flight_recorder_end_capture_failed", exc_info=True)
 
 
-async def _persist(scope: _CaptureScope) -> None:
-    """Finalize + write the trace, best-effort. Wrapped for F7 defense."""
+#: Span attributes that hold MEHO's own names and ids, never a system's text.
+#: They stay as they are, so a weak password that is also a word of an
+#: operation id cannot break the lookup of a trace.
+_OWN_ATTRIBUTES: Final[frozenset[str]] = frozenset(
+    {
+        "body_recorded",
+        "connector_id",
+        "exception_class",
+        "handle",
+        "impl_id",
+        "method",
+        "op_id",
+        "phase",
+        "product",
+        "request_id",
+        "source_kind",
+    }
+)
+
+
+def _withheld(span: SpanInput, reason: str) -> SpanInput:
+    """*span* with only its kind, times and status."""
+    return replace(span, name=f"{span.span_kind} (withheld)", attributes={"withheld": reason})
+
+
+def _without_login_secrets(scope: _CaptureScope) -> tuple[list[SpanInput], bool]:
+    """Return the spans without the login secrets of the call, and whether any text was withheld.
+
+    Bodies, headers and the query are cleaned when they are recorded. This last
+    pass covers the other parts of a span (its name and address), and a login
+    secret that was read only after the span was recorded. When a part of the
+    span's text was already replaced by then, that secret may have lost a part
+    and cannot be found any more, so the span keeps only its address and MEHO's
+    own names and ids. When the secrets of the call are not all known, each
+    span keeps only its kind, times and status.
+    """
     try:
+        if not call_secrets_complete():
+            raise CallSecretsIncompleteError("call secret registry is incomplete")
+        spans: list[SpanInput] = []
+        withheld = False
+        for place, span in enumerate(scope.spans):
+            known = scope.cut_with.get(place)
+            if known is not None and has_new_login_secrets(known):
+                withheld = True
+                span = replace(
+                    span,
+                    attributes={
+                        "withheld": "a login secret was read after this call was recorded",
+                        **{
+                            key: value
+                            for key, value in span.attributes.items()
+                            if key == "url" or key in _OWN_ATTRIBUTES
+                        },
+                    },
+                )
+            clean = replace(
+                span,
+                name=scrub_login_secrets(span.name),
+                attributes={
+                    key: value if key in _OWN_ATTRIBUTES else scrub_login_secrets(value)
+                    for key, value in span.attributes.items()
+                },
+            )
+            if approx_span_bytes(clean) > _MAX_TRACE_BYTES:
+                clean = _withheld(span, "too large after the login secrets were removed")
+            spans.append(clean)
+        return spans, withheld
+    except Exception as exc:
+        # Only the class name: the text of the error could hold the secret.
+        _log.warning("flight_recorder_login_scrub_failed", error_type=type(exc).__name__)
+        reason = "the login secrets could not be removed"
+        return [_withheld(span, reason) for span in scope.spans], True
+
+
+async def _persist(scope: _CaptureScope) -> None:
+    """Clean, finalize and write the trace, best-effort. Wrapped for F7 defense."""
+    try:
+        # In a worker thread: a large trace takes time to read.
+        spans, withheld = await asyncio.to_thread(_without_login_secrets, scope)
+        scope.refill(spans)
         scope.finalize(now_utc())
         await record_trace(
             audit_id=scope.audit_id,
             tenant_id=scope.tenant_id,
             spans=scope.spans,
-            redaction_uncertain=scope.redaction_uncertain,
+            redaction_uncertain=scope.redaction_uncertain or withheld,
             request_id=scope.request_id,
             operator_sub=scope.operator_sub,
         )
@@ -421,6 +541,7 @@ def record_vendor_call(
     if start is None or scope is None:
         return
     try:
+        known = known_login_secrets()
         redaction, url, truncated = _redact_vendor_call(
             method=method,
             request_headers=request_headers,
@@ -437,7 +558,8 @@ def record_vendor_call(
                 duration_ms=elapsed_ms(start.monotonic),
                 status=str(getattr(response, "status_code", "")) or None,
                 attributes=_vendor_attributes(redaction, method, url, truncated),
-            )
+            ),
+            cut_with=known if redaction.text_cut else None,
         )
         if redaction.uncertain:
             scope.redaction_uncertain = True

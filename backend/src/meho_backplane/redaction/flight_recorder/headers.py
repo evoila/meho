@@ -42,7 +42,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Final
 
-from meho_backplane.redaction.flight_recorder._content import scrub_content
+from meho_backplane.redaction.flight_recorder._content import scrub_recorded
 from meho_backplane.redaction.flight_recorder.verdict import RedactionOutcome
 
 __all__ = ["HEADER_ALLOWLIST", "redact_headers"]
@@ -131,6 +131,8 @@ def redact_headers(headers: Any) -> RedactionOutcome:
     * *headers* is not a mapping the engine can iterate -- it cannot
       apply the allowlist, so it records **no** headers and flags the
       outcome ``uncertain`` (the F5 operator-only degrade).
+    * a login secret of the call could not be read, or a value could not be
+      scrubbed -- **no** headers are recorded and the outcome is ``uncertain``.
     * a surviving header's value is not a string (bytes / list / other)
       -- the engine cannot scrub it to prove it secret-free, so that one
       header is dropped. Dropping a datum is safe, so this does **not**
@@ -141,6 +143,19 @@ def redact_headers(headers: Any) -> RedactionOutcome:
     """
     if headers is None:
         return RedactionOutcome(value={}, reasons=("no headers",))
+    try:
+        return _allowed_headers(headers)
+    except Exception as exc:
+        # Only the class name: the text of the error could hold the secret.
+        return RedactionOutcome(
+            value={},
+            uncertain=True,
+            reasons=(f"header redaction failed ({type(exc).__name__}): dropped fail-closed",),
+        )
+
+
+def _allowed_headers(headers: Any) -> RedactionOutcome:
+    """The survivors of :func:`redact_headers`; raises when a value cannot be scrubbed."""
     if not isinstance(headers, Mapping):
         return RedactionOutcome(
             value={},
@@ -150,6 +165,7 @@ def redact_headers(headers: Any) -> RedactionOutcome:
 
     survivors: dict[str, str] = {}
     dropped_non_string = 0
+    text_cut = False
     for raw_name, raw_value in headers.items():
         name = str(raw_name).strip().lower()
         if name not in HEADER_ALLOWLIST:
@@ -159,8 +175,8 @@ def redact_headers(headers: Any) -> RedactionOutcome:
         if not isinstance(raw_value, str):
             dropped_non_string += 1
             continue
-        scrubbed, _ = scrub_content(raw_value)
-        survivors[name] = scrubbed
+        survivors[name], cut = scrub_recorded(raw_value)
+        text_cut = text_cut or cut
 
     reasons: tuple[str, ...] = ()
     if dropped_non_string:
@@ -168,4 +184,4 @@ def redact_headers(headers: Any) -> RedactionOutcome:
             f"dropped {dropped_non_string} allowlisted header(s) with a "
             "non-string value (cannot prove secret-free)",
         )
-    return RedactionOutcome(value=survivors, reasons=reasons)
+    return RedactionOutcome(value=survivors, text_cut=text_cut, reasons=reasons)

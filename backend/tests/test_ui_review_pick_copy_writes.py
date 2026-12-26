@@ -17,10 +17,9 @@
   after the pick.
 * The risk level and the approval setting are stored for the operation in
   the tenant, so they hold for the tenant copy and the install-wide copy
-  alike. With both copies the drawer shows no control for them, and a
-  request made by hand to change them is refused and stores nothing. With
-  one copy the controls work. A copy under a former product name has a
-  rule of its own: with a current tenant copy and such a copy, and no
+  alike. The drawer shows no control for them, and a request made by hand
+  to change them is refused and stores nothing, with one copy and with two.
+* With a current tenant copy and a copy under a former product name, and no
   install-wide copy, the controls of the tenant copy work.
 
 The copies are made by importing an API file through the importer. Only a
@@ -32,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import uuid
 from typing import Any
 
 import pytest
@@ -47,7 +47,7 @@ from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import OperationPolicyOverride
+from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride
 from meho_backplane.middleware import RequestContextMiddleware
 from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mint_token as _mint_token
@@ -85,6 +85,25 @@ def _overrides() -> int:
                     await session.execute(select(func.count()).select_from(OperationPolicyOverride))
                 ).scalar_one()
             )
+
+    return asyncio.run(_do())
+
+
+def _enabled(tenant_id: uuid.UUID | None) -> bool:
+    """Whether the operation is switched on in the copy of *tenant_id* (``None``: install-wide)."""
+
+    async def _do() -> bool:
+        async with get_sessionmaker()() as session:
+            row = await session.execute(
+                select(EndpointDescriptor.is_enabled).where(
+                    EndpointDescriptor.tenant_id.is_(None)
+                    if tenant_id is None
+                    else EndpointDescriptor.tenant_id == tenant_id,
+                    EndpointDescriptor.product == "harbor",
+                    EndpointDescriptor.op_id == _OP_ID,
+                )
+            )
+            return bool(row.scalar_one())
 
     return asyncio.run(_do())
 
@@ -161,14 +180,15 @@ def test_an_operation_edit_that_names_no_copy_is_refused_after_a_second_copy_com
         assert url is not None, body
         response = person.client.patch(
             url.group(1),
-            data={"op_id": _OP_ID, "requires_approval": "true"},
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers=person.headers(),
         )
     finally:
         person.stop()
 
     _assert_refused_with_the_copies(response)
-    assert _overrides() == 0
+    assert _enabled(None) is False
+    assert _enabled(_TENANT_A) is False
 
 
 @pytest.mark.parametrize("picked_copy", ["builtin", "tenant"])
@@ -332,8 +352,8 @@ def test_with_two_copies_the_drawer_shows_risk_and_approval_read_only_and_refuse
         assert 'name="requires_approval"' not in text
         assert 'name="is_enabled"' in text
     for edit in edits:
-        assert edit.status_code == 400, edit.text
-        assert "policy_holds_for_every_copy" in edit.text
+        assert edit.status_code == 403, edit.text
+        assert "waits for approval" in edit.text
     assert _overrides() == 0
     assert {copy: _policy_of(text) for copy, text in after.items()} == {
         "tenant": ("safe", "false"),
@@ -341,7 +361,7 @@ def test_with_two_copies_the_drawer_shows_risk_and_approval_read_only_and_refuse
     }
 
 
-def test_with_one_copy_the_row_shows_risk_and_approval_read_only(
+def test_with_one_copy_the_row_shows_risk_and_approval_read_only_and_refuses_an_edit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -360,14 +380,13 @@ def test_with_one_copy_the_row_shows_risk_and_approval_read_only(
     assert 'name="safety_level"' not in body
     assert 'name="requires_approval"' not in body
     assert "data-op-policy-link" in body
-    # An edit sent another way still lands; the re-drawn row shows it read-only.
-    assert edit.status_code == 200, edit.text
-    assert 'data-current-approval="true"' in edit.text
-    assert 'name="requires_approval"' not in edit.text
-    assert _overrides() == 1
+    # A hand-made edit is refused too: it waits for approval as ``policy.op_edit``.
+    assert edit.status_code == 403, edit.text
+    assert "waits for approval" in edit.text
+    assert _overrides() == 0
 
 
-def test_a_former_copy_does_not_block_the_risk_and_approval_edit_of_the_tenant_copy(
+def test_a_former_copy_does_not_block_the_edit_of_the_tenant_copy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -379,7 +398,7 @@ def test_a_former_copy_does_not_block_the_risk_and_approval_edit_of_the_tenant_c
         body = person.get(f"{_REVIEW}/groups/resources?prefer=tenant").text
         edit = person.client.patch(
             f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation?prefer=tenant",
-            data={"op_id": _OP_ID, "requires_approval": "true"},
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers=person.headers(),
         )
     finally:
@@ -390,5 +409,4 @@ def test_a_former_copy_does_not_block_the_risk_and_approval_edit_of_the_tenant_c
     assert 'name="safety_level"' not in body
     assert "data-op-policy-link" in body
     assert edit.status_code == 200, edit.text
-    assert 'data-current-approval="true"' in edit.text
-    assert _overrides() == 1
+    assert _enabled(_TENANT_A) is True

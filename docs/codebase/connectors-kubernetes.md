@@ -611,7 +611,7 @@ uses:
   and the handler forwards it via
   `cls().fingerprint(target, operator=operator)`.
 - **UI re-probe route** (`POST /ui/connectors/target/{name}/probe`) —
-  `resolve_operator_or_403` lifts an operator gated on
+  `resolve_human_admin_or_403` lifts a person gated on
   `TENANT_ADMIN`, and the handler forwards it identically.
 - **Dispatch path** (`POST /api/v1/operations/call`) — the dispatcher
   passes the operator to the connector's credential loader.

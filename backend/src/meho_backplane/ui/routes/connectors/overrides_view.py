@@ -9,7 +9,7 @@ connector, operation, risk level, who, when, reason and scope.
 ``?show=all`` lists every operator override of a risk level or approval
 flag instead. The rows come from the same loader the REST route
 ``GET /api/v1/connectors/operation-overrides`` uses, so the two always
-agree. Gated to ``tenant_admin``, like the REST route.
+agree. Only a person who is a ``tenant_admin`` opens the page.
 """
 
 from __future__ import annotations
@@ -21,12 +21,12 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.api.v1.operation_overrides import load_override_rows
 from meho_backplane.auth.operator import Operator
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import resolve_human_admin_or_403
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_overrides_router"]
 
-_require_admin_dep = Depends(resolve_operator_or_403)
+_require_admin_dep = Depends(resolve_human_admin_or_403)
 _show_query = Query(default="reduced")
 
 

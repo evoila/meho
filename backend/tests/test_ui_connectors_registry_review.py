@@ -19,7 +19,7 @@ Acceptance criteria on issue #1887:
   ``test_group_body_renders_ops``).
 * A per-op edit with a slash-containing ``op_id`` (``GET:/api/v1/resource``)
   round-trips through the form field ``op_id`` and the re-rendered row
-  reflects the new ``safety_level`` / ``is_enabled``
+  reflects the new ``custom_description`` / ``is_enabled``
   (``test_op_id_with_slash_round_trips``).
 * An ``is_enabled=true`` edit whose ``EditOpResponse`` carries
   ``warnings=[{code:"unreplaced_auto_shim"}]`` renders the advisory inline
@@ -39,7 +39,7 @@ Acceptance criteria on issue #1887:
 
 Harness mirrors :mod:`backend.tests.test_ui_connectors_registry_list`
 (a real Keycloak-minted token so ``resolve_role_probe`` /
-``resolve_operator_or_403`` re-verify the role; rows seeded into the
+``resolve_human_admin_or_403`` re-verify the role; rows seeded into the
 autouse SQLite engine via ``OperationGroup`` / ``EndpointDescriptor`` --
 the same resolvable triple the registry list tests use).
 """
@@ -59,13 +59,16 @@ from typing import Any
 import pytest
 import respx
 from cryptography.fernet import Fernet
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane.api.v1.connectors_ingest import apply_op_edit
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import (
     AuditLog,
@@ -75,9 +78,9 @@ from meho_backplane.db.models import (
     TenantOperationSetting,
 )
 from meho_backplane.middleware import RequestContextMiddleware
-from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
-from meho_backplane.operations.ingest import ensure_connector_class_registered
+from meho_backplane.operations.ingest import ReviewService, ensure_connector_class_registered
 from meho_backplane.operations.ingest._internals import ConnectorScope
+from meho_backplane.operations.ingest.api_schemas import EditOpBody
 from meho_backplane.operations.ingest.bulk_confirm import waiting_groups
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
@@ -94,6 +97,7 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.connectors import build_router as build_connectors_router
+from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
 from meho_backplane.ui.routes.connectors.review_drawer import REVIEW_EDIT_REFUSED_HEADER
 from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
@@ -533,7 +537,7 @@ def test_op_id_with_slash_round_trips() -> None:
 
     ``GET:/api/v1/resource`` contains a slash; the per-op PATCH route must
     read it intact from the form and the re-rendered row must show the new
-    ``safety_level`` + ``is_enabled``.
+    ``custom_description`` + ``is_enabled``.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(
@@ -550,7 +554,7 @@ def test_op_id_with_slash_round_trips() -> None:
     try:
         response = client.patch(
             f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
-            data={"op_id": _OP_ID, "safety_level": "caution", "is_enabled": "true"},
+            data={"op_id": _OP_ID, "custom_description": "Lists it.", "is_enabled": "true"},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -561,8 +565,8 @@ def test_op_id_with_slash_round_trips() -> None:
     # The re-rendered row is for the exact op_id (round-tripped intact).
     assert f'data-op-id="{_OP_ID}"' in body
     assert f'id="review-op-row-{_OP_ID}"' in body
-    # The new state is reflected: the read-only risk badge reads caution.
-    assert 'data-current-safety="caution"' in body
+    # The new state is reflected: the row shows the new description.
+    assert "Lists it." in body
     # The is_enabled control now reads "enabled" (the edit applied).
     assert 'data-control="is_enabled"' in body
     assert 'data-current="true"' in body
@@ -581,7 +585,7 @@ def test_op_edit_persists_and_reread_reflects_it() -> None:
     try:
         edit = client.patch(
             f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
-            data={"op_id": _OP_ID, "safety_level": "dangerous"},
+            data={"op_id": _OP_ID, "custom_description": "Lists every resource."},
             headers=_edit_headers(csrf),
         )
         reread = client.get(
@@ -593,8 +597,7 @@ def test_op_edit_persists_and_reread_reflects_it() -> None:
 
     assert edit.status_code == 200, edit.text
     assert reread.status_code == 200, reread.text
-    # The re-read group body shows ``dangerous`` on the op's read-only badge.
-    assert 'data-current-safety="dangerous"' in reread.text
+    assert "Lists every resource." in reread.text
 
 
 # ---------------------------------------------------------------------------
@@ -602,173 +605,187 @@ def test_op_edit_persists_and_reread_reflects_it() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _patch_op(data: dict[str, str]) -> int:
-    """PATCH the seeded op as a tenant_admin with *data*; return the status code."""
+def _patch_response(data: dict[str, str], *, tenant_id: uuid.UUID = _TENANT_A, **role: Any) -> Any:
+    """PATCH the seeded op with *data* as a tenant admin who signed in just now."""
     client, mock, csrf = _client_with_role(
-        tenant_id=_TENANT_A,
+        tenant_id=tenant_id,
         operator_sub=_OP_ADMIN,
         role=TenantRole.TENANT_ADMIN,
+        **role,
     )
     try:
-        response = client.patch(
+        return client.patch(
             f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
             data={"op_id": _OP_ID, **data},
             headers=_edit_headers(csrf),
         )
     finally:
         mock.stop()
-    return response.status_code
 
 
-def test_op_edit_safety_level_only_keeps_approval_and_enabled() -> None:
-    """A risk-level-only edit must not touch ``requires_approval`` / ``is_enabled``.
+def _patch_op(data: dict[str, str]) -> int:
+    """PATCH the seeded op as a tenant admin with *data*; return the status code."""
+    return int(_patch_response(data).status_code)
+
+
+def test_op_edit_description_only_keeps_enabled() -> None:
+    """A description-only edit must not touch ``is_enabled``.
 
     Each micro-form in the row sends only its own field. FastAPI 0.147+
-    turns an omitted ``bool`` form field into ``False``, so the toggles are
+    turns an omitted ``bool`` form field into ``False``, so the toggle is
     read as text and an omitted toggle stays "no edit" on every FastAPI
     version.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(
-        tenant_id=_TENANT_A,
-        safety_level="safe",
-        requires_approval=True,
-        enabled=True,
-    )
+    _seed_connector(tenant_id=_TENANT_A, requires_approval=True, enabled=True)
 
-    status = _patch_op({"safety_level": "dangerous"})
-
-    assert status == 200
-    assert _read_op_governance() == ("dangerous", True, True)
+    assert _patch_op({"custom_description": "Lists every resource."}) == 200
+    assert _read_op_governance() == ("safe", True, True)
 
 
-def test_op_edit_requires_approval_only_keeps_enabled() -> None:
-    """Flipping ``requires_approval`` alone leaves ``is_enabled`` as it was.
-
-    "Approval on" is stored as a raise to ``destructive``: the level where
-    every call waits for a person.
-    """
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(
-        tenant_id=_TENANT_A,
-        safety_level="caution",
-        requires_approval=False,
-        enabled=True,
-    )
-
-    status = _patch_op({"requires_approval": "true"})
-
-    assert status == 200
-    assert _read_op_governance() == ("destructive", True, True)
+# ---------------------------------------------------------------------------
+# The risk level and approval change only through ``policy.op_edit``
+# ---------------------------------------------------------------------------
 
 
-def test_op_edit_tenant_admin_cannot_turn_approval_off() -> None:
-    """#4711: a tenant admin turning approval off gets the refusal panel."""
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+def _edit_rows() -> list[Any]:
+    """The payloads of the audit rows that a stored edit of an operation writes."""
 
-    status = _patch_op({"requires_approval": "false", "reason": "read-only in practice"})
-
-    assert status == 403
-    assert _read_op_governance() == ("caution", True, False)
-
-
-def test_op_edit_lower_than_classification_is_refused() -> None:
-    """#4711: the console refuses a level below the classification."""
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(tenant_id=_TENANT_A, safety_level="dangerous")
-
-    assert _patch_op({"safety_level": "safe"}) == 400
-    assert _read_op_governance()[0] == "dangerous"
-
-
-def test_op_edit_approval_off_by_a_platform_admin_needs_a_reason_and_stores_nothing() -> None:
-    """In the console the web session is the person; a reason is still needed.
-
-    The edit passes the checks, but MEHO stores no "approval off": the
-    policy gate reads only the risk level of an edit, so the operation
-    keeps its approval.
-    """
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
-    client, mock, csrf = _client_with_role(
-        tenant_id=_TENANT_A,
-        operator_sub=_OP_ADMIN,
-        role=TenantRole.TENANT_ADMIN,
-        platform_admin=True,
-    )
-    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation"
-    try:
-        without_reason = client.patch(
-            url, data={"op_id": _OP_ID, "requires_approval": "false"}, headers=_edit_headers(csrf)
-        )
-        with_reason = client.patch(
-            url,
-            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
-            headers=_edit_headers(csrf),
-        )
-    finally:
-        mock.stop()
-
-    assert without_reason.status_code == 400
-    assert "reason" in without_reason.text
-    assert with_reason.status_code == 200, with_reason.text
-    assert _read_op_governance() == ("caution", True, False)
-
-    async def _last_edit_reason() -> Any:
+    async def _do() -> list[Any]:
         async with get_sessionmaker()() as session:
-            rows = (
-                (
-                    await session.execute(
-                        select(AuditLog).where(AuditLog.path == "meho_connector_edit_op")
-                    )
-                )
-                .scalars()
-                .all()
+            rows = await session.execute(
+                select(AuditLog.payload).where(AuditLog.path == "meho_connector_edit_op")
             )
-        return sorted(rows, key=lambda r: r.occurred_at)[-1].payload["reason"]
+            return list(rows.scalars().all())
 
-    assert asyncio.run(_last_edit_reason()) == "read-only in practice"
+    return asyncio.run(_do())
 
 
-def test_op_edit_refuses_a_reason_that_looks_like_a_secret(meho_logs: MehoLogs) -> None:
-    """A reason that looks like a secret is refused and nothing is stored."""
+def _assert_policy_edit_refused(response: Any) -> None:
+    """The "Edit rejected" panel in the row's error slot, and no stored edit."""
+    assert response.status_code == 403, response.text
+    assert response.headers.get(REVIEW_EDIT_REFUSED_HEADER) == "1"
+    assert "Edit rejected" in response.text
+    assert "waits for approval" in response.text
+    assert "Nothing was stored." in response.text
+    assert _edit_rows() == []
+
+
+@pytest.mark.parametrize("platform_admin", [None, True], ids=["tenant-admin", "platform-admin"])
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"safety_level": "destructive"},
+        {"safety_level": "safe"},
+        {"safety_level": "nonsense"},
+        {"safety_level": ""},
+        {"requires_approval": "true"},
+        {"requires_approval": "false", "reason": "read-only in practice"},
+        {"requires_approval": ""},
+        {"safety_level": "dangerous", "is_enabled": "true", "custom_description": "Changed."},
+    ],
+    ids=lambda data: "-".join(f"{key}={value}" for key, value in data.items()),
+)
+def test_a_risk_level_or_approval_edit_is_refused_and_stores_nothing(
+    data: dict[str, str], platform_admin: bool | None
+) -> None:
+    """A hand-made request cannot skip the approval of ``policy.op_edit``.
+
+    A sign-in of just now does not help, nor does the platform admin role.
+    The other fields of the request are not stored either.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+
+    response = _patch_response(data, platform_admin=platform_admin)
+
+    _assert_policy_edit_refused(response)
+    assert _read_op_governance() == ("caution", True, False)
+
+
+def test_an_admin_of_another_tenant_changes_nothing_here() -> None:
+    """A tenant B admin gets the same refusal, and cannot switch on tenant A's operation."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+
+    refused = _patch_response({"safety_level": "dangerous"}, tenant_id=_TENANT_B)
+    unknown = _patch_response({"is_enabled": "true"}, tenant_id=_TENANT_B)
+
+    _assert_policy_edit_refused(refused)
+    assert unknown.status_code == 404, unknown.text
+    assert _read_op_governance() == ("caution", True, False)
+
+
+@pytest.mark.parametrize("field", [{"safety_level": "dangerous"}, {"requires_approval": False}])
+def test_the_shared_edit_refuses_a_risk_level_or_approval_edit(field: dict[str, Any]) -> None:
+    """No caller of the shared edit can skip the approval, also not a later one."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            apply_op_edit(
+                _CONNECTOR_ID, _OP_ID, EditOpBody(is_enabled=True, **field), _platform_admin()
+            )
+        )
+
+    assert refused.value.status_code == 403
+    assert _edit_rows() == []
+    assert _read_op_governance() == ("caution", True, False)
+
+
+def _platform_admin() -> Operator:
+    """A platform admin of tenant A who signed in just now."""
+    return Operator(
+        sub=_OP_ADMIN,
+        raw_jwt="header.payload.signature",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        platform_admin=True,
+        auth_time=int(time.time()),
+    )
+
+
+def _store_policy_edit(**fields: Any) -> None:
+    """Store a risk level or approval edit, as the approved ``policy.op_edit`` does."""
+    asyncio.run(
+        ReviewService(_platform_admin()).edit_op(
+            _CONNECTOR_ID, _OP_ID, tenant_id=_TENANT_A, **fields
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("data", "status"),
+    [({"requires_approval": "false"}, 403), ({"is_enabled": "true"}, 200)],
+    ids=["refused-edit", "stored-edit"],
+)
+def test_op_edit_leaves_no_trace_of_a_secret_in_the_reason(
+    meho_logs: MehoLogs, data: dict[str, str], status: int
+) -> None:
+    """The row has no reason field: a hand-made one is not stored, logged or shown."""
     key = made_up_key()
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
-    client, mock, csrf = _client_with_role(
-        tenant_id=_TENANT_A,
-        operator_sub=_OP_ADMIN,
-        role=TenantRole.TENANT_ADMIN,
-        platform_admin=True,
-    )
-    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation"
-    try:
-        with meho_logs.caplog.at_level("DEBUG"):
-            refused = client.patch(
-                url,
-                data={"op_id": _OP_ID, "requires_approval": "false", "reason": key},
-                headers=_edit_headers(csrf),
-            )
-    finally:
-        mock.stop()
 
-    assert refused.status_code == 400, refused.text
-    assert REASON_HOLDS_SECRET in refused.text
-    assert _read_op_governance() == ("caution", True, False)
+    with meho_logs.caplog.at_level("DEBUG"):
+        response = _patch_response({**data, "reason": key}, platform_admin=True)
+
+    assert response.status_code == status, response.text
 
     async def _stored() -> list[Any]:
         async with get_sessionmaker()() as session:
             rows = (await session.execute(select(AuditLog))).scalars().all()
             return [r.payload for r in rows]
 
-    assert_no_trace(key, refused.text, asyncio.run(_stored()), meho_logs.text())
+    assert_no_trace(key, response.text, asyncio.run(_stored()), meho_logs.text())
 
 
 @pytest.mark.parametrize(
     "data",
     [
-        {"requires_approval": "yes"},
+        {"is_enabled": "yes"},
         {"is_enabled": "1"},
         {"is_enabled": "True"},
     ],
@@ -790,13 +807,12 @@ def test_op_edit_rejects_non_literal_flag_text(data: dict[str, str]) -> None:
     assert _read_op_governance() == ("safe", True, True)
 
 
-@pytest.mark.parametrize("flag", ["requires_approval", "is_enabled"])
-def test_op_edit_rejects_empty_flag_next_to_valid_field(flag: str) -> None:
+def test_op_edit_rejects_empty_flag_next_to_valid_field() -> None:
     """An empty toggle value is refused with 422, even next to a valid edit.
 
     FastAPI hands an empty form value to the handler as ``None``, the same
     as an omitted field. The handler must still tell the two apart: the
-    whole request is refused and the valid ``safety_level`` is not saved.
+    whole request is refused and the valid description is not saved.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(
@@ -806,9 +822,10 @@ def test_op_edit_rejects_empty_flag_next_to_valid_field(flag: str) -> None:
         enabled=True,
     )
 
-    status = _patch_op({"safety_level": "dangerous", flag: ""})
+    status = _patch_op({"custom_description": "Changed.", "is_enabled": ""})
 
     assert status == 422
+    assert _edit_rows() == []
     assert _read_op_governance() == ("safe", True, True)
 
 
@@ -961,94 +978,6 @@ def test_op_edit_requires_csrf() -> None:
     assert no_csrf.status_code == 403, no_csrf.text
     # The CSRF rejection is the middleware's, not the route's RBAC 403.
     assert no_csrf.headers.get("x-csrf-rejection-reason") is not None
-
-
-# ---------------------------------------------------------------------------
-# Turning approval off or lowering a level needs a recent sign-in
-# ---------------------------------------------------------------------------
-
-#: The sign-in of the session: two hours old, no sign-in time, just now.
-_TWO_HOURS = 7200
-_SIGN_INS = pytest.mark.parametrize(
-    ("signed_in_seconds_ago", "stored"),
-    [(_TWO_HOURS, False), (None, False), (0, True)],
-    ids=["two-hours-old", "no-sign-in-time", "fresh"],
-)
-
-
-def _patch_as(data: dict[str, str], *, signed_in_seconds_ago: int | None, **role: Any) -> Any:
-    """PATCH the seeded op in a console session whose sign-in is that old."""
-    client, mock, csrf = _client_with_role(
-        tenant_id=_TENANT_A,
-        operator_sub=_OP_ADMIN,
-        role=TenantRole.TENANT_ADMIN,
-        signed_in_seconds_ago=signed_in_seconds_ago,
-        **role,
-    )
-    try:
-        return client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
-            data={"op_id": _OP_ID, **data},
-            headers=_edit_headers(csrf),
-        )
-    finally:
-        mock.stop()
-
-
-def _assert_sign_in_again(response: Any) -> None:
-    """The "Sign in again" panel, in the row's error slot, with the sign-in link."""
-    assert response.status_code == 403, response.text
-    assert response.headers.get(REVIEW_EDIT_REFUSED_HEADER) == "1"
-    assert "Sign in again" in response.text
-    assert "Nothing was stored." in response.text
-    assert 'data-action="sign-in-to-confirm"' in response.text
-
-
-@_SIGN_INS
-def test_console_turning_approval_off_needs_a_recent_sign_in(
-    signed_in_seconds_ago: int | None, stored: bool
-) -> None:
-    """A platform admin turns approval off with a reason; only a recent sign-in stores it."""
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(tenant_id=_TENANT_A, safety_level="caution")
-    admin: dict[str, Any] = {"platform_admin": True}
-    raised = _patch_as({"requires_approval": "true"}, signed_in_seconds_ago=0, **admin)
-    assert raised.status_code == 200, raised.text
-    assert _read_op_governance() == ("destructive", True, False)
-
-    response = _patch_as(
-        {"requires_approval": "false", "reason": "read-only in practice"},
-        signed_in_seconds_ago=signed_in_seconds_ago,
-        **admin,
-    )
-
-    if stored:
-        assert response.status_code == 200, response.text
-        assert _read_op_governance() == ("caution", False, False)
-    else:
-        _assert_sign_in_again(response)
-        assert _read_op_governance() == ("destructive", True, False)
-
-
-@_SIGN_INS
-def test_console_taking_back_a_raise_needs_a_recent_sign_in(
-    signed_in_seconds_ago: int | None, stored: bool
-) -> None:
-    """A tenant admin sets a raised level back; only a recent sign-in stores it."""
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(tenant_id=_TENANT_A, safety_level="caution")
-    raised = _patch_as({"safety_level": "dangerous"}, signed_in_seconds_ago=signed_in_seconds_ago)
-    assert raised.status_code == 200, raised.text
-    assert _read_op_governance()[0] == "dangerous"
-
-    response = _patch_as({"safety_level": "caution"}, signed_in_seconds_ago=signed_in_seconds_ago)
-
-    if stored:
-        assert response.status_code == 200, response.text
-        assert _read_op_governance()[0] == "caution"
-    else:
-        _assert_sign_in_again(response)
-        assert _read_op_governance()[0] == "dangerous"
 
 
 # ---------------------------------------------------------------------------
@@ -1290,7 +1219,7 @@ def test_overrides_report_page_lists_no_reduced_approval_after_an_approval_off_e
     """An "approval off" edit stores nothing, so the console report stays empty."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
-    client, mock, csrf = _client_with_role(
+    client, mock, _csrf = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_ADMIN,
         role=TenantRole.TENANT_ADMIN,
@@ -1298,18 +1227,13 @@ def test_overrides_report_page_lists_no_reduced_approval_after_an_approval_off_e
     )
     try:
         empty = client.get("/ui/connectors/overrides")
-        edit = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
-            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
-            headers=_edit_headers(csrf),
-        )
+        _store_policy_edit(requires_approval=False, reason="read-only in practice")
         report = client.get("/ui/connectors/overrides")
     finally:
         mock.stop()
 
     assert empty.status_code == 200, empty.text
     assert "data-overrides-empty" in empty.text
-    assert edit.status_code == 200, edit.text
     assert report.status_code == 200, report.text
     assert "data-overrides-empty" in report.text
     assert f'data-op-id="{_OP_ID}"' not in report.text
@@ -1319,18 +1243,14 @@ def test_overrides_report_page_shows_the_category() -> None:
     _register_classify_operation()
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
-    client, mock, csrf = _client_with_role(
+    client, mock, _csrf = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_ADMIN,
         role=TenantRole.TENANT_ADMIN,
         platform_admin=True,
     )
     try:
-        client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
-            data={"op_id": _OP_ID, "safety_level": "dangerous"},
-            headers=_edit_headers(csrf),
-        )
+        _store_policy_edit(safety_level="dangerous")
         report = client.get("/ui/connectors/overrides?show=all")
     finally:
         mock.stop()
@@ -2118,7 +2038,7 @@ def test_refused_edit_panel_is_marked_for_the_row_swap() -> None:
         )
         invalid = client.patch(
             f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
-            data={"op_id": _OP_ID, "safety_level": "nonsense"},
+            data={"op_id": _OP_ID},
             headers=_edit_headers(csrf),
         )
         page = client.get("/ui/connectors/registry")
@@ -2840,3 +2760,106 @@ def test_the_table_and_the_bulk_click_give_the_missing_package_refusal_first(
     assert "explicit answers" not in refusal
     assert _confirmed_by_group()["resources"] is None
     assert _effects()[_OP_ID] is None
+
+
+# ---------------------------------------------------------------------------
+# Admin routes of the connector pages are for people only
+# ---------------------------------------------------------------------------
+
+_REGISTRY = f"/ui/connectors/registry/{_CONNECTOR_ID}"
+
+#: Routes that change something and check the caller while they run, not in a
+#: dependency. The two confirm steps refuse a machine login in the shared
+#: write; a stored credential is a ``vault.kv.put`` call with its own approval.
+_CHECKED_IN_THE_HANDLER = {
+    "/ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes",
+    "/ui/connectors/registry/{connector_id}/review/confirm-groups",
+    "/ui/connectors/target/{name}/credential",
+}
+
+
+def _dependency_calls(dependant: Dependant) -> Iterator[Any]:
+    for sub in dependant.dependencies:
+        yield sub.call
+        yield from _dependency_calls(sub)
+
+
+def _checks_for_a_person(call: Any) -> bool:
+    """True for a dependency that calls the person check, itself or through a shared one."""
+    names = getattr(getattr(call, "__code__", None), "co_names", ())
+    return "ensure_ui_human" in names
+
+
+def test_every_admin_route_of_the_connector_pages_checks_for_a_person() -> None:
+    """A new route that changes something, or that has the plain admin check, fails here."""
+    routes = [
+        route
+        for route in iter_routes(build_connectors_router().routes)
+        if isinstance(route, APIRoute) and route.path.startswith("/ui/connectors")
+    ]
+    checked = {
+        (method, route.path)
+        for route in routes
+        for method in route.methods
+        if any(_checks_for_a_person(call) for call in _dependency_calls(route.dependant))
+    }
+    changes = {(method, route.path) for route in routes for method in route.methods - {"GET"}}
+    role_only = [
+        route.path
+        for route in routes
+        if resolve_operator_or_403 in _dependency_calls(route.dependant)
+    ]
+
+    assert ("POST", "/ui/connectors/target/{name}/probe") in checked
+    assert ("GET", "/ui/connectors/registry/ingest/jobs/{job_id}") in checked
+    assert role_only == []
+    assert {path for _method, path in changes - checked} == _CHECKED_IN_THE_HANDLER
+
+
+@pytest.mark.parametrize("principal_kind", ["service", "agent"])
+@pytest.mark.parametrize(
+    ("method", "path", "data"),
+    [
+        ("GET", "/ui/connectors/overrides", {}),
+        ("GET", "/ui/connectors/registry/ingest", {}),
+        ("POST", "/ui/connectors/registry/ingest", {"catalog_entry": "harbor/2.x"}),
+        ("GET", f"/ui/connectors/registry/ingest/jobs/{uuid.UUID(int=1)}", {}),
+        ("GET", f"{_REGISTRY}/enable", {}),
+        ("POST", f"{_REGISTRY}/enable", {}),
+        ("GET", f"{_REGISTRY}/disable", {}),
+        ("POST", f"{_REGISTRY}/disable", {}),
+        ("GET", f"{_REGISTRY}/delete", {}),
+        ("DELETE", _REGISTRY, {}),
+        ("PATCH", f"{_REGISTRY}/review/operation", {"op_id": _OP_ID, "is_enabled": "true"}),
+        (
+            "PATCH",
+            f"{_REGISTRY}/review/ungrouped/operation",
+            {"op_id": _OP_ID, "is_enabled": "true"},
+        ),
+        ("PUT", f"{_REGISTRY}/review/tenant-setting/operation", {"op_id": _OP_ID}),
+        ("PUT", f"{_REGISTRY}/review/tenant-setting/groups/resources", {"enabled": "on"}),
+        ("POST", "/ui/connectors/target/any-target/probe", {}),
+    ],
+)
+def test_a_machine_login_is_refused_on_the_admin_routes(
+    method: str, path: str, data: dict[str, str], principal_kind: str
+) -> None:
+    """A service login with the admin role, and an agent login, change and read nothing."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub="machine-login",
+        role=TenantRole.TENANT_ADMIN,
+        principal_kind=principal_kind,
+    )
+    try:
+        response = client.request(method, path, data=data or None, headers=_edit_headers(csrf))
+    finally:
+        mock.stop()
+
+    assert response.status_code == 403, response.text
+    if principal_kind == "service":
+        assert "human_principal_required" in response.text
+    # Still there, and still switched off.
+    assert _read_op_governance() == ("safe", False, False)

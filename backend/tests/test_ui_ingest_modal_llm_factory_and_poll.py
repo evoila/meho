@@ -58,7 +58,7 @@ from meho_backplane.operations.ingest.pipeline import IngestionPipelineResult
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.connectors.ingest_router import build_ingest_router
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import resolve_human_admin_or_403
 
 _TENANT_A = uuid.UUID("00000000-0000-0000-0000-000000008330")
 _TENANT_B = uuid.UUID("00000000-0000-0000-0000-000000008331")
@@ -97,7 +97,7 @@ def _build_ui_app(tenant_id: uuid.UUID) -> FastAPI:
 
     app = FastAPI()
     app.include_router(build_ingest_router())
-    app.dependency_overrides[resolve_operator_or_403] = _op_dep
+    app.dependency_overrides[resolve_human_admin_or_403] = _op_dep
     app.dependency_overrides[require_ui_session] = _sess_dep
     return app
 

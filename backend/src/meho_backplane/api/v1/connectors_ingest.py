@@ -209,6 +209,7 @@ from meho_backplane.api.v1.policy_classification import (
 )
 from meho_backplane.api.v1.policy_op_edit import (
     OP_PATCH_RESPONSES,
+    POLICY_EDIT_WAITS,
     edit_waits,
     op_edit_params,
     policy_edit_answer,
@@ -1869,7 +1870,13 @@ async def apply_op_edit(
     id stored in more than one copy is refused with ``409``. The switch of
     an operation in no group sets *in_no_group_only*: an operation that is
     in a group at the moment of the write is refused with ``400``.
+
+    It never changes the risk level or approval: that edit waits for
+    approval as ``policy.op_edit``, so a *body* that sets one of them is
+    refused with ``403`` before anything is read or stored.
     """
+    if edit_waits(body):
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=POLICY_EDIT_WAITS)
     service = ReviewService(operator)
     # Forward custom_description only when the operator supplied one. The
     # REST body cannot express a null-clear (EditOpBody.custom_description
@@ -1878,8 +1885,6 @@ async def apply_op_edit(
     # than a bare None — which the service now reads as an explicit
     # clear-to-NULL (the MCP tool's null-clear path).
     edit_op_overrides: dict[str, Any] = {
-        "safety_level": body.safety_level,
-        "requires_approval": body.requires_approval,
         "is_enabled": body.is_enabled,
         "reason": body.reason,
         "prefer": prefer,

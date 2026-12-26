@@ -4248,9 +4248,6 @@ type BodyUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdReviewOperatio
 	CustomDescription *string `json:"custom_description"`
 	IsEnabled         *string `json:"is_enabled"`
 	OpId              string  `json:"op_id"`
-	Reason            *string `json:"reason"`
-	RequiresApproval  *string `json:"requires_approval"`
-	SafetyLevel       *string `json:"safety_level"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
 	//

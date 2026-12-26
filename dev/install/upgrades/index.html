@@ -6003,6 +6003,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.54.0</strong></td>
+<td>A policy file with a new agent rule for a connector that the tenant does not have is now refused, with the closest known name as a hint. Before, such a rule was stored and never counted. A stored rule with such a name gives a warning only. The import form of the Policy page now asks only for the file you previewed: when the policy, a standing grant or the file changed after the preview, look at the changes again.</td>
+<td>Nothing for stored policies. If you import policy files from a script for a new tenant, add the connector first and import the file after it.</td>
+</tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
 <td>A satellite runner can read the passwords of its site from a folder at that site. The target's <code>secret_ref</code> is <code>local:&lt;name&gt;</code>, and the runner reads the file <code>&lt;name&gt;</code> from the folder that <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> names. The central MEHO stores only the name. A runner without this setting works as before.</td>
 <td>Nothing, unless a check at a site needs a password. Then upgrade the central MEHO first and the runner after it, put the password file at the site, and set <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> on the runner. The steps are at https://evoila.github.io/meho/latest/guides/satellite-gateway/#passwords-kept-at-the-site.</td>
 </tr>

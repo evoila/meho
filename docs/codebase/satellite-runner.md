@@ -237,7 +237,10 @@ through):
   `PUT /api/v1/checks/assignment/{runner}` (`api/v1/checks.py`), which
   needs a person with the `tenant_admin` role (a service, agent or runner
   login gets 403 `human_principal_required`); a non-`safe` item gets 422
-  `assignment_op_not_safe` and nothing is stored.
+  `assignment_op_not_safe` and nothing is stored. An item whose operation
+  waits for approval on every call (its own row, or `approvals.operations` of
+  the install's or the tenant's policy file) gets 422
+  `assignment_op_requires_approval`.
 - **Edge executor** — `_screen_item` (`runner/executor.py`): re-screens the
   delivered item independently, refusing `EXCLUDED` outright and any item
   whose principal is in another tenant than its target, verifying the
@@ -423,8 +426,8 @@ Stage-3 gate** — so the write tier does not reach steady state without it.
 The revocation check is a **separate central gate** from the composed
 `evaluate_remote_write_gate` (which composes the four mechanisms; #3189 wires
 it): revocation is its own Stage-3 term, enforced live off the runner
-principal's `revoked` column, **scoped to the `remote-write` tier only** so
-the read path's coarse kill switch is untouched.
+principal's `revoked` column. The mint checks it for the `remote-write` tier
+only; the claim of a queued command checks it for every tier.
 
 - **No new mint to a revoked runner** — `mint_gateway_command`
   (`operations/gateway_commands.py`): in the `REMOTE_WRITE` branch, a DB read
@@ -432,17 +435,18 @@ the read path's coarse kill switch is untouched.
   `MintRefusalCode.RUNNER_REVOKED` **before** the composed gate, so a revoked
   runner reads the specific refusal and no command row is written. A `safe`
   mint never reaches this branch.
-- **No delivery of an already-minted write** (the materialisation half) —
-  `claim_next_command` (`gateway/queue.py`): the poll route reads the live
-  `revoked` flag off the scope-gate row (once per poll) and threads
-  `runner_revoked` into the claim, which narrows to `safety_level NOT IN
-  REMOTE_WRITE_SAFETY_LEVELS`. So a `remote-write` command minted *before*
-  revocation is never handed to the runner post-revocation (it stays
-  `pending` and expires under its capability TTL), while a queued `safe`
-  command still delivers. This needs the op's `safety_level` denormalised
-  onto the command row at mint (migration `0091`) — the same "bind at mint,
-  check at delivery without a re-lookup" discipline as `params_hash` /
-  `expires_at`.
+- **No delivery to a revoked runner** — `claim_next_command`
+  (`gateway/queue.py`): a revoked runner claims no queued command, of any
+  risk level. Each claim attempt reads the runner row again, so a revoke
+  during an open long-poll counts at the next attempt (about one second) and
+  the poll ends with 204. The read is in the transaction of the claim and
+  takes a `FOR SHARE` lock on the row, so a claim and a revoke take turns:
+  after a revoke is committed no command is handed out. The `UPDATE` that
+  hands the command out has the same condition, so this also holds on SQLite,
+  which has no row locks. The command stays
+  `pending` and expires under its TTL. A runner name with no row in the
+  tenant claims nothing either. The claim takes the lock only when there is a
+  command to hand out, so an idle poll locks nothing.
 - **At the edge** — `_screen_item` (`runner/executor.py`): the DB-free edge
   cannot itself read `revoked`, but it already fail-closes on **every**
   `remote-write` item through the unprovisioned composed gate
@@ -904,7 +908,8 @@ A Sensor with `runner_name = <runner>` is a check of that runner:
   items. `check_ref` is the Sensor id. `runner_op_refusal` decides whether
   the runner may run the op: an enabled, safe, handler-backed descriptor
   whose *effective* policy (`lookup_descriptor`, operator overrides applied)
-  needs no approval, that is not a safe write and not a call that waits for
+  needs no approval, that `approvals.operations` of the install's and the
+  tenant's stored policy file does not name, that is not a safe write and not a call that waits for
   a person. Else the item is dropped with a warning; hand-written items use
   the same check. An op that needs approval by a rule set after the Sensor was
   created leaves the runner's list too. Create, edit and the Dashboard file

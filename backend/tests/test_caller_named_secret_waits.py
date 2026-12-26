@@ -52,6 +52,7 @@ from meho_backplane.operations._preview import (
     build_proposed_effect,
 )
 from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.secret_ref import (
@@ -612,15 +613,18 @@ def _runner_row(schema: Any) -> EndpointDescriptor:
 @pytest.mark.usefixtures("not_registered")
 def test_a_runner_does_not_run_a_call_that_names_its_secret() -> None:
     row = _runner_row(_GUEST_SCHEMA)
-    assert runner_op_refusal(row, _GUEST_READ, dict(_SETS_REF)) == "op_waits_for_person"
-    assert runner_op_refusal(row, _GUEST_READ, dict(_NO_REF)) is None
+    assert (
+        runner_op_refusal(row, _GUEST_READ, dict(_SETS_REF), policy=ApprovePolicy())
+        == "op_waits_for_person"
+    )
+    assert runner_op_refusal(row, _GUEST_READ, dict(_NO_REF), policy=ApprovePolicy()) is None
 
 
 @pytest.mark.parametrize("schema", _BROKEN_MARKS, ids=["mark-not-a-bool", "mark-outside-an-input"])
 @pytest.mark.usefixtures("not_registered")
 def test_a_runner_does_not_run_a_row_with_a_broken_mark(schema: dict[str, Any]) -> None:
     row = _runner_row(schema)
-    assert runner_op_refusal(row, _GUEST_READ, {}) == "op_waits_for_person"
+    assert runner_op_refusal(row, _GUEST_READ, {}, policy=ApprovePolicy()) == "op_waits_for_person"
 
 
 # ---------------------------------------------------------------------------

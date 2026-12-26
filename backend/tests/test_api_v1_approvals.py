@@ -629,7 +629,7 @@ async def test_decide_without_async_runs_inline_as_before(
 # ---------------------------------------------------------------------------
 
 
-def _approve_only_token(key: Any, *, sub: str = "approve-only") -> str:
+def _approve_only_token(key: Any, *, sub: str = "approve-only", fresh: bool = True) -> str:
     """Mint a dedicated approver: ``read_only`` role + the ``approver`` flag."""
     return mint_token(
         key,
@@ -637,7 +637,7 @@ def _approve_only_token(key: Any, *, sub: str = "approve-only") -> str:
         tenant_role=TenantRole.READ_ONLY.value,
         tenant_id=str(_TENANT_A),
         approver=True,
-        fresh_sign_in=True,
+        fresh_sign_in=fresh,
     )
 
 
@@ -677,7 +677,7 @@ def test_approve_only_principal_call_gets_a_readers_answer(client: TestClient) -
         response = client.post(
             "/api/v1/operations/call",
             json={"connector_id": "vault-1.x", "op_id": "vault.kv.put"},
-            headers={"Authorization": f"Bearer {_approve_only_token(key)}"},
+            headers={"Authorization": f"Bearer {_approve_only_token(key, fresh=False)}"},
         )
     assert response.status_code == 200, response.text
     assert response.json()["extras"]["error_code"] == "unknown_op", response.text

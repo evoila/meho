@@ -250,6 +250,7 @@ def _turn(op_id: str, *, enabled: bool, connector_id: str = _CONNECTOR) -> None:
         tenant_id=str(_TENANT),
         tenant_role="tenant_admin",
         fresh_sign_in=True,
+        extra_claims={"azp": "meho-cli"},
     )
     clear_jwks_cache()
     with respx.mock(assert_all_called=False) as router:

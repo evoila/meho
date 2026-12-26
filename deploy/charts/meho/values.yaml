@@ -1631,7 +1631,8 @@ coreKeycloak:
     displayName: Company login
     # -- The company login's discovery address, for example
     # `https://<idp>/application/o/<slug>/.well-known/openid-configuration`.
-    # Keycloak reads it at every install and upgrade. Required when on.
+    # Keycloak reads it at every install and upgrade. A private address must
+    # be on `config.targetSsrfAllowlist`. Required when on.
     discoveryUrl: ""
     # -- The client id from the company login system. Required when on.
     clientId: ""

@@ -244,8 +244,16 @@ class Approver:
         """A token from the approval sign-in, as the command line sends it."""
         return mint_token(self.key, fresh_sign_in=True, **self._claims())
 
+    def login_token(self) -> str:
+        """A token of ``meho login``: every call but an approval sends this one."""
+        claims = self._claims()
+        extra = {**(claims.pop("extra_claims", None) or {}), "azp": "meho-cli"}
+        return mint_token(self.key, fresh_sign_in=True, extra_claims=extra, **claims)
+
     def rest(self, path: str, *, method: str = "post", body: Any = None) -> Any:
-        headers = {"Authorization": f"Bearer {self.rest_token()}"}
+        approval = path.startswith("/api/v1/approvals/") and not path.endswith("/rerun")
+        token = self.rest_token() if approval else self.login_token()
+        headers = {"Authorization": f"Bearer {token}"}
         with self.signed_in():
             return self.client.request(method.upper(), path, json=body, headers=headers)
 

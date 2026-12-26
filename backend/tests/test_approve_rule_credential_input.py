@@ -166,8 +166,8 @@ async def client() -> AsyncIterator[tuple[httpx.AsyncClient, Any]]:
             yield ac, key
 
 
-def _headers(key: Any, sub: str, role: str) -> dict[str, str]:
-    token = mint_token(key, sub=sub, tenant_id=str(_TENANT), tenant_role=role, fresh_sign_in=True)
+def _headers(key: Any, sub: str, role: str, *, fresh: bool = True) -> dict[str, str]:
+    token = mint_token(key, sub=sub, tenant_id=str(_TENANT), tenant_role=role, fresh_sign_in=fresh)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -224,7 +224,7 @@ async def test_the_rerun_after_the_approve_runs_and_is_not_refused(
     response = await ac.post(
         f"/api/v1/approvals/{parked}/rerun",
         json={},
-        headers=_headers(key, "credread-requester", "operator"),
+        headers=_headers(key, "credread-requester", "operator", fresh=False),
     )
 
     assert response.status_code == 200, response.text

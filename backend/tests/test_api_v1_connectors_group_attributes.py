@@ -135,6 +135,8 @@ def _token(
         platform_admin=platform_admin,
         principal_kind=principal_kind,
         fresh_sign_in=fresh_sign_in,
+        # The approval client's token is good for approvals only.
+        extra_claims={"azp": "meho-cli"} if fresh_sign_in else None,
     )
     return key, token
 

@@ -13,17 +13,19 @@ Keycloak, with a second realm as the company login, is in
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import re
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pytest
 import yaml
 
+from meho_backplane.auth.company_login_claim import company_login_role
 from meho_backplane.core.company_login import (
     CLEANUP_CONFIG_KEY,
     MAPPER_PREFIX,
@@ -31,6 +33,7 @@ from meho_backplane.core.company_login import (
     SECRET_ENV,
     CompanyLoginPlan,
 )
+from meho_backplane.core.company_login_people import MARK_MAPPER
 from meho_backplane.core.keycloak import RealmStageError, Reply, finish_realm
 from tests.test_core_keycloak_stage import (
     _ENV,
@@ -46,6 +49,7 @@ _IDP = f"{_BASE}/identity-provider/instances"
 _DISCOVERY = "https://idp.test/application/o/meho/.well-known/openid-configuration"
 _SECRET = "company-secret-value-0123456789"
 _MASK = "**********"
+_ROLE = company_login_role("company")
 _ENV_ON = {**_ENV, SECRET_ENV: _SECRET}
 _FOUND = {
     "issuer": "https://idp.test/application/o/meho/",
@@ -79,6 +83,17 @@ class CompanyKeycloak(FakeKeycloak):
         self.linked: set[str] = set()
         # Usernames of the people that also have a Keycloak password.
         self.with_password: set[str] = set()
+        # Usernames of the people with a passkey, and of those from a directory.
+        self.with_passkey: set[str] = set()
+        self.from_directory: set[str] = set()
+        # Realm roles by name, who holds them, and the mappers of client scopes.
+        self.roles: dict[str, dict[str, Any]] = {}
+        self.role_users: dict[str, set[str]] = {}
+        self.scope_mappers: dict[str, dict[str, Any]] = {}
+        # Usernames of the people whose logins were ended, in order.
+        self.signed_out: list[str] = []
+        # Username -> the clients with an offline login of that person.
+        self.offline: dict[str, set[str]] = {}
         # Says which requests (method, path) time out instead of answering.
         self.times_out: Callable[[str, str], bool] | None = None
         # Replies that replace the fake's own: (method, end of the path) -> reply.
@@ -102,6 +117,9 @@ class CompanyKeycloak(FakeKeycloak):
                     "provider_mappers": self.provider_mappers,
                     "auth_configs": self.auth_configs,
                     "redirector": self.redirector,
+                    "roles": self.roles,
+                    "role_users": self.role_users,
+                    "scope_mappers": self.scope_mappers,
                 }
             ),
         }
@@ -150,6 +168,30 @@ class CompanyKeycloak(FakeKeycloak):
                 return Reply(200, copy.deepcopy(config))
             if match.group(1) not in self.configs:
                 return Reply(404, None)
+        if path == f"{_BASE}/users" and "idpAlias" in params:
+            assert params["briefRepresentation"] == "false"
+            found = [
+                {
+                    "id": u["id"],
+                    "username": u["username"],
+                    **({"federationLink": "ldap"} if u["username"] in self.from_directory else {}),
+                }
+                for u in self.users.values()
+                if u["username"] in self.linked and params["idpAlias"] == "company"
+            ]
+            first, limit = int(params["first"]), int(params["max"])
+            return Reply(200, found[first : first + limit])
+        if match := re.fullmatch(rf"{_BASE}/roles/([^/]+)(/users)?", path):
+            role = self.roles.get(match.group(1))
+            if role is None:
+                return Reply(404, {"error": "Could not find role"})
+            if not match.group(2):
+                return Reply(200, copy.deepcopy(role))
+            holders = [{"id": i} for i in sorted(self.role_users[match.group(1)])]
+            first, limit = int(params["first"]), int(params["max"])
+            return Reply(200, holders[first : first + limit])
+        if path == f"{_BASE}/client-scopes/{self.scopes['roles']['id']}/protocol-mappers/models":
+            return Reply(200, copy.deepcopy(list(self.scope_mappers.values())))
         if match := re.fullmatch(rf"{_BASE}/groups/([^/]+)/members", path):
             assert params["briefRepresentation"] == "true"
             name = next(n for n, g in self.groups.items() if g["id"] == match.group(1))
@@ -166,7 +208,12 @@ class CompanyKeycloak(FakeKeycloak):
             return Reply(200, links if user["username"] in self.linked else [])
         if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/credentials", path):
             name = self._user_by_id(match.group(1))["username"]
-            return Reply(200, [{"type": "password"}] if name in self.with_password else [])
+            passkey = [{"type": "webauthn-passwordless"}] if name in self.with_passkey else []
+            password = [{"type": "password"}] if name in self.with_password else []
+            return Reply(200, [{"type": "otp"}, *password, *passkey])
+        if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/consents", path):
+            name = self._user_by_id(match.group(1))["username"]
+            return Reply(200, [{"clientId": c} for c in sorted(self.offline.get(name, ()))])
         if match := re.fullmatch(rf"{_IDP}/([^/]+)/mappers", path):
             alias = match.group(1)
             return Reply(
@@ -204,6 +251,22 @@ class CompanyKeycloak(FakeKeycloak):
             new_id = str(uuid.uuid4())
             self.provider_mappers[new_id] = {"id": new_id, **copy.deepcopy(body)}
             return Reply(201, None, f"{path}/{new_id}")
+        if path == f"{_BASE}/roles":
+            self.roles[body["name"]] = {"id": str(uuid.uuid4()), **copy.deepcopy(body)}
+            self.role_users[body["name"]] = set()
+            return Reply(201, None, f"{path}/{body['name']}")
+        if path == f"{_BASE}/client-scopes/{self.scopes['roles']['id']}/protocol-mappers/models":
+            new_id = str(uuid.uuid4())
+            self.scope_mappers[new_id] = {"id": new_id, **copy.deepcopy(body)}
+            return Reply(201, None, f"{path}/{new_id}")
+        if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/role-mappings/realm", path):
+            (role,) = body
+            assert role == self.roles[role["name"]]
+            self.role_users[role["name"]].add(match.group(1))
+            return Reply(204, None)
+        if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/logout", path):
+            self.signed_out.append(self._user_by_id(match.group(1))["username"])
+            return Reply(204, None)
         if path == f"{_BASE}/authentication/executions/exec-idp/config":
             new_id = str(uuid.uuid4())
             self.auth_configs[new_id] = {"id": new_id, **copy.deepcopy(body)}
@@ -220,6 +283,11 @@ class CompanyKeycloak(FakeKeycloak):
         if match := re.fullmatch(rf"{_IDP}/([^/]+)/mappers/([^/]+)", path):
             assert body["id"] == match.group(2)
             self.provider_mappers[match.group(2)] = copy.deepcopy(body)
+            return Reply(204, None)
+        if match := re.fullmatch(
+            rf"{_BASE}/client-scopes/[^/]+/protocol-mappers/models/(.+)", path
+        ):
+            self.scope_mappers[match.group(1)] = copy.deepcopy(body)
             return Reply(204, None)
         if match := re.fullmatch(rf"{_IDP}/([^/]+)", path):
             provider = self.providers[match.group(1)]
@@ -250,10 +318,19 @@ class CompanyKeycloak(FakeKeycloak):
             name = next(n for n, g in self.groups.items() if g["id"] == match.group(2))
             user["groups"] = [g for g in user["groups"] if g != name]
             return Reply(204, None)
+        if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/consents/([^/]+)", path):
+            name = self._user_by_id(match.group(1))["username"]
+            self.offline[name].remove(unquote(match.group(2)))
+            return Reply(204, None)
         return super()._delete(path, body, params)
 
     def mappers(self) -> dict[str, dict[str, Any]]:
-        return {m["name"]: m for m in self.provider_mappers.values()}
+        """The mappers of the company login, without the one that marks its people."""
+        return {m["name"]: m for m in self.provider_mappers.values() if m["name"] != MARK_MAPPER}
+
+    def marked(self) -> set[str]:
+        ids = self.role_users.get(_ROLE, set())
+        return {name for name, user in self.users.items() if user["id"] in ids}
 
     def default_provider(self) -> str | None:
         config_id = self.redirector.get("authenticationConfig")
@@ -261,6 +338,19 @@ class CompanyKeycloak(FakeKeycloak):
             return None
         value: str | None = self.auth_configs[config_id]["config"].get("defaultProvider")
         return value
+
+
+def public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every name has a public address. The suite's own stub knows no name (``conftest``)."""
+    monkeypatch.setattr(
+        "meho_backplane.targets.ssrf_guard._resolve_addrs",
+        lambda host: [ipaddress.ip_address("8.8.8.8")],
+    )
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    public_dns(monkeypatch)
 
 
 def _company(**overrides: Any) -> dict[str, Any]:

@@ -3857,9 +3857,14 @@ view gets the answer of a target that does not resolve.</p>
 Every audit row names the profile in its <code>mcp_profile</code> field.</p>
 <p>A login client can be tied to one profile, so its token works only at
 that profile's URL. See "A login client for one tool profile" on the
-Keycloak realm setup page. The MCP resources (<code>resources/list</code>,
-<code>resources/read</code>) are not limited by a profile; they hold no connector
-data.</p>
+Keycloak realm setup page.</p>
+<p>Every profile, also <code>investigate</code> and <code>operate</code>, limits the MCP
+resources to its tools. A session reads a resource only when its profile
+has the tool that gives the same data. So the announcement feed of the
+tenant is only in a profile that starts from <code>operate</code>, and
+<code>meho://docs/...</code> is in no profile. Tenant info, tenant conventions,
+knowledge and memory are in every profile. MEHO does not check their text
+for names of other connectors.</p>
 <p>Every session gets short tool texts. Each result comes once, as JSON
 text: no tool declares an output schema, and no result has
 <code>structuredContent</code>. The URL options <code>texts=short</code> and

@@ -5955,6 +5955,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.54.0</strong></td>
+<td>An MCP session with a tool profile (<code>?profile=&lt;name&gt;</code>) now gets only the MCP resources that match the tools of its profile. The docs resources are in no profile. The announcement feed of the tenant is only in a profile that starts from <code>operate</code>. A session without a profile works as before.</td>
+<td>Nothing, unless a client with a profile reads <code>meho://docs/...</code> or the announcement feed. Connect that client without the profile, or with a profile that starts from <code>operate</code> for the feed.</td>
+</tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
 <td>A satellite runner can read the passwords of its site from a folder at that site. The target's <code>secret_ref</code> is <code>local:&lt;name&gt;</code>, and the runner reads the file <code>&lt;name&gt;</code> from the folder that <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> names. The central MEHO stores only the name. A runner without this setting works as before.</td>
 <td>Nothing, unless a check at a site needs a password. Then upgrade the central MEHO first and the runner after it, put the password file at the site, and set <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> on the runner. The steps are at https://evoila.github.io/meho/latest/guides/satellite-gateway/#passwords-kept-at-the-site.</td>
 </tr>

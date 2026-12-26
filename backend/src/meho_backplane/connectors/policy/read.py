@@ -47,8 +47,8 @@ from meho_backplane.operations._secret_values import hide_secret_values
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.agent_rules import (
+    ROLE_LIMITS,
     RULE_CALLERS,
-    RULE_ROLE_LIMITS,
     RULE_ROLES,
     AgentRule,
     read_rules_from_document,
@@ -243,7 +243,7 @@ def _runs_up_to(rules: Sequence[AgentRule], role: str, caller: str, limit: str) 
     rule = rule_for(general, role, "any", caller=caller)
     if rule is None:
         return LIMIT_LEVELS[0]
-    return min((rule.up_to, limit, RULE_ROLE_LIMITS[role]), key=LIMIT_LEVELS.index)
+    return min((rule.up_to, limit, ROLE_LIMITS[role]), key=LIMIT_LEVELS.index)
 
 
 def _summary(

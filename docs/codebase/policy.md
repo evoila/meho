@@ -1206,6 +1206,23 @@ text as the import refusal. The entries are data: no call reads them
   who is a platform admin (`_check_scope`).
   `tests/test_policy_reads_one_rule.py` checks each kind of caller on every
   read and on the overrides report.
+- `policy.read` (`connectors/policy/read.py`, connector
+  `policy-registry-1.x`) gives an Admin's own assistant the policy of the
+  tenant over `call_operation`. It is `safe`, takes no parameters, and
+  never reads the install's policy as a file. Its rule is stricter than the
+  one of the REST reads: the requester check `policy_read_refusal` lets in
+  only the kinds of caller `person` and `personal_agent` (`caller_kind`),
+  so a service login with the Admin role, an agent login, a runner, a
+  hosted agent run and a login of MEHO's own code are refused before the
+  call waits. A person also needs the `tenant_admin` role (the role floor).
+  The handler checks both again. The answer has the file of
+  `export_policy`, `based_on` for `policy.apply`, and a summary: how far
+  each kind of agent runs without a person by role, the outer limits, the
+  stricter approvers by level, and counts. `based_on` is read before the
+  file, so a draft made from an answer that is out of date is refused. A
+  stored policy that cannot be read is an error. A secret in the file is
+  hidden, and `has_hidden_values` says so.
+  `tests/test_policy_read_operation.py` checks all of this.
 - An import is a change of rights. `POST /api/v1/policy/import` calls the
   typed operation `policy.apply` (`connectors/policy/apply.py`, connector
   `policy-registry-1.x`) through the dispatcher. It is `dangerous`, waits
@@ -1688,4 +1705,7 @@ part),
 removed install variables),
 `backend/tests/test_api_v1_policy_install_limits_card.py` (the `limits`
 part on the approval card of an install import),
+`backend/tests/test_policy_read_operation.py` (`policy.read`: who may
+read, two tenants, a made-up secret, and the way from the read to the
+approved import),
 `cli/internal/cmd/policy/file_test.go`.

@@ -130,6 +130,7 @@ nav:
       - Audit forensics: guides/audit-forensics.md
       - The settings file: guides/settings-file.md
       - The policy file: guides/policy-file.md
+      - Change the policy with your AI assistant: guides/policy-with-your-assistant.md
       - Move an imported connector: guides/move-a-connector.md
       - Flight recorder: guides/flight-recorder.md
       - Runbooks: guides/runbooks.md

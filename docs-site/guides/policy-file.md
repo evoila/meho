@@ -24,6 +24,9 @@ sign in as a person. A service login with the Admin role may read it too;
 an agent login may not. Only a platform admin who signs in as a person
 reads the install's policy.
 
+An Admin can also let their own AI assistant read the policy and draft a
+change: see [Change the policy with your AI assistant](policy-with-your-assistant.md).
+
 !!! note "On every install"
 
     The policy file needs no setting. Every install takes the commands

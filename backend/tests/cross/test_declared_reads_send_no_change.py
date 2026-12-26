@@ -276,6 +276,7 @@ NOT_REACHED: Final[Mapping[ReadKey, str]] = {
         "policy-registry-1.x",
         "policy.classify_preview",
     ): "it reads MEHO's own operation rows and stored policy, no HTTP",
+    ("policy-registry-1.x", "policy.read"): "it reads MEHO's own stored policy, no HTTP",
     ("targets-registry-1.x", "targets.probe"): (
         "it loads the named target from MEHO's own table, and the test target is never "
         "stored; on a stored target it sends only the product check of that target's connector"

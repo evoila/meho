@@ -20,6 +20,7 @@ import json
 import time
 import uuid
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -101,11 +102,11 @@ def _stub_ingest_seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "meho_backplane.events.ingest.service.read_event_source_secret", _read_secret
     )
 
-    async def _no_slot(*_a: object, **_k: object) -> None:
-        return None
+    async def _no_copy(_id: object, _ref: str, _window: int, read: Any) -> SecretStr:
+        return await read()
 
     monkeypatch.setattr("meho_backplane.events.ingest.service.enforce_ingest_rate_limit", _no_op)
-    monkeypatch.setattr("meho_backplane.events.ingest.service.take_check_slot", _no_slot)
+    monkeypatch.setattr("meho_backplane.events.ingest.service.cached_secret", _no_copy)
     yield
 
 

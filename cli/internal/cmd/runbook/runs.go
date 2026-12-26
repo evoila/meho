@@ -64,9 +64,9 @@ func newRunsCmd() *cobra.Command {
 			"abandoned), --template-slug, --filter-work-ref (the whole " +
 			"ticket id), --limit (1..500, server " +
 			"default 100).\n\n" +
-			"Operators see only their own runs (the backend forces " +
-			"assignee=self regardless of the filter). Tenant_admins see " +
-			"all tenant runs unless --assignee narrows. Tenant scoping " +
+			"Operators and machine logins see only their own runs (the " +
+			"backend forces assignee=self regardless of the filter). A " +
+			"person with tenant_admin sees all tenant runs unless --assignee narrows. Tenant scoping " +
 			"is enforced server-side via the JWT.\n\n" +
 			"Output is run-level only -- no step bodies (opacity is " +
 			"enforced structurally at the substrate per #1313). To see " +

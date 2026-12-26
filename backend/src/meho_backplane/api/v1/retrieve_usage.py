@@ -14,7 +14,8 @@ that setting is off. Operator workflow:
 * ``GET /api/v1/retrieve/usage`` — operator's own tenant; defaults to
   the last 30 days, all three surfaces.
 * ``GET /api/v1/retrieve/usage?surface=kb`` — narrow to one surface.
-* ``GET /api/v1/retrieve/usage?since=2026-04-01`` — absolute ISO date.
+* ``GET /api/v1/retrieve/usage?since=2026-04-01`` — absolute ISO date,
+  at most 90 days back.
 * ``GET /api/v1/retrieve/usage?tenant_filter=<uuid>`` —
   ``tenant_admin``-only cross-tenant view. ``operator`` role with a
   non-null ``tenant_filter`` returns 403.
@@ -69,8 +70,9 @@ from meho_backplane.retrieval.usage import (
     SUPPORTED_SURFACES,
     SinceValueError,
     UsageReport,
+    UsageTooLargeError,
     compute_usage,
-    parse_since,
+    parse_usage_window,
 )
 
 __all__ = ["router"]
@@ -142,7 +144,9 @@ async def usage_endpoint(
     ``cross_tenant_requires_platform_admin`` unless the caller holds the
     ``platform_admin`` cross-tenant capability (#1638). *since*
     accepts ``<N>d`` / ``<N>h`` (relative) or an ISO-8601 date;
-    malformed → 400. ``surface=all`` (default) covers all three;
+    malformed, not in the past, or more than 90 days back → 400. A window
+    with more usage events than one report reads → 400 too; the report
+    never covers only a part of the window. ``surface=all`` (default) covers all three;
     ``surface=<one>`` narrows. Empty result is a structured zero
     report, not 404. Audit overrides + enrichment contextvars are
     bound before :func:`compute_usage` runs so a handler exception
@@ -153,7 +157,7 @@ async def usage_endpoint(
     surfaces = _resolve_surfaces(surface)
     now = datetime.now(UTC)
     try:
-        since_dt = parse_since(since, now=now)
+        since_dt = parse_usage_window(since, now=now)
     except SinceValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -165,15 +169,18 @@ async def usage_endpoint(
     )
 
     sessionmaker = get_sessionmaker()
-    async with sessionmaker() as session:
-        report = await compute_usage(
-            session=session,
-            since=since_dt,
-            until=now,
-            surfaces=surfaces,
-            tenant_id=target_tenant,
-            source="request_usage",
-        )
+    try:
+        async with sessionmaker() as session:
+            report = await compute_usage(
+                session=session,
+                since=since_dt,
+                until=now,
+                surfaces=surfaces,
+                tenant_id=target_tenant,
+                source="request_usage",
+            )
+    except UsageTooLargeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ``audit_row_count`` becomes the broadcast event's ``row_count``
     # field (per ``broadcast/events.py::_maybe_row_count``). Use the

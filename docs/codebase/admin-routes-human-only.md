@@ -80,7 +80,9 @@ a route to `require_human_admin` removes its line in the same change.
   change, because MCP tools and scripts may call it.
 - The guard finds the admin role through `require_role(TenantRole.TENANT_ADMIN)`.
   A route that checks the role some other way, and has no person check, is
-  not seen.
+  not seen. A route that every operator may call and that gives an admin
+  more (the runbook run list, run abort and template read) uses
+  `is_admin_person` (`auth/operator.py`) for the wider part.
 - The guard reads the REST routes only. The MCP tools have their own
   person-only list (`mcp/human_only.py`) and the console routes check
   people with `resolve_human_admin_or_403`.

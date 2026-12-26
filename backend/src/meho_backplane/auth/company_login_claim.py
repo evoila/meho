@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A person of the company login gets into MEHO only through the company login (B-168).
+"""A person of the company login gets into MEHO only through the company login.
 
 Keycloak lets every person set a password or a passkey of their own on their
 account page, also a person whom the company login created. With it they
@@ -64,11 +64,12 @@ def _company_logins(claims: Mapping[str, Any]) -> set[str]:
     roles = realm_access.get("roles") if isinstance(realm_access, Mapping) else None
     if not isinstance(roles, list):
         return set()
-    # An odd entry next to the role does not hide the role.
+    # An odd entry next to the role does not hide the role. The bare prefix
+    # names no login; MEHO never makes such a role.
     return {
         role.removeprefix(_ROLE_PREFIX)
         for role in roles
-        if isinstance(role, str) and role.startswith(_ROLE_PREFIX)
+        if isinstance(role, str) and role.startswith(_ROLE_PREFIX) and role != _ROLE_PREFIX
     }
 
 
@@ -82,7 +83,7 @@ def refuse_company_person_without_company_login(claims: Mapping[str, Any]) -> No
     if not aliases:
         return
     via = claims.get(LOGIN_VIA_CLAIM)
-    if isinstance(via, str) and via in aliases:
+    if isinstance(via, str) and via and via in aliases:
         return
     structlog.get_logger(__name__).warning("company_login_required", sub=claims.get("sub"))
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=COMPANY_LOGIN_REQUIRED)

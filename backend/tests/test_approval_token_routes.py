@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A token of the approval client is good for approvals only (B-168)."""
+"""A token of the approval client is good for approvals only."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from starlette.requests import Request
 from meho_backplane.auth.approval_token_routes import (
     APPROVAL_TOKEN_CLOSED,
     APPROVAL_TOKEN_ROUTES,
+    CONSOLE_APPROVAL_TOKEN_REFUSED,
     reject_approval_token_off_its_routes,
 )
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -51,6 +52,8 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     monkeypatch.setenv("KEYCLOAK_CLI_CLIENT_ID", "meho-cli")
     monkeypatch.delenv("KEYCLOAK_CLI_APPROVE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("UI_KEYCLOAK_APPROVE_CLIENT_ID", raising=False)
+    monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -133,6 +136,44 @@ def test_mcp_refuses_the_approval_token() -> None:
     answer = _call("POST", "/mcp", audience="https://meho.test/mcp", body=body)
     assert answer.status_code == 403
     assert "approval_token_route_closed" in answer.text
+
+
+@pytest.mark.parametrize("tenant", [_TENANT_A, _TENANT_B])
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/v1/targets"),
+        ("GET", "/api/v1/health"),
+        # Also what the command line's approval token may do.
+        ("GET", "/api/v1/approvals"),
+        ("POST", f"/api/v1/approvals/{_ID}/decide"),
+    ],
+)
+def test_no_route_takes_the_token_of_the_consoles_approval_sign_in(
+    method: str, path: str, tenant: str
+) -> None:
+    answer = _call(
+        method, path, azp="meho-web-approve", tenant_id=tenant, tenant_role="tenant_admin", body={}
+    )
+    assert answer.status_code == 403
+    assert answer.json()["detail"] == CONSOLE_APPROVAL_TOKEN_REFUSED
+
+
+def test_mcp_refuses_the_token_of_the_consoles_approval_sign_in() -> None:
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    audience = "https://meho.test/mcp"
+    answer = _call("POST", "/mcp", azp="meho-web-approve", audience=audience, body=body)
+    assert answer.status_code == 403
+    assert "console_approval_token_refused" in answer.text
+
+
+@pytest.mark.parametrize("shared_with", ["KEYCLOAK_CLI_CLIENT_ID", "UI_KEYCLOAK_CLIENT_ID"])
+def test_a_console_client_that_is_also_a_normal_login_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch, shared_with: str
+) -> None:
+    monkeypatch.setenv(shared_with, "meho-web-approve")
+    get_settings.cache_clear()
+    assert _call("GET", "/api/v1/targets", azp="meho-web-approve").status_code == 200
 
 
 def test_the_status_route_refuses_it_also_without_a_chosen_tenant() -> None:

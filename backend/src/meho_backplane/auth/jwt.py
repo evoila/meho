@@ -2072,7 +2072,7 @@ async def verify_jwt_for_audience(
     same for a chosen tenant: only the console's tenant picker and switch
     set it, because they do not work in the session's tenant.
 
-    Company login (B-168): a person whom the company login created and who
+    Company login: a person whom the company login created and who
     signed in with a Keycloak password or passkey instead gets 403
     ``company_login_required``
     (:mod:`meho_backplane.auth.company_login_claim`).

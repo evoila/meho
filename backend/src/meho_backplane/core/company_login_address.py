@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Which addresses the company login may use (B-168).
+"""Which addresses the company login may use.
 
 Keycloak runs inside the cluster and calls the discovery address of the company
 login, and then the addresses that the discovery document names. It sends the
@@ -11,19 +11,19 @@ list and the same check as for targets
 (:mod:`meho_backplane.targets.ssrf_guard`). A company login in your own network
 works when that network is on the list.
 
-A name that does not resolve passes, as it does for a target: Keycloak uses the
-same DNS, so it cannot reach a private address through that name either.
-Keycloak looks the name up itself, later. A DNS record that changes in between
-is not caught here.
+A name that does not resolve is refused, because nobody can say where it points.
+Keycloak (its Java runtime) looks the name up again itself, later. A DNS record
+that changes in between is not caught here.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import Final
 from urllib.parse import urlsplit
 
-from meho_backplane.targets.ssrf_guard import assert_public_destination_async
+from meho_backplane.targets.ssrf_guard import screen_and_resolve
 
 __all__ = ["AddressRefusedError", "check_discovered", "check_https"]
 
@@ -39,6 +39,10 @@ class AddressRefusedError(Exception):
 
 async def check_https(address: str, what: str, *, keycloak_calls: bool = True) -> None:
     """Refuse *address* unless it is HTTPS and, when Keycloak calls it, not private."""
+    # First, because urlsplit drops some of these without a word, and a browser
+    # reads a backslash as a slash.
+    if "\\" in address or any(char == " " or not char.isprintable() for char in address):
+        raise AddressRefusedError(f"{what} holds a space, a control character or a backslash")
     try:
         parts = urlsplit(address)
         host, port = parts.hostname, parts.port
@@ -48,13 +52,22 @@ async def check_https(address: str, what: str, *, keycloak_calls: bool = True) -
         raise AddressRefusedError(f"{what} does not start with https:// and a host name")
     if "@" in parts.netloc:
         raise AddressRefusedError(f"{what} holds a user name or a password")
+    if port == 0:
+        raise AddressRefusedError(f"{what} has port 0")
     if not keycloak_calls:
         return
     try:
-        await assert_public_destination_async(f"[{host}]" if ":" in host else host, port or 443)
+        # In a thread: the DNS lookup blocks.
+        found = await asyncio.to_thread(
+            screen_and_resolve,
+            f"[{host}]" if ":" in host else host,
+            port if port is not None else 443,
+        )
     except ValueError as exc:
         # The guard's own text: it names the setting, never the address found.
         raise AddressRefusedError(f"{what} is refused: {exc}") from None
+    if not found:
+        raise AddressRefusedError(f"{what} has a host name that MEHO cannot look up in DNS")
 
 
 async def check_discovered(found: Mapping[str, str]) -> None:

@@ -231,10 +231,14 @@ async def _off(admin: Admin, groups: GroupLookup) -> list[str]:
         return ["[ok]   Keycloak has no company login"]
     return [
         "[ok]   nobody can log in with the company login, and Keycloak shows its password form",
-        "[ok]   the people who came in through it are out of the MEHO groups it gave, and "
-        "Keycloak ended their logins. MEHO refuses them within a few minutes",
-        "[note] their accounts and the settings of the login stay in Keycloak, turned off. A "
-        "local account that was linked to the login keeps its password and its MEHO groups",
+        (
+            "[ok]   the people who came in through it are out of the MEHO groups it gave, and "
+            "Keycloak ended their logins. MEHO refuses them within a few minutes"
+        ),
+        (
+            "[note] their accounts and the settings of the login stay in Keycloak, turned off. A "
+            "local account that was linked to the login keeps its password and its MEHO groups"
+        ),
     ]
 
 

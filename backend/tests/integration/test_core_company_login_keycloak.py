@@ -51,10 +51,12 @@ tokens carry one issuer, whichever port the browser used.
     back without the level. Both are tokens of the console's second
     sign-in (#6282).
 12. A person whom the company login created sets a Keycloak password on their
-    own (B-168). MEHO refuses the token of a login with it, and still takes
-    their company login. ``company-login off`` takes them out of their group
-    and ends their logins, also an offline one. A local account that linked
-    itself to the company login keeps its password login and its group.
+    own. MEHO refuses the token of a login with it, and still takes
+    their company login. They then remove the company login from their
+    account. ``company-login off`` still takes them out of their group and
+    ends their logins, also an offline one from the same second. A local
+    account that linked itself to the company login keeps its password login
+    and its group.
 
 Set ``MEHO_TEST_CORE_KEYCLOAK_IMAGE`` to use a mirror of the subchart's
 image. Skips when Docker is missing or the container cannot start.
@@ -105,6 +107,7 @@ from meho_backplane.core.keycloak import (
     HttpAdmin,
     Plan,
     RealmStageError,
+    Reply,
     finish_realm,
     group_lookup,
 )
@@ -1381,7 +1384,7 @@ def _tokens(
         if form_id is None:
             pytest.fail(f"unexpected page: {_page_text(response.text)}")
         response = browser.send("POST", _form(response.text, form_id), data=forms[form_id])
-    pytest.fail("the sign-in does not end")
+    raise AssertionError("the sign-in does not end")
 
 
 async def _tenant_role(access_token: str) -> TenantRole:
@@ -1389,6 +1392,26 @@ async def _tenant_role(access_token: str) -> TenantRole:
         f"Bearer {access_token}", expected_audience="meho-backplane"
     )
     return operator.tenant_role
+
+
+class _RenewsAtLogout(HttpAdmin):
+    """Renews an offline login right before each sign-out, so in the same second.
+
+    Keycloak still takes such a token after its ``logout``: only the removal of
+    the offline login ends it.
+    """
+
+    def __init__(
+        self, http: httpx.AsyncClient, token_url: str, renew: dict[str, str], newest: str
+    ) -> None:
+        super().__init__(http)
+        self.token_url, self.renew, self.newest = token_url, renew, newest
+
+    async def call(self, method: str, path: str, **kwargs: Any) -> Reply:
+        if path.endswith("/logout"):
+            answer = httpx.post(self.token_url, data={**self.renew, "refresh_token": self.newest})
+            self.newest = answer.json().get("refresh_token", self.newest)
+        return await super().call(method, path, **kwargs)
 
 
 async def test_a_company_persons_own_password_does_not_open_meho(
@@ -1455,13 +1478,25 @@ async def test_a_company_persons_own_password_does_not_open_meho(
     await _run_stage(kc, store, group_map={"acme-ops": "MEHO-Operators"}, auto_redirect=False)
     assert "check these people: linda." in capfd.readouterr().out
 
+    # Jane removes the company login from her account. The mark stays.
+    users = f"{kc.base_url}/admin/realms/meho/users"
+    (jane,) = httpx.get(
+        users, headers=_master_headers(kc), params={"username": _PERSON, "exact": "true"}
+    ).json()
+    jane_url = f"{users}/{jane['id']}"
+    httpx.delete(
+        f"{jane_url}/federated-identity/company", headers=_master_headers(kc)
+    ).raise_for_status()
+
     async with httpx.AsyncClient(base_url=kc.base_url, timeout=30) as http:
-        admin = HttpAdmin(http)
+        admin = _RenewsAtLogout(http, token_url, renew, renewed.json()["refresh_token"])
         assert await admin.login("meho", "meho-admin", kc.env[ADMIN_SECRET_ENV])
         assert await turn_off_company_login(admin, "company", group_lookup(admin))
 
     assert _meho_groups(kc) == []
-    ended = httpx.post(token_url, data={**renew, "refresh_token": renewed.json()["refresh_token"]})
+    consents = httpx.get(f"{jane_url}/consents", headers=_master_headers(kc))
+    assert (consents.status_code, consents.json()) == (200, [])
+    ended = httpx.post(token_url, data={**renew, "refresh_token": admin.newest})
     assert (ended.status_code, ended.json()["error"]) == (400, "invalid_grant")
     by_password = _tokens(_Browser(kc), "linda", {"kc-form-login": local})
     assert await _tenant_role(by_password["access_token"]) is TenantRole.OPERATOR

@@ -13,13 +13,14 @@ Keycloak, with a second realm as the company login, is in
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import re
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pytest
 import yaml
@@ -91,6 +92,8 @@ class CompanyKeycloak(FakeKeycloak):
         self.scope_mappers: dict[str, dict[str, Any]] = {}
         # Usernames of the people whose logins were ended, in order.
         self.signed_out: list[str] = []
+        # Username -> the clients with an offline login of that person.
+        self.offline: dict[str, set[str]] = {}
         # Says which requests (method, path) time out instead of answering.
         self.times_out: Callable[[str, str], bool] | None = None
         # Replies that replace the fake's own: (method, end of the path) -> reply.
@@ -208,6 +211,9 @@ class CompanyKeycloak(FakeKeycloak):
             passkey = [{"type": "webauthn-passwordless"}] if name in self.with_passkey else []
             password = [{"type": "password"}] if name in self.with_password else []
             return Reply(200, [{"type": "otp"}, *password, *passkey])
+        if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/consents", path):
+            name = self._user_by_id(match.group(1))["username"]
+            return Reply(200, [{"clientId": c} for c in sorted(self.offline.get(name, ()))])
         if match := re.fullmatch(rf"{_IDP}/([^/]+)/mappers", path):
             alias = match.group(1)
             return Reply(
@@ -312,6 +318,10 @@ class CompanyKeycloak(FakeKeycloak):
             name = next(n for n, g in self.groups.items() if g["id"] == match.group(2))
             user["groups"] = [g for g in user["groups"] if g != name]
             return Reply(204, None)
+        if match := re.fullmatch(rf"{_BASE}/users/([^/]+)/consents/([^/]+)", path):
+            name = self._user_by_id(match.group(1))["username"]
+            self.offline[name].remove(unquote(match.group(2)))
+            return Reply(204, None)
         return super()._delete(path, body, params)
 
     def mappers(self) -> dict[str, dict[str, Any]]:
@@ -328,6 +338,19 @@ class CompanyKeycloak(FakeKeycloak):
             return None
         value: str | None = self.auth_configs[config_id]["config"].get("defaultProvider")
         return value
+
+
+def public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every name has a public address. The suite's own stub knows no name (``conftest``)."""
+    monkeypatch.setattr(
+        "meho_backplane.targets.ssrf_guard._resolve_addrs",
+        lambda host: [ipaddress.ip_address("8.8.8.8")],
+    )
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    public_dns(monkeypatch)
 
 
 def _company(**overrides: Any) -> dict[str, Any]:

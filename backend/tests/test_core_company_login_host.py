@@ -30,7 +30,13 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.settings import get_settings
 from tests.test_chart_core_bootstrap import _CORE_ON, _env, _job, _render
-from tests.test_core_company_login import _DISCOVERY, _FOUND, _SECRET, CompanyKeycloak
+from tests.test_core_company_login import (
+    _DISCOVERY,
+    _FOUND,
+    _SECRET,
+    CompanyKeycloak,
+    public_dns,
+)
 from tests.test_core_keycloak_stage import (
     _ENV,
     _REALM_FILE,
@@ -60,6 +66,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    public_dns(monkeypatch)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

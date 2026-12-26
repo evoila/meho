@@ -262,9 +262,11 @@ stage (`core/company_login.py`, `ensure_company_login`) does this, in order:
    address, the saved addresses stay, so an upgrade that turns
    `autoRedirect` off works while the company login is down. "Cannot be
    read" covers an error reply from Keycloak and a request to Keycloak that
-   times out while Keycloak waits for the company login. An address that is
-   not allowed is handled the same way: a new login stops the Job, and a
-   saved one goes on with its saved addresses and a line in the output.
+   times out while Keycloak waits for the company login. The saved addresses
+   are checked too. An address that is not allowed stops the Job, also for a
+   login that works now, and Keycloak does not get the client secret again.
+   Nothing in Keycloak changes, so people still log in the old way until the
+   address is fixed.
 3. **The mark.** Everyone the company login creates gets the realm role
    `meho-company-login-<alias>` (see "A company person's own password").
 4. **Group rules.** One "Advanced Claim to Group" mapper
@@ -296,7 +298,7 @@ stage (`core/company_login.py`, `ensure_company_login`) does this, in order:
    company login. Its output line is `auto-redirect (meho approval
    touch): ...`.
 
-**A company person's own password (B-168).** Every person in Keycloak can
+**A company person's own password.** Every person in Keycloak can
 open the account page and set a password or a passkey, also one whom the
 company login created. Keycloak has no switch per person against that. With
 such a password the person would get in after the company turned their
@@ -321,15 +323,25 @@ run the upgrade again. To make a company person a local one, take the role
 away from them and unlink the company login: while the link is there and the
 person has no password yet, the next upgrade gives the role back.
 
-**The addresses (B-168).** `core/company_login_address.py` checks the
+**The addresses.** `core/company_login_address.py` checks the
 discovery address and the addresses in the discovery document before
 Keycloak saves them. All of them must be `https://`. Those that Keycloak
 calls itself (discovery, token, user info, keys, token check) must also be
 public or on the install's list of trusted networks, `config.targetSsrfAllowlist`
 ([target-ssrf-guard.md](target-ssrf-guard.md)). The chart gives the Job the
 same list as the backplane when the company login is on. The addresses that
-only the browser opens may be private. Keycloak looks a name up again later,
-so a DNS record that changes after the check is not caught.
+only the browser opens may be private. A name that does not resolve is
+refused, so the Job also stops while the DNS name of the company login is
+gone. Keycloak looks a name up again later, so a DNS record that changes
+after the check is not caught.
+
+**Turning it off** (`turn_off_company_login`) takes the company login's
+people out of their MEHO groups and ends their logins. These are the people
+who are linked to it and the people with the mark, because a person can
+remove the link on the account page. Keycloak's `logout` keeps an offline
+login, and a token renewed in the same second still works after it. So the
+stage also removes each client's consent and offline login
+(`DELETE users/{id}/consents/{clientId}`).
 
 What is not done:
 

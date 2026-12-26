@@ -6432,7 +6432,7 @@ session made for approvals:
   through the `require_approval_sign_in` dependency in `auth/rbac.py`).
   It runs after `require_human_principal`, so a machine principal (agent,
   service, runner) still gets its 403 first.
-- **The approval client's token does nothing else (B-168).** It reaches only
+- **The approval client's token does nothing else.** It reaches only
   the routes in `auth/approval_token_routes.py`: list and read a request,
   its script and its result, approve, decide, reject, withdraw, the outcome
   check, the touch link, the approval lists, the same for run approvals, and
@@ -6441,7 +6441,10 @@ session made for approvals:
   not on the list, because it starts a change. Every other route
   and `/mcp` answer 403 `approval_token_route_closed`. A new route is closed
   until it is on the list. When one client is set for both `meho login` and
-  approvals, there is no such limit.
+  approvals, there is no such limit. The token of the console's approval
+  client (`UI_KEYCLOAK_APPROVE_CLIENT_ID`, default `meho-web-approve`) is for
+  the console alone: as a bearer token, every REST route and `/mcp` answer
+  403 `console_approval_token_refused`.
 - **Only the approval client.** The token's `azp` claim
   (`Operator.azp`) must be the approval client,
   `KEYCLOAK_CLI_APPROVE_CLIENT_ID` (default `meho-cli-approve`, chart

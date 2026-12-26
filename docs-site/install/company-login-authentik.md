@@ -509,7 +509,8 @@ difference: `iss` is `https://<keycloak-host>/realms/<realm>`.
   keeps its password.
 - **authentik in a private network.** The bootstrap Job refuses a private
   address that is not on the list `config.targetSsrfAllowlist`. Add the
-  network of authentik there.
+  network of authentik there. It also stops when it cannot look up the host
+  name of authentik in DNS.
 - **Group changes:** to move a person to another role, move them to
   another group in authentik. The next company login gives the new
   role.

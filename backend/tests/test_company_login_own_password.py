@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A company login person's own Keycloak password does not open MEHO (B-168).
+"""A company login person's own Keycloak password does not open MEHO.
 
 Signed tokens go through REST, ``/mcp`` and the check the web console uses. What
 Keycloak puts into them is proved on a real Keycloak in
@@ -85,8 +85,19 @@ def _company(**claims: Any) -> dict[str, Any]:
         _company(**{LOGIN_VIA_CLAIM: ["company"]}),
         _company(**{LOGIN_VIA_CLAIM: "another-login"}),
         {"realm_access": {"roles": [7, None, _ROLE]}},
+        # A role without an alias does not match an empty claim.
+        {"realm_access": {"roles": [company_login_role(""), _ROLE]}, LOGIN_VIA_CLAIM: ""},
     ],
-    ids=["no-claim", "null", "empty", "number", "list", "another-login", "odd-role-entries"],
+    ids=[
+        "no-claim",
+        "null",
+        "empty",
+        "number",
+        "list",
+        "another-login",
+        "odd-role-entries",
+        "empty-alias",
+    ],
 )
 def test_a_company_person_with_a_keycloak_password_is_refused(
     claims: dict[str, Any], tenant: str

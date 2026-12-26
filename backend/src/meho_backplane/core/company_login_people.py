@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The people of the company login in Keycloak: mark them, sign them out (B-168).
+"""The people of the company login in Keycloak: mark them, sign them out.
 
 :meth:`CompanyPeople.ensure_mark` makes Keycloak tell MEHO who belongs to the
 company login, so that MEHO refuses such a person's own Keycloak password
@@ -47,6 +47,8 @@ _SCOPE: Final = "roles"
 #: A person signs in with one of these alone.
 _SIGN_IN_CREDENTIALS: Final = frozenset({"password", "webauthn-passwordless"})
 _PAGE = 100
+# A million people. Only a list that never ends has more pages.
+_MAX_PAGES = 10_000
 
 
 def _say(line: str) -> None:
@@ -69,15 +71,27 @@ class CompanyPeople:
     async def pages(
         self, url: str, *fields: str, what: str, params: Mapping[str, str] | None = None
     ) -> list[dict[str, Any]]:
-        """Every entry of a list that Keycloak sends in pages."""
+        """Every entry of a list that Keycloak sends in pages. *fields* holds ``id``.
+
+        A list that does not go on, such as the same page again and again, is an
+        error and not an endless run.
+        """
         found: list[dict[str, Any]] = []
-        while True:
+        seen: set[str] = set()
+        for _ in range(_MAX_PAGES):
             page_params = {**(params or {}), "first": str(len(found)), "max": str(_PAGE)}
             reply = expect(await self.admin.call("GET", url, params=page_params), 200, what=what)
             page = json_objects(reply.data, *fields, what=what)
             found.extend(page)
             if len(page) < _PAGE:
                 return found
+            ids = {entry["id"] for entry in page}
+            if ids <= seen:
+                break
+            seen |= ids
+        raise RealmStageError(
+            f"{what}: Keycloak sends the same page again or a list without an end"
+        )
 
     async def linked(self) -> list[dict[str, Any]]:
         """Everyone linked to the company login."""
@@ -225,10 +239,31 @@ class CompanyPeople:
             )
 
     async def sign_out(self) -> None:
-        """End every login of everyone linked to the company login, also offline ones."""
-        people = await self.linked()
-        for person in people:
-            url = f"{self.base}/users/{_part(person['id'])}/logout"
-            # 404: the person was deleted since the list was read.
-            expect(await self.admin.call("POST", url), 204, 404, what="cannot sign a person out")
+        """End every login of the company login's people, also offline ones.
+
+        That is everyone linked to it and everyone it created: a person can
+        remove the link on their account page.
+        """
+        people = {person["id"] for person in await self.linked()} | await self.marked()
+        for user_id in sorted(people):
+            await self._end_logins(f"{self.base}/users/{_part(user_id)}")
         _say(f"identity provider {self.alias}: {len(people)} member(s) signed out")
+
+    async def _end_logins(self, user: str) -> None:
+        """End the ordinary logins of the person at *user*, then the offline ones.
+
+        Keycloak's ``logout`` keeps the offline logins and only refuses their
+        older tokens, so one renewed in the same second would live on. They are
+        removed with the consent of each client.
+        """
+        # 404 on any call: it is gone since the list was read.
+        reply = await self.admin.call("POST", f"{user}/logout")
+        expect(reply, 204, 404, what="cannot sign a person out")
+        what = "cannot list the offline logins of a person"
+        reply = expect(await self.admin.call("GET", f"{user}/consents"), 200, 404, what=what)
+        if reply.status == 404:
+            return
+        for consent in json_objects(reply.data, "clientId", what=what):
+            url = f"{user}/consents/{_part(consent['clientId'])}"
+            reply = await self.admin.call("DELETE", url)
+            expect(reply, 204, 404, what="cannot end an offline login of a person")

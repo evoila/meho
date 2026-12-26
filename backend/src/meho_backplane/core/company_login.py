@@ -200,21 +200,16 @@ class _CompanyLogin:
         from Keycloak or no reply at all, when the request to Keycloak times
         out while Keycloak waits for the company login.
 
-        Every address is checked first
-        (:mod:`meho_backplane.core.company_login_address`). The Job goes on with
-        the saved addresses here too, so an update does not stop on a company
-        login that worked until now; Keycloak then reads nothing new.
+        Every address is checked
+        (:mod:`meho_backplane.core.company_login_address`), the saved ones too.
+        A refused one stops the run before Keycloak gets the client secret.
         """
         try:
             await check_https(self.plan.discovery_url, "the discovery address")
             found = await self._read_discovery(current)
             await check_discovered(found)
         except AddressRefusedError as exc:
-            saved = self._saved(current)
-            if saved is None:
-                raise RealmStageError(str(exc)) from None
-            _say(f"{self.label}: {exc}. Kept the saved addresses")
-            return saved
+            raise RealmStageError(str(exc)) from None
         return found
 
     def _saved(self, current: Mapping[str, Any] | None) -> dict[str, str] | None:
@@ -472,29 +467,27 @@ class _CompanyLogin:
 
         Keycloak's FORCE sync fixes a membership only through a mapper that
         still exists, so without this a person would keep the old group.
-        Only people linked to this provider leave, and only these groups;
-        local accounts and other memberships stay. A person whom another
+        Only people whom this provider created or who are linked to it leave,
+        and only these groups; local accounts and other memberships stay. A
+        person can remove the link on their account page, but not the mark. A person whom another
         line still maps to the group gets it back at the next login. With
         ``keep_local``, a linked person who has a Keycloak password stays when
         the company login did not create them: that is a local account, such
         as the first admin. A password that a company person set does not
         count.
         """
-        created = await self.people.marked() if keep_local else set()
+        created = await self.people.marked()
         for path in sorted(paths):
             group_id = await groups(path.lstrip("/"))
             if group_id is None:
                 continue
             left = 0
             for member in await self._members(group_id):
-                if not await self._linked(member["id"]):
-                    continue
-                if (
-                    keep_local
-                    and member["id"] not in created
-                    and await self.people.has_own_sign_in(member["id"])
-                ):
-                    continue
+                if member["id"] not in created:
+                    if not await self._linked(member["id"]):
+                        continue
+                    if keep_local and await self.people.has_own_sign_in(member["id"]):
+                        continue
                 expect(
                     await self.admin.call(
                         "DELETE",

@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The ``preview_operation`` text about typed writes, and its switch (#5074).
+"""The ``preview_operation`` text about typed writes and ``k8s.apply`` dry runs (#5074).
 
-With the ``PREVIEW_TYPED_WRITES`` setting on, ``preview_operation`` also
-previews a typed write that is not marked ``safe`` and does not carry
-``requires_approval``, and a credential write that has its own safe preview
-(:func:`~meho_backplane.operations._request_preview._is_previewable`). The
-tool text says so only while the switch is on
-(:data:`PREVIEW_OPERATION_TYPED_WRITES_SHORT`).
+``preview_operation`` always previews typed writes that are not marked
+``safe`` and credential writes that have their own safe preview
+(:func:`~meho_backplane.operations._request_preview._is_previewable`).
 
 With ``K8S_APPLY_PREVIEW_DRY_RUN`` on, every text the agent reads for this
 tool says that the preview of ``k8s.apply`` sends a dry run to the cluster:
@@ -18,8 +15,9 @@ agent (:data:`K8S_APPLY_DRY_RUN_TEXT_SWAPS`,
 :func:`k8s_apply_dry_run_description`). Off, no text says it.
 
 :func:`preview_tool_for_settings` is the tool's ``for_settings`` function.
-It runs the team-knowledge step first, then applies the short text that
-matches the ``PREVIEW_TYPED_WRITES`` switch.
+It runs the team-knowledge step first, applies :data:`PREVIEW_OPERATION_SHORT`,
+and swaps the ``k8s.apply`` dry-run text when ``K8S_APPLY_PREVIEW_DRY_RUN``
+is on.
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ from typing import Any, Final
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.mcp.registry import ToolDefinition
-from meho_backplane.mcp.short_texts import ShortText, apply_short_text
+from meho_backplane.mcp.short_texts import apply_short_text
 from meho_backplane.mcp.tools._operation_recall import recall_schema_for_settings
 from meho_backplane.mcp.tools._short_tool_texts import PREVIEW_OPERATION_SHORT
 from meho_backplane.settings import get_settings
@@ -38,7 +36,6 @@ __all__ = [
     "K8S_APPLY_DRY_RUN_SCHEMA_TEXTS",
     "K8S_APPLY_DRY_RUN_SHORT_SWAP",
     "K8S_APPLY_DRY_RUN_TEXT_SWAPS",
-    "PREVIEW_OPERATION_TYPED_WRITES_SHORT",
     "k8s_apply_dry_run_description",
     "preview_tool_for_settings",
 ]
@@ -113,45 +110,13 @@ def _with_k8s_apply_dry_run_schema(definition: ToolDefinition) -> ToolDefinition
     return definition.model_copy(update={"outputSchema": schema})
 
 
-PREVIEW_OPERATION_TYPED_WRITES_SHORT: Final = ShortText(
-    description=PREVIEW_OPERATION_SHORT.description.replace(
-        '`status="unavailable"`, except a destructive or approval-gated one: ',
-        '`status="unavailable"`, except a write or an approval-gated one: ',
-    )
-    .replace(
-        "A typed one that writes, makes, reads or uses a credential stays "
-        '`status="unavailable"`, unless it is destructive: then it shows the '
-        "redacted params and a `preview_hash`. `targets.register` at its built-in "
-        'risk level stays `status="unavailable"` too.',
-        "A typed one that writes, makes, reads or uses a credential and has its "
-        "own safe preview shows a `preview_hash`, never "
-        "the params, and its plan when that preview builds one (if not, "
-        "`plan_shown` is false). Without one, a destructive one shows "
-        "the redacted params and a `preview_hash`; any other stays "
-        '`status="unavailable"`.',
-    )
-    .replace(
-        '`method="COMPOSITE"` with the redacted params and a `preview_hash`. An ',
-        '`method="COMPOSITE"` with the redacted params and a `preview_hash`. A write '
-        'marked `safe` that needs no approval stays `status="unavailable"`. An ',
-    ),
-    inputs=PREVIEW_OPERATION_SHORT.inputs,
-)
-
-
 def preview_tool_for_settings(definition: ToolDefinition, _operator: Operator) -> ToolDefinition:
     """Return ``preview_operation`` as an MCP session sees it under the current settings."""
     shown = recall_schema_for_settings(definition)
-    settings = get_settings()
-    dry_run = settings.k8s_apply_preview_dry_run
+    dry_run = get_settings().k8s_apply_preview_dry_run
     if dry_run:
         shown = _with_k8s_apply_dry_run_schema(shown)
-    short = (
-        PREVIEW_OPERATION_TYPED_WRITES_SHORT
-        if settings.preview_typed_writes
-        else PREVIEW_OPERATION_SHORT
-    )
-    shown = apply_short_text(shown, short)
+    shown = apply_short_text(shown, PREVIEW_OPERATION_SHORT)
     if dry_run:
         shown = shown.model_copy(
             update={"description": k8s_apply_dry_run_description(shown.description)}

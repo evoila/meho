@@ -84,12 +84,9 @@ check runs again right before the approved move runs. A move approved
 with a card made before this rule does not run
 (:func:`~meho_backplane.operations.grant_approval.register_harmless_keys_rule`).
 
-What a caller reads about a ``linux`` side is behind the switch
-``SECRET_MOVE_LINUX_TARGET_CARD`` (``Settings.secret_move_linux_target_card``,
-off by default). On, ``preview_operation`` adds the target name as typed,
-and ``meho_approvals_get`` / ``meho_approvals_list`` show the five fields
-of the card. Off, they leave them out
-(:func:`~meho_backplane.operations._preview.proposed_effect_for_agent`).
+``preview_operation`` always adds the target name as typed for ``linux``
+sides, and ``meho_approvals_get`` / ``meho_approvals_list`` always show the
+five target fields of the card.
 The approval request a person reads and the check of the approved run do
 not depend on the switch.
 
@@ -143,7 +140,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors.keycloak.ops_write_platform_reach import (
-    agent_cards_on,
     secret_move_grant,
 )
 from meho_backplane.connectors.keycloak.secret_move_target import keycloak_side_card
@@ -180,7 +176,6 @@ from meho_backplane.operations.grant_approval import (
     register_harmless_keys_rule,
     register_rights_change_check,
 )
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import AmbiguousTargetError, TargetNotFoundError
 
 if TYPE_CHECKING:
@@ -204,10 +199,6 @@ _AMBIGUOUS_TARGET = (
 _LINUX_KIND = "linux"
 _KEYCLOAK_KIND = "keycloak"
 
-#: The fields the approval request adds to a ``linux:`` side. A caller reads
-#: them only while ``SECRET_MOVE_LINUX_TARGET_CARD`` is on.
-_LINUX_CARD_KEYS: frozenset[str] = frozenset({"target", "target_id", "target_name", "host", "port"})
-
 #: The fields the approval request adds to a ``keycloak:`` side. Only the card
 #: a person reads shows them.
 _KEYCLOAK_CARD_KEYS: frozenset[str] = frozenset(
@@ -215,7 +206,7 @@ _KEYCLOAK_CARD_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _ref_only(spec: SecretRef, *, linux_target: bool) -> dict[str, str]:
+def _ref_only(spec: SecretRef) -> dict[str, str]:
     """Render a parsed ``<kind>:<ref>`` as a ref-only summary dict.
 
     Names the store-selecting ``kind`` and the store-specific ``ref``
@@ -224,38 +215,28 @@ def _ref_only(spec: SecretRef, *, linux_target: bool) -> dict[str, str]:
     a value. No I/O.
     """
     summary = {"kind": spec.kind, "ref": spec.ref}
-    if spec.kind == VAULT_TARGET_KIND or (spec.kind == _LINUX_KIND and linux_target):
+    if spec.kind in (VAULT_TARGET_KIND, _LINUX_KIND):
         # The target this side names, on its own so a reviewer does not
         # have to cut it out of the ref.
         summary["target"] = spec.ref.partition("/")[0]
     return summary
 
 
-def _linux_card_on() -> bool:
-    """Whether a caller reads the ``linux:`` target fields (``SECRET_MOVE_LINUX_TARGET_CARD``)."""
-    return get_settings().secret_move_linux_target_card
-
-
 def hide_target_cards(preview: dict[str, Any]) -> dict[str, Any]:
     """The stored preview as a caller reads it (``secret.move`` and ``secret.handoff.export``).
 
-    No ``keycloak:`` target fields, no ``linux:`` target fields with
-    ``SECRET_MOVE_LINUX_TARGET_CARD`` off, and no ``grant`` block with
-    ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` off.
+    Hides person-only ``keycloak:`` target fields while keeping ``linux:``
+    target fields and the ``grant`` block visible.
     """
-    hidden = {_KEYCLOAK_KIND: _KEYCLOAK_CARD_KEYS}
-    if not _linux_card_on():
-        hidden[_LINUX_KIND] = _LINUX_CARD_KEYS
     shown = dict(preview)
-    if not agent_cards_on():
-        shown.pop("grant", None)
     for side in ("source", "sink"):
         summary = shown.get(side)
         if not isinstance(summary, dict):
             continue
-        keys = hidden.get(str(summary.get("kind")))
-        if keys is not None:
-            shown[side] = {key: value for key, value in summary.items() if key not in keys}
+        if str(summary.get("kind")) == _KEYCLOAK_KIND:
+            shown[side] = {
+                key: value for key, value in summary.items() if key not in _KEYCLOAK_CARD_KEYS
+            }
     return shown
 
 
@@ -307,7 +288,7 @@ async def _ref_summary(spec: SecretRef, operator: Operator) -> dict[str, str]:
     TLS check (``tls``) and ``secret_ref``. The approved run compares them
     with the target it finds.
     """
-    summary = _ref_only(spec, linux_target=True)
+    summary = _ref_only(spec)
     if spec.kind == VAULT_TARGET_KIND:
         endpoint = VaultTargetKvSecretEndpoint(spec.ref)
         try:
@@ -489,8 +470,8 @@ async def build_secret_move_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     summary: dict[str, Any] = {"action": "secret.move"}
     if ctx.agent_preview:
         # The agent's own preview: the refs only, no lookup.
-        summary["source"] = _ref_only(source, linux_target=_linux_card_on())
-        summary["sink"] = _ref_only(sink, linux_target=_linux_card_on())
+        summary["source"] = _ref_only(source)
+        summary["sink"] = _ref_only(sink)
     else:
         summary["source"] = await _ref_summary(source, ctx.operator)
         summary["sink"] = await _ref_summary(sink, ctx.operator)

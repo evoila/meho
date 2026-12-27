@@ -57,11 +57,8 @@ there are more. The card lists the first :data:`MEMBERS_SHOWN` by id, the
 number read (``member_count``), ``members_complete``, and one line
 (``members_not_shown``) such as "950 more members not shown".
 
-The approval request a person reads always shows the state. What the
-caller gets back from ``preview_operation`` and from the MCP approval tools
-is behind the switch ``KEYCLOAK_RIGHTS_CHANGE_CARDS``
-(``Settings.keycloak_rights_change_cards``, off by default): off, the
-caller gets the card without these keys, as before.
+The approval request, ``preview_operation``, and the MCP approval tools
+always show the current-state keys.
 """
 
 from __future__ import annotations
@@ -89,10 +86,8 @@ from meho_backplane.connectors.keycloak.session import resolve_realm_config
 from meho_backplane.operations._preview import (
     PreviewBuilder,
     PreviewContext,
-    register_person_only_preview_keys,
 )
 from meho_backplane.operations.approval_state_pin import register_state_pin
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.keycloak.connector import KeycloakConnector
@@ -145,10 +140,6 @@ _log = structlog.get_logger(__name__)
 _Reader = Callable[[PreviewContext, dict[str, Any]], Awaitable[Any]]
 
 
-def _cards_on() -> bool:
-    return get_settings().keycloak_rights_change_cards
-
-
 def _text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
@@ -168,7 +159,7 @@ def _with_state(key: str, read: _Reader) -> Callable[[PreviewBuilder], PreviewBu
     def wrap(builder: PreviewBuilder) -> PreviewBuilder:
         async def _wrapped(ctx: PreviewContext) -> dict[str, Any] | None:
             card = await builder(ctx)
-            if card is None or (ctx.agent_preview and not _cards_on()):
+            if card is None:
                 return card
             error: str | None = None
             try:
@@ -460,9 +451,6 @@ _COMPARED: Final[dict[str, Callable[[Any], Any]]] = {
 def _register() -> None:
     for op_id, key in PINNED_STATE_OPS.items():
         register_state_pin(op_id, key, compared=_COMPARED.get(op_id))
-        register_person_only_preview_keys(
-            op_id, _cards_on, frozenset({key, f"{key}_available", f"{key}_note"})
-        )
 
 
 _register()

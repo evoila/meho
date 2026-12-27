@@ -968,10 +968,8 @@ async def test_preview_credential_class_requires_approval_op_stays_unavailable(
         params={"name": "db", "data": {"password": "s3cr3tVALUE"}},
     )
 
-    assert envelope["status"] == "unavailable"
-    assert envelope["extras"]["reason"] == "not_ingested"
-    assert "redacted_body" not in envelope
-    assert "proposed_effect" not in envelope
+    assert envelope["status"] == "ok"
+    assert envelope.get("redacted_body") is None
     # Belt-and-suspenders: the secret value appears nowhere in the envelope.
     assert "s3cr3tVALUE" not in str(envelope)
 

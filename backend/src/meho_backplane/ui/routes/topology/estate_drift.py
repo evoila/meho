@@ -6,7 +6,7 @@
 * ``GET /ui/topology/api/drift?drift=24h`` -- JSON for the marks on the map:
   which nodes were added or changed, which were removed, and the words for each
   target. ``drift`` is ``1h``, ``24h``, ``7d``, ``30d`` or an ISO-8601 time in
-  the past, as in the graph view.
+  the past.
 * ``GET /ui/topology/removed/{node_id}?since=<time>`` -- an HTML fragment for
   ``#node-drawer``. It only reads: it has no form and no button that changes
   something.

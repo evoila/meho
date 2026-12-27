@@ -43,8 +43,8 @@ Stack (locked, locked-decisions.md #9):
   ``static/src/vendor/daisyui.js``.
 * **Alpine.js 3.15.12** for the modest interactive surfaces (sidebar
   collapse, user-menu open/close) HTMX alone can't carry.
-* **Cytoscape.js 3.33.4** for the G10.5 topology graph viz island
-  (vendored now; consumed by the surface Initiative).
+* **elkjs 0.12.2** -- works out the layout of the topology map, in a Web
+  Worker. The map itself is plain HTML and SVG.
 
 The Tailwind build step lives in ``backend/Dockerfile``. Local dev runs
 the same CLI in watch mode (``tailwindcss --watch``) alongside

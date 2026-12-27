@@ -4,8 +4,8 @@
 """Curated-edge **write** routes for the topology console (in-process BFF).
 
 Initiative #1941 (G10.17 Topology console writes), Task #1953 (T1). The
-read-only topology surface (table + Cytoscape graph + node drawer, #880 /
-#881 / #882) carries no write verbs; the curated-edge annotate / unannotate
+read-only topology surface (table, estate map and node drawer) carries no
+write verbs; the curated-edge annotate / unannotate
 verbs exist only on the CLI (``meho topology annotate`` / ``unannotate``)
 and the Bearer REST API (``POST`` / ``DELETE /api/v1/topology/edges``). This
 module is the operator-console face of those verbs.
@@ -39,12 +39,11 @@ Route inventory
   builds two :class:`~meho_backplane.topology.annotate.NodeRef` endpoints
   (``from`` is a Python-reserved word, so the wire field never carries a
   raw ``from`` key — the handler constructs the ``NodeRef`` directly), and
-  calls :func:`annotate_edge` in-process. Renders the created edge inline +
-  fires an ``HX-Trigger`` so an open graph view re-pulls.
+  calls :func:`annotate_edge` in-process. Renders the created edge inline.
 * ``DELETE /ui/topology/edges/{edge_id}`` — CSRF-gated, confirm-gated.
-  Calls :func:`unannotate_edge` in-process; on success swaps the row out +
-  fires the same graph-refresh trigger. The ``{edge_id}`` param route is a
-  ``DELETE``, so it never collides with the ``GET`` annotate-modal route.
+  Calls :func:`unannotate_edge` in-process; on success swaps the row out.
+  The ``{edge_id}`` param route is a ``DELETE``, so it never collides with
+  the ``GET`` annotate-modal route.
 
 RBAC tier split (load-bearing)
 ------------------------------
@@ -129,12 +128,6 @@ from meho_backplane.ui.templating import get_templates
 __all__ = ["build_edges_router"]
 
 _log = structlog.get_logger(__name__)
-
-#: ``HX-Trigger`` event name fired on a successful annotate / unannotate.
-#: The graph view's data-island wrapper (``topology-graph.js``) listens for
-#: it and re-pulls the graph JSON so a just-written / removed edge shows
-#: without a hard reload (the issue's "the graph reflects writes" criterion).
-_EDGE_CHANGED_EVENT = "meho:topology-edge-changed"
 
 #: Bound on the operator-supplied free-text fields, matching the REST
 #: ``_AnnotateEdgeRequest`` (``note`` / ``evidence_url`` ``max_length=2000``)
@@ -483,12 +476,10 @@ async def _annotate(
 ) -> HTMLResponse:
     """Resolve endpoints + upsert the curated edge; render the outcome.
 
-    On success renders the created edge inline and fires the
-    :data:`_EDGE_CHANGED_EVENT` ``HX-Trigger`` so an open graph view
-    re-pulls. A recoverable failure (ambiguous node, unknown node, invalid
-    kind) re-renders the annotate modal with the typed banner via
-    :func:`_annotate_error_modal` rather than tearing the operator out of
-    the flow.
+    On success renders the created edge inline. A recoverable failure
+    (ambiguous node, unknown node, invalid kind) re-renders the annotate modal
+    with the typed banner via :func:`_annotate_error_modal` rather than tearing
+    the operator out of the flow.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
@@ -518,13 +509,11 @@ async def _annotate(
         operator_sub=operator.sub,
         tenant_id=str(operator.tenant_id),
     )
-    response = get_templates().TemplateResponse(
+    return get_templates().TemplateResponse(
         request,
         "topology/_edge_created.html",
         {"edge": edge_row},
     )
-    response.headers["HX-Trigger"] = _EDGE_CHANGED_EVENT
-    return response
 
 
 async def _unannotate(
@@ -535,8 +524,7 @@ async def _unannotate(
 ) -> HTMLResponse:
     """Hard-delete the curated edge; render the outcome.
 
-    On success swaps the row out (an empty fragment + an ``HX-Trigger`` so
-    an open graph view re-pulls). An ``auto_edge_deletion`` refusal
+    On success swaps the row out. An ``auto_edge_deletion`` refusal
     re-renders a recoverable banner ("this is an auto edge; annotate over it
     first") rather than a dead error — auto edges resurrect on the next
     refresh, so a naive DELETE retry would confuse the operator. A
@@ -583,10 +571,8 @@ async def _unannotate(
         operator_sub=operator.sub,
         tenant_id=str(operator.tenant_id),
     )
-    response = get_templates().TemplateResponse(
+    return get_templates().TemplateResponse(
         request,
         "topology/_edge_removed.html",
         {"edge_id": str(edge_id)},
     )
-    response.headers["HX-Trigger"] = _EDGE_CHANGED_EVENT
-    return response

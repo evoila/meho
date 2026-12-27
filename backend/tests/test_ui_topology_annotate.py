@@ -25,7 +25,7 @@ Acceptance criteria from the issue body:
 
 The role-bearing JWKS client + CSRF header helpers mirror
 :mod:`backend.tests.test_ui_connectors_view`; the per-tenant graph seed
-helpers mirror :mod:`backend.tests.test_ui_topology_queries`.
+helpers mirror :mod:`backend.tests.test_ui_topology_table`.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ _OP_ADMIN = "op-admin"
 def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin chassis + BFF env vars for every test.
 
-    Mirrors the UI-surface baseline (``test_ui_topology_queries`` /
+    Mirrors the UI-surface baseline (``test_ui_topology_table`` /
     ``test_ui_connectors_view``): chassis Keycloak / Vault / DB /
     encryption-key env + cache resets on both setup and teardown so a
     failing test cannot leak template / session-engine state.
@@ -398,8 +398,6 @@ def test_topology_ui_annotate_creates_curated_edge_with_note_and_evidence() -> N
     assert "sa-foo" in body
     assert "role-bar" in body
     assert "authenticates-via" in body
-    # The graph-refresh trigger fired so an open graph view re-pulls.
-    assert response.headers.get("HX-Trigger") == "meho:topology-edge-changed"
 
     # note + evidence_url persisted on the curated row.
     edge_id = _fetch_curated_edge_id(_TENANT_A)
@@ -591,7 +589,6 @@ def test_topology_ui_annotate_delete_curated_edge_succeeds() -> None:
 
     assert response.status_code == 200, response.text
     assert 'data-test="edge-removed"' in response.text
-    assert response.headers.get("HX-Trigger") == "meho:topology-edge-changed"
     # The curated row is gone.
     assert _fetch_edge(curated) is None
 

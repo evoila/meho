@@ -1,6 +1,6 @@
 # Topology map: React Flow against plain HTML and SVG (benchmark)
 
-**Measured:** 2026-12-24. **Decision (2026-12-24):** plain HTML and SVG with elkjs. No React Flow. See [Go or No-Go](#go-or-no-go).
+**Measured:** 2026-12-24. **Decision (2026-12-24):** plain HTML and SVG with elkjs. No React Flow. See [Go or No-Go](#go-or-no-go). **Done (2026-12-27):** the new map is live and Cytoscape.js is gone. The numbers below are from before that.
 
 The [decision of 2026-12-22](../decisions/2026-12-22-topology-canvas-island.md) first allowed React Flow (XYFlow) and elkjs on the topology map. Before we replace Cytoscape.js, this page compares two ways to draw that map:
 

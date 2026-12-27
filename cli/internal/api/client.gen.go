@@ -15461,14 +15461,10 @@ type UnderscoreVersionBody struct {
 	Version int `json:"version"`
 }
 
-// UnderscoreViewMode Closed enum of view modes exposed on “GET /ui/topology“.
+// UnderscoreViewMode What “GET /ui/topology“ can be asked for.
 //
-// “table“ is the default (T1 / #880); “graph“ switches to the
-// Cytoscape.js surface (T2 / #881). The enum's “str“ mixin keeps
-// template URL building stable -- “str(_ViewMode.GRAPH)“ is
-// “"graph"“ (not “"_ViewMode.GRAPH"“). An out-of-range value
-// fails Pydantic validation (422) at the HTTP boundary so the route
-// body never sees an unknown mode.
+// “table“ is the page. “graph“ is the address of the old graph, which
+// leads to the estate map. Any other value is refused with 422.
 type UnderscoreViewMode string
 
 // MehoBackplaneUiRoutesConnectorsListViewSortColumn Closed enum of sort columns exposed in the URL.
@@ -17638,15 +17634,17 @@ type UiTenantPickerUiTenantGetParams struct {
 type UiTopologyTableUiTopologyGetParams struct {
 	Sort *MehoBackplaneUiRoutesTopologyTableSortColumn `form:"sort,omitempty" json:"sort,omitempty"`
 
-	// Direction Dual-purpose: ``asc`` / ``desc`` on the table branch (``view=table``), ``dependents`` / ``dependencies`` on the graph overlay branch (``view=graph&from=<name>``).
-	Direction *string             `form:"direction,omitempty" json:"direction,omitempty"`
-	Kind      *string             `form:"kind,omitempty" json:"kind,omitempty"`
-	Q         *string             `form:"q,omitempty" json:"q,omitempty"`
-	Limit     *int                `form:"limit,omitempty" json:"limit,omitempty"`
-	View      *UnderscoreViewMode `form:"view,omitempty" json:"view,omitempty"`
-	Selected  *openapi_types.UUID `form:"selected,omitempty" json:"selected,omitempty"`
-	From      *string             `form:"from,omitempty" json:"from,omitempty"`
-	FromKind  *string             `form:"from_kind,omitempty" json:"from_kind,omitempty"`
+	// Direction ``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only.
+	Direction *string `form:"direction,omitempty" json:"direction,omitempty"`
+	Kind      *string `form:"kind,omitempty" json:"kind,omitempty"`
+	Q         *string `form:"q,omitempty" json:"q,omitempty"`
+	Limit     *int    `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// View ``graph`` is an old address. It leads to ``/ui/topology/estate``.
+	View     *UnderscoreViewMode `form:"view,omitempty" json:"view,omitempty"`
+	Selected *openapi_types.UUID `form:"selected,omitempty" json:"selected,omitempty"`
+	From     *string             `form:"from,omitempty" json:"from,omitempty"`
+	FromKind *string             `form:"from_kind,omitempty" json:"from_kind,omitempty"`
 
 	// FromId Id of the ``from`` node, when several have its name and kind.
 	FromId  *openapi_types.UUID `form:"from_id,omitempty" json:"from_id,omitempty"`

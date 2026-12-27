@@ -17681,7 +17681,7 @@
           "ui-topology"
         ],
         "summary": "Ui Topology Table",
-        "description": "Serve the topology UI, branching on ``?view=``. See module\ndocstring for the URL contract + dual-purpose ``direction``\nsemantics (table sort vs graph overlay).",
+        "description": "The nodes of the tenant as a table. An old ``view=graph`` link opens the estate map.",
         "operationId": "ui_topology_table_ui_topology_get",
         "parameters": [
           {
@@ -17701,11 +17701,11 @@
               "type": "string",
               "maxLength": 32,
               "pattern": "^(asc|desc|dependents|dependencies)$",
-              "description": "Dual-purpose: ``asc`` / ``desc`` on the table branch (``view=table``), ``dependents`` / ``dependencies`` on the graph overlay branch (``view=graph&from=<name>``).",
+              "description": "``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only.",
               "default": "asc",
               "title": "Direction"
             },
-            "description": "Dual-purpose: ``asc`` / ``desc`` on the table branch (``view=table``), ``dependents`` / ``dependencies`` on the graph overlay branch (``view=graph&from=<name>``)."
+            "description": "``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only."
           },
           {
             "name": "kind",
@@ -17747,8 +17747,10 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/_ViewMode",
+              "description": "``graph`` is an old address. It leads to ``/ui/topology/estate``.",
               "default": "table"
-            }
+            },
+            "description": "``graph`` is an old address. It leads to ``/ui/topology/estate``."
           },
           {
             "name": "selected",
@@ -17866,19 +17868,7 @@
             }
           },
           "303": {
-            "description": "``view=graph`` for a caller that may not see every node of the tenant. Goes to the estate page, which shows only what the caller may see. An htmx request gets 204 with ``HX-Redirect``."
-          },
-          "404": {
-            "description": "Overlay anchor (``?from=<name>``) or path endpoint (``?from=&to=``) does not resolve in the caller's tenant. Returns the overlay-error fragment.",
-            "content": {
-              "text/html": {}
-            }
-          },
-          "409": {
-            "description": "Overlay anchor or path endpoint is a bare name that resolves to multiple kinds in the caller's tenant (``kind=`` disambiguation required). Returns the overlay-error fragment with the candidate kinds.",
-            "content": {
-              "text/html": {}
-            }
+            "description": "``view=graph``, the address of the old graph: leads to the same thing on ``/ui/topology/estate``, or to the table when a name in ``from`` or ``to`` is not the name of exactly one node."
           },
           "503": {
             "description": "The nodes, or what the caller may see, cannot be read. No node is shown.",
@@ -56905,7 +56895,7 @@
           "graph"
         ],
         "title": "_ViewMode",
-        "description": "Closed enum of view modes exposed on ``GET /ui/topology``.\n\n``table`` is the default (T1 / #880); ``graph`` switches to the\nCytoscape.js surface (T2 / #881). The enum's ``str`` mixin keeps\ntemplate URL building stable -- ``str(_ViewMode.GRAPH)`` is\n``\"graph\"`` (not ``\"_ViewMode.GRAPH\"``). An out-of-range value\nfails Pydantic validation (422) at the HTTP boundary so the route\nbody never sees an unknown mode."
+        "description": "What ``GET /ui/topology`` can be asked for.\n\n``table`` is the page. ``graph`` is the address of the old graph, which\nleads to the estate map. Any other value is refused with 422."
       },
       "meho_backplane__ui__routes__connectors__list_view___SortColumn": {
         "type": "string",

@@ -4,9 +4,7 @@
 
   Bulk-import **applied** fragment (Initiative #1941 Task #1954). Swapped
   into ``#topology-bulk-result`` after a ``POST /ui/topology/edges/bulk``
-  with ``dry_run=false`` that committed. The POST response also carries
-  ``HX-Trigger: meho:topology-edge-changed`` so an open graph view re-pulls
-  and the newly-written edges show without a hard reload.
+  with ``dry_run=false`` that committed.
 
   The summary shows the post-commit counts (re-derived from the apply pass's
   actual insert-vs-merge outcome, so intra-batch duplicates / inter-pass

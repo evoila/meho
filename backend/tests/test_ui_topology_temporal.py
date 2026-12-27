@@ -112,7 +112,7 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin chassis + BFF env vars for every test.
 
     Mirrors the UI-surface baseline (``test_ui_topology_annotate`` /
-    ``test_ui_topology_queries``): chassis Keycloak / Vault / DB /
+    ``test_ui_topology_table``): chassis Keycloak / Vault / DB /
     encryption-key env + cache resets on both setup and teardown so a failing
     test cannot leak template / session-engine state.
     """

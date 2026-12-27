@@ -6,7 +6,7 @@
   Swapped into ``#topology-bulk-result`` after a
   ``POST /ui/topology/edges/bulk`` with ``dry_run=true``. Renders the per-row
   ``create`` / ``update`` / ``conflict`` plan the service computed WITHOUT
-  writing anything (the graph is unchanged; no ``HX-Trigger`` fires).
+  writing anything (the graph is unchanged).
 
   The operator reads the plan, then clicks "Apply all" in the panel above to
   commit it. ``conflict`` rows carry the §6 recoverability listing

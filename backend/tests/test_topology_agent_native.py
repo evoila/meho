@@ -39,9 +39,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.topology.advisory import build_operation_topology_advisory
 from meho_backplane.topology.observe import upsert_observed_topology
-from meho_backplane.topology.query import TopologyNodeListEntry
 from meho_backplane.topology.refresh import RefreshResult
-from meho_backplane.ui.routes.topology.graph import _build_elements
 
 
 @pytest.fixture(autouse=True)
@@ -205,7 +203,7 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
     assert advisory["dependent_count"] == 1
     assert advisory["dependents_by_kind"] == {"vm": 1}
     assert "Affects 1 downstream asset(s)" in advisory["summary"]
-    assert advisory["topology_url"] == "/ui/topology?view=graph&from=ds-nvme-01&from_kind=datastore"
+    assert advisory["topology_url"] == f"/ui/topology/estate?mode=impact&focus={ds_id}"
 
     # Approval-modal mode (default allow_param_anchor=False) ignores agent-supplied params
     # so an agent cannot steer the approver's blast-radius banner.
@@ -406,34 +404,6 @@ async def test_meho_topology_refresh_audit_row_carries_the_mcp_session(
         ).scalars()
     assert row.path == "topology.refresh"
     assert row.agent_session_id == mcp_session_id
-
-
-def test_build_elements_stamps_group_label_from_target_nodes() -> None:
-    tid = uuid.uuid4()
-    t_node = TopologyNodeListEntry(
-        id=uuid.uuid4(),
-        kind="target",
-        name="vc-outer",
-        source="auto",
-        target_id=tid,
-        discovered_by="vmware",
-        first_seen=datetime.now(UTC),
-        last_seen=datetime.now(UTC),
-        children_count=1,
-    )
-    vm_node = TopologyNodeListEntry(
-        id=uuid.uuid4(),
-        kind="vm",
-        name="nested-esxi-01",
-        source="auto",
-        target_id=tid,
-        discovered_by="vmware",
-        first_seen=datetime.now(UTC),
-        last_seen=datetime.now(UTC),
-        children_count=0,
-    )
-    els = _build_elements([t_node, vm_node], [])
-    assert all(e["data"]["group_label"] == "vc-outer" for e in els)  # type: ignore[index]
 
 
 def test_review_regressions_identity_and_sensor_unbind() -> None:

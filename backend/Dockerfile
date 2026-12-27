@@ -152,7 +152,7 @@ print(f'connector kit: {len(kit.__all__)} names import')"
 # dedicated PR titled "chore(ui): bump Tailwind CLI to <version>" that
 # updates BOTH the version and the per-arch SHA256s here AND the version
 # row in backend/src/meho_backplane/ui/static/src/vendor/VENDOR.md
-# (DaisyUI / HTMX / Alpine / Cytoscape vendor manifest); the two move
+# (DaisyUI / HTMX / Alpine / elkjs vendor manifest); the two move
 # together because Tailwind 4 + DaisyUI 5 are co-versioned in our stack
 # decision.
 #

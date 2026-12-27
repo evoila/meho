@@ -218,7 +218,7 @@
        (#1692). Surfaces whose JS registers components on
        ``alpine:init`` (broadcast feed, connectors recent-ops) inject
        their ``<script src=... defer>`` here; plain-JS page scripts
-       and vendor bundles (Cytoscape, CodeMirror) stay in the
+       and vendor bundles (CodeMirror) stay in the
        body-end ``scripts`` block so they don't delay Alpine boot. -#}
     {% block component_scripts %}{% endblock %}
 {% endblock %}
@@ -535,7 +535,7 @@
 
     {# Per-surface deferred JS that does NOT register Alpine
        components -- plain-JS page scripts (topology) and heavy vendor
-       bundles (Cytoscape, CodeMirror). External src, not inline, so a
+       bundles (CodeMirror). External src, not inline, so a
        future nonce-based CSP needs no special-casing. Empty by
        default. Scripts that call ``Alpine.data()`` inside an
        ``alpine:init`` listener belong in the head-level

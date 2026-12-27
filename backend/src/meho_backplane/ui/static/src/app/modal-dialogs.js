@@ -21,8 +21,8 @@
 // template carries per-instance open/close glue:
 //
 //   * OPEN -- on ``htmx:afterSwap`` (delegated on <body>; htmx swap
-//     events bubble to the body, the same pattern kb/index.html and
-//     topology-graph.js already rely on), any freshly swapped-in
+//     events bubble to the body, the same pattern kb/index.html
+//     already relies on), any freshly swapped-in
 //     ``<dialog class="modal">`` that is not already open is opened via
 //     ``showModal()``. The ``!dialog.open`` guard is load-bearing:
 //     ``showModal()`` on an already-open dialog throws

@@ -27,11 +27,6 @@ loaded plugin (`@plugin "./vendor/daisyui.js"` in
 | `htmx.min.js` | HTMX | 2.0.9 | 0BSD | `57d9191515339922bd1356d7b2d80b1ee3b29f1b3a2c65a078bb8b2e8fd9ae5f` | https://github.com/bigskysoftware/htmx/releases/download/v2.0.9/htmx.min.js |
 | `sse.min.js` | htmx-ext-sse | 2.2.4 | 0BSD | `98a46496de0c3605fbffdce9167ba427bdd9553184f83f149c261891a92c0136` | https://cdn.jsdelivr.net/npm/htmx-ext-sse@2.2.4/dist/sse.min.js |
 | `alpine.min.js` | Alpine.js | 3.15.12 | MIT | `57b37d7cae9a27d965fdae4adcc844245dfdc407e655aee85dcfff3a08036a3f` | https://cdn.jsdelivr.net/npm/alpinejs@3.15.12/dist/cdn.min.js |
-| `cytoscape.min.js` | Cytoscape.js | 3.33.4 | MIT | `bcd83f0e31eb175026a811db6dc1f24b4326000edffa402a10d0748c5be557b4` | https://cdn.jsdelivr.net/npm/cytoscape@3.33.4/dist/cytoscape.min.js |
-| `layout-base.js` | layout-base | 2.0.1 | MIT | `f5c66be21c9cca16c4f25a576bffbd16ed1a48181c1c2dcbb8d905ec822e76b5` | https://cdn.jsdelivr.net/npm/layout-base@2.0.1/layout-base.js |
-| `cose-base.js` | cose-base | 2.2.0 | MIT | `7cae9509bd36235a63a85e71c8d9fa2cd0bc1d0c1ecc5b5a737976f39d040ddf` | https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.js |
-| `cytoscape-cose-bilkent.js` | cytoscape-cose-bilkent | 4.1.0 | MIT | `9297c5b4245efd314941c622cb045fb96ffbfde3268985463745311699cae0b2` | https://cdn.jsdelivr.net/npm/cytoscape-cose-bilkent@4.1.0/cytoscape-cose-bilkent.js |
-| `cytoscape-dagre.js` | cytoscape-dagre | 3.0.0 | MIT | `1b060e1ffec6355e208d5ec4d49aa573000e8069eafbe01b1719a3bd630da290` | https://cdn.jsdelivr.net/npm/cytoscape-dagre@3.0.0/cytoscape-dagre.js |
 | `daisyui.js` | DaisyUI | 5.5.20 | MIT | `a92e663a1f150d6db47920967b0485ee34f87bfe74d0a80045c3a3a73afbc657` | https://github.com/saadeghi/daisyui/releases/download/v5.5.20/daisyui.js |
 | `codemirror-bundle.min.js` | CodeMirror 6 (IIFE bundle) | codemirror@6.0.1 + @codemirror/lang-markdown@6.3.2 | MIT | `a411a47cb814ef5b4c22156820a13fce6e6025f8c9afbd235cc334c55679866a` | built locally with esbuild from npm packages (see below) |
 | `elk-worker.min.js` | elkjs (layout worker) | 0.12.2 | EPL-2.0 | `55f968a18b36e2cd07cccc76f8b25b255a895c481265e4d4d16d96383852d95e` | built locally with esbuild 0.28.2 from the npm package (see below) |
@@ -41,11 +36,11 @@ loaded plugin (`@plugin "./vendor/daisyui.js"` in
 
 HTMX and DaisyUI publish browser-ready minified bundles as **GitHub
 release assets** — preferred per the Initiative #337 work-item 1 brief
-("GitHub release tarballs"). Alpine.js, Cytoscape.js, and the
-`htmx-ext-sse` extension do not publish minified bundles as GitHub
-release assets (their GitHub releases ship source tarballs only); their
-canonical `dist/*.min.js` artifacts are published to npm and mirrored
-byte-for-byte through jsDelivr at the pinned `@<version>` path. The
+("GitHub release tarballs"). Alpine.js and the `htmx-ext-sse` extension
+do not publish minified bundles as GitHub release assets (their GitHub
+releases ship source tarballs only); their canonical `dist/*.min.js`
+artifacts are published to npm and mirrored byte-for-byte through
+jsDelivr at the pinned `@<version>` path. The
 `htmx-ext-sse` byte sequence was cross-checked identical between
 jsDelivr and unpkg before pinning. The SHA256 below covers the same
 byte sequence either way — vendoring + pinning is the actual security
@@ -135,25 +130,7 @@ version and the package hash in the script, run it, then update the two rows
 above, the links here, `NOTICE` and
 `deploy/linux-server/packaging/image-sources.txt`.
 
-## Cytoscape layout plugins (Task #881)
-
-The graph view (`/ui/topology?view=graph`) needs two non-built-in
-layouts: `cose-bilkent` (default, organic) and `dagre` (DAG-tidy).
-Cytoscape.js extensions are UMD bundles that register themselves via
-`cytoscape.use(extensionFn)` at load. Browser globals chain as:
-
-* `cytoscape-cose-bilkent@4.1.0` factory requires `coseBase` global.
-* `cose-base@2.2.0` factory requires `layoutBase` global.
-* `layout-base@2.0.1` is self-contained.
-* `cytoscape-dagre@3.0.0` bundles dagre internally (the 2.x line
-  required a separate `dagre` vendored file; 3.0.0 inlines it).
-
-Load order in `topology/graph.html`'s `{% block scripts %}` is
-load-bearing — `layout-base.js` → `cose-base.js` →
-`cytoscape-cose-bilkent.js` → `cytoscape-dagre.js` → app init. The
-`defer` attribute preserves document order while letting the browser
-fetch in parallel; the registration runs inside the app init script
-once all four globals are present.
+## HTMX SSE extension
 
 `sse.min.js` is the SSE extension HTMX 2 split out of core (HTMX 1
 bundled it; HTMX 2 ships it as a separate `hx-ext="sse"` plugin). It is
@@ -173,21 +150,16 @@ sed -nE 's/^\| `([^`]+)` \|.*\| `([0-9a-f]{64})` \|.*/\2  \1/p' VENDOR.md \
 
 **Line endings.** SHA256 values above are computed against the **committed
 git-blob bytes** (LF endings), which is what a fresh CI checkout on Linux
-sees and what the supply-chain audit trail tracks. The upstream npm
-tarball for `layout-base@2.0.1` ships CRLF endings, so on a developer's
-machine with `core.autocrlf=input` the working-tree checkout may have
-CRLFs restored; in that case the local `sha256sum -c` would diff against
-the recorded value despite the committed blob being correct. To re-verify
-against the committed bytes specifically:
+sees and what the supply-chain audit trail tracks. If your git changes line
+endings on checkout (`core.autocrlf`), the command above can fail although the
+committed file is right. To check the committed bytes of one file:
 
 ```bash
-git cat-file -p HEAD:backend/src/meho_backplane/ui/static/src/vendor/layout-base.js \
+git cat-file -p HEAD:backend/src/meho_backplane/ui/static/src/vendor/htmx.min.js \
   | sha256sum
 ```
 
-CI verifies committed blobs (which is the boundary that matters); the
-working-tree recipe above is the human-friendly path that works as-is
-for the other three layout files (they ship LF-only upstream).
+CI verifies committed blobs, which is the boundary that matters.
 
 ## Refresh procedure
 

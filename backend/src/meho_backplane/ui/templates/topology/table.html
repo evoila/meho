@@ -74,11 +74,9 @@
           Bulk import
         </button>
       {% endif %}
-      {# ---------- View toggle (estate | table | graph) ----------
-         The graph link carries the active filters + the cross-link
-         selection so a table -> graph toggle preserves operator
-         state. Active mode is rendered as a disabled active button
-         and the other mode as a clickable link. -#}
+      {# ---------- View toggle (estate | table) ----------
+         topology-views.js puts the filters and the selected node of the
+         address into the estate link. #}
       <div class="join" role="tablist" aria-label="View mode">
         <a class="btn btn-sm join-item" role="tab" aria-selected="false" data-topology-view="estate" href="/ui/topology/estate">Estate</a>
         <button
@@ -90,15 +88,6 @@
         >
           Table
         </button>
-        <a
-          class="btn btn-sm join-item"
-          role="tab"
-          aria-selected="false"
-          data-topology-view="graph"
-          href="/ui/topology?view=graph{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}{% if selected_id %}&selected={{ selected_id }}{% endif %}"
-        >
-          Graph
-        </a>
       </div>
     </div>
   </header>
@@ -154,11 +143,11 @@
       </label>
       {# Hidden inputs carry the current sort + direction so the next
          HTMX swap preserves them on top of the filter change. The
-         ``selected`` hidden input carries the cross-link selection
-         (the graph surface's "show in table" payload) -- without it,
+         ``selected`` hidden input carries the selected node of the
+         address -- without it,
          ``hx-include="closest form"`` + ``hx-push-url="true"`` would
          drop ``?selected=`` from the URL on the first filter keystroke,
-         clearing the row highlight that the cross-link AC requires. #}
+         clearing the row highlight. #}
       <input type="hidden" name="sort" value="{{ sort.value }}" />
       <input type="hidden" name="direction" value="{{ direction.value }}" />
       {% if selected_id %}<input type="hidden" name="selected" value="{{ selected_id }}" />
@@ -226,9 +215,8 @@
 </section>
 {% endblock %}
 
-{# Surface JS -- scroll-into-view helper for the graph -> table
-   cross-link payload (T2 / #881). Loaded as an external deferred
-   script (not inline) so the chassis CSP posture stays zero-inline. #}
+{# Surface JS -- the links between the views, and the selected row. External
+   deferred scripts (not inline) so the chassis CSP posture stays zero-inline. #}
 {% block scripts %}
   <script src="/ui/static/src/app/topology-views.js" defer></script>
   <script src="/ui/static/src/app/topology-table.js" defer></script>

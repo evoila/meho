@@ -9,6 +9,8 @@
   image build for bad files. The tests run the real shell lines.
 * ``elk-worker.min.js`` lays out a graph and answers bad input with an error.
 * The build script takes only the pinned packages.
+* Nothing is left of Cytoscape.js, which drew the topology map before, and a
+  page asks only for scripts and styles that are there.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from typing import Any
 import pytest
 from scripts import build_elk_worker
 
-from meho_backplane.ui.paths import static_src_dir
+from meho_backplane.ui.paths import static_src_dir, templates_dir
 from tests.test_ui_static_assets import _CSS_MIN_BYTES, _REQUIRED_CSS_SELECTORS
 
 _VENDOR = static_src_dir() / "vendor"
@@ -120,6 +122,75 @@ def test_no_react_or_react_flow_is_vendored() -> None:
             word for word in ("xyflow", "react-flow", "react-dom", "react.element") if word in text
         ]
         assert not found, f"{path.name} holds {found}"
+
+
+#: Files, libraries and names of the old map. Also a comment about one of them is
+#: out of date.
+_OLD_MAP = re.compile(
+    r"cytoscape|cose-?(base|bilkent)|layout-?base|dagre|__mehoCy|id=\"cy\"|--meho-graph-"
+    r"|topology-graph(\.js|-data)|topology/(_graph_|graph\.html)|topology\.graph\b",
+    re.IGNORECASE,
+)
+
+
+def _shipped_texts() -> dict[Path, str]:
+    """Every text file of the package, and what is made from it or builds it."""
+    package = _BACKEND / "src" / "meho_backplane"
+    api = _BACKEND.parent / "cli"
+    paths = [p for p in package.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    paths += [_BACKEND / "Dockerfile", _BACKEND.parent / "NOTICE"]
+    paths += [api / "api" / "openapi.json", api / "internal" / "api" / "client.gen.go"]
+    texts = {}
+    for path in paths:
+        try:
+            texts[path] = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:  # a font or a picture
+            continue
+    return texts
+
+
+def test_nothing_is_left_of_the_old_topology_map() -> None:
+    texts = _shipped_texts()
+    for part in ("templates/topology/estate.html", "src/app/topology-estate.js", "VENDOR.md"):
+        assert any(path.as_posix().endswith(part) for path in texts), f"{part} was not checked"
+    found = [
+        f"{path.relative_to(_BACKEND.parent)}: {match[0]}"
+        for path, text in texts.items()
+        for match in [_OLD_MAP.search(f"{path.name}\n{text}")]
+        if match
+    ]
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '<script src="/ui/static/src/vendor/cytoscape.min.js" defer></script>',
+        "layout-base.js",
+        "coseBase",
+        'cy.layout({name: "dagre"})',
+        '<script src="/ui/static/src/app/topology-graph.js" defer></script>',
+        'get_template("topology/graph.html")',
+        "color: var(--meho-graph-vm)",
+    ],
+)
+def test_the_check_for_the_old_map_can_fail(line: str) -> None:
+    assert _OLD_MAP.search(line)
+    # The connector for the graph of assets has a similar name. It stays.
+    assert not _OLD_MAP.search("topology-graph-1.x")
+
+
+def test_every_script_and_style_that_a_template_names_is_there() -> None:
+    named = {
+        name: path.name
+        for path in templates_dir().rglob("*.html")
+        for name in re.findall(r'"/ui/static/src/([^"{}?]+)"', path.read_text(encoding="utf-8"))
+    }
+    assert {"app/topology-estate.js", "vendor/htmx.min.js"} <= named.keys()
+    missing = {
+        name: page for name, page in named.items() if not (static_src_dir() / name).is_file()
+    }
+    assert missing == {}
 
 
 # --- The checks in the Dockerfile ---------------------------------------------

@@ -260,9 +260,9 @@ def test_every_target_is_a_card_with_its_own_place(console: Console) -> None:
         if _overlaps(one, two)
     ]
     assert not crossing
-    # No other library draws here.
+    # The only library that works on the map is the one for its layout.
     loaded = page.evaluate("performance.getEntriesByType('resource').map(e => e.name)")
-    assert not [url for url in loaded if "cytoscape" in url or "react" in url or "xyflow" in url]
+    assert not [url for url in loaded if "react" in url or "xyflow" in url]
 
 
 @pytest.mark.parametrize("theme", THEMES)
@@ -920,12 +920,12 @@ def test_a_card_shows_its_details_and_their_links_keep_the_filters(
         return {urlsplit(url).path: parse_qs(urlsplit(url).query) for url in found}
 
     filters = {"q": ["dense"], "drift": ["24h"]}
-    graph = links()["/ui/topology"]
-    assert graph.items() >= (filters | {"kind": ["pod"], "selected": [chosen]}).items()
+    path = links()["/ui/topology/estate"]
+    assert path.items() >= (filters | {"kind": ["pod"], "selected": [chosen]}).items()
     history = next(query for path, query in links().items() if "/history/" in path)
     assert history.items() >= (filters | {"filter_kind": ["pod"], "node_id": [chosen]}).items()
 
-    # A button of the drawer works here as it does on the table and the graph.
+    # A button of the drawer works here as it does on the table.
     sent: list[dict[str, str]] = []
 
     def refresh(route: Route) -> None:
@@ -1336,7 +1336,7 @@ def test_a_selected_node_that_cannot_be_read_stays_in_the_address(
         assert _picked(page) == ["host-01-3"]
 
 
-def test_the_three_views_keep_the_selected_node_and_the_filters(
+def test_the_two_views_keep_the_selected_node_and_the_filters(
     console: Console, estates: dict[uuid.UUID, fixture.Estate]
 ) -> None:
     host = _id(estates, "host-01-3")
@@ -1358,17 +1358,11 @@ def test_the_three_views_keep_the_selected_node_and_the_filters(
     row = page.locator("tr[data-selected=true]")
     expect(row).to_contain_text("host-01-3")
 
-    # Another node of the table goes along to the graph and to the estate.
+    # Another node of the table goes along to the estate.
     host = _id(estates, "host-01-5")
     page.locator(f'tr[data-node-id="{host}"] [data-select-node]').click()
     expect(_drawer(page)).to_contain_text("host-01-5")
     assert _selected(page) == host
-    go_to("graph")
-    page.wait_for_url("**view=graph**")
-    page.wait_for_function("window.__mehoCy && window.__mehoCy.width() > 0")
-    query = parse_qs(urlsplit(page.url).query)
-    assert query["selected"] == [host] and query["q"] == ["host-01"]
-    expect(_drawer(page)).to_contain_text("host-01-5")
     go_to("estate")
     page.wait_for_url("**/ui/topology/estate?**")
     expect(page.locator("#estate-canvas li[data-picked] .estate-node__name").first).to_have_text(
@@ -1376,7 +1370,7 @@ def test_the_three_views_keep_the_selected_node_and_the_filters(
     )
     assert _selected(page) == host
     page.go_back()
-    page.wait_for_url("**view=graph**")
+    page.wait_for_url("**view=table**")
     expect(_drawer(page)).to_contain_text("host-01-5")
 
 
@@ -2973,9 +2967,8 @@ def test_the_address_keeps_the_changes(console: Console, changes: str) -> None:
     page = _open_changes(console, "drift=24h&q=host")
     choice = page.get_by_label("Changes", exact=True)
     expect(choice).to_have_value("24h")
-    for view in ("Table", "Graph"):
-        href = page.get_by_role("link", name=view, exact=True).get_attribute("href")
-        assert "drift=24h" in str(href) and "q=host" in str(href)
+    href = page.get_by_role("link", name="Table", exact=True).get_attribute("href")
+    assert "drift=24h" in str(href) and "q=host" in str(href)
 
     choice.select_option("1h")
     _wait_for_changes(page)

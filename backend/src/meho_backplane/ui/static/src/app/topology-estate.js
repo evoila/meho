@@ -999,7 +999,7 @@ function start() {
     goFocus(want);
   });
 
-  // The name filter of the table and the graph is this text too.
+  // The name filter of the table is this text too.
   const find = setUpFind(goTo, (text) => {
     const url = new URL(window.location.href);
     if (text) url.searchParams.set("q", text);

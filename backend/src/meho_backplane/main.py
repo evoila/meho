@@ -1647,7 +1647,7 @@ app.include_router(mcp_router)
 # Mount order:
 # * ``/ui/static`` -- StaticFiles wrapping the ``ui/static/``
 #   subtree. Covers both ``static/src/vendor/*.js`` (vendored HTMX /
-#   Alpine / Cytoscape) and ``static/dist/tailwind.css`` (compiled
+#   Alpine / CodeMirror / elkjs) and ``static/dist/tailwind.css`` (compiled
 #   stylesheet, materialised by ``ensure_static_dist_dir`` at
 #   startup). The ``UISessionMiddleware`` short-circuits on the
 #   ``/ui/static/`` prefix so unauthenticated browsers can load

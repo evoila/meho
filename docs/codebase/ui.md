@@ -24,8 +24,8 @@ placeholder.
 Goal G10 ([#336](https://github.com/evoila/meho/issues/336)) ships an
 Operator Console as a third operator surface alongside the
 `meho` CLI and the MCP server. The console is server-rendered with
-HTMX + Jinja2 + Tailwind 4 + DaisyUI 5 + Alpine.js (+ Cytoscape.js
-island for topology) — a stack picked to add zero new toolchains, no
+HTMX + Jinja2 + Tailwind 4 + DaisyUI 5 + Alpine.js (+ elkjs for the
+layout of the topology map) — a stack picked to add zero new toolchains, no
 `node_modules` in CI, no separate deploy artifact. The backplane
 FastAPI process serves `/ui/*` from the same uvicorn workers that
 already serve `/api/v1/*` and `/mcp`.
@@ -33,7 +33,8 @@ already serve `/api/v1/*` and `/mcp`.
 Locked decisions:
 
 - [#9 frontend stack](../decisions/locked-decisions.md) — HTMX 2 + Jinja2
-  + Tailwind 4 + DaisyUI 5 + Alpine.js + Cytoscape.js.
+  + Tailwind 4 + DaisyUI 5 + Alpine.js. Plain HTML and SVG draw the
+  topology map, with elkjs for its layout.
 - [#10 deploy shape](../decisions/locked-decisions.md) — server-rendered
   from the existing FastAPI backplane at `/ui/*`; tiny static
   CSS+JS bundle at `/ui/static/*`. No second image, no separate
@@ -128,9 +129,8 @@ without an explicit cache flush.
 Two artifacts ship in the backend image:
 
 1. **Vendored JS** — `htmx.min.js`, `sse.min.js`, `alpine.min.js`,
-   `cytoscape.min.js` with its layout plugins,
-   `codemirror-bundle.min.js` and `elk-worker.min.js`, plus the DaisyUI 5 `daisyui.js` plugin
-   loaded by the Tailwind CLI.
+   `codemirror-bundle.min.js` and `elk-worker.min.js`, plus the
+   DaisyUI 5 `daisyui.js` plugin loaded by the Tailwind CLI.
    Committed to git under
    `backend/src/meho_backplane/ui/static/src/vendor/` with pinned
    SHA256s recorded in
@@ -243,11 +243,9 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   computer. A script error, an answer with an error status, or a request to
   any address other than the console fails the test.
 - **Contrast.** `_contrast.py` measures all visible text, hints in empty
-  fields and graph labels included, and asks for 4.5:1 (WCAG AA). It reads
-  the background from a picture of the page, so gradients and
-  half-transparent layers count as they are drawn. Labels of the graph are
-  measured on their own background, not on a node or line they may cross.
-
+  fields included, and asks for 4.5:1 (WCAG AA). It reads the background
+  from a picture of the page, so gradients and half-transparent layers count
+  as they are drawn.
 - **Text that is not seen.** Text for screen readers only is left out, and
   text cut off by a scrolling box counts as far as it is visible.
 - **Security baseline.** `security_baseline.py` signs in to the production app
@@ -616,7 +614,6 @@ Current as of Task #863 (refresh procedure documented in
 | HTMX | 2.0.9 |
 | htmx-ext-sse | 2.2.4 |
 | Alpine.js | 3.15.12 |
-| Cytoscape.js | 3.33.4 |
 | elkjs (layout worker of the estate overview) | 0.12.2 |
 
 `htmx-ext-sse` (`sse.min.js`) is the SSE extension HTMX 2 split out of
@@ -642,7 +639,7 @@ controller loaded from the body-end `{% block scripts %}` instead
 registers its `alpine:init` listener after the event has fired —
 `Alpine.data()` never runs and every `x-data` element referencing the
 component renders dead (the v0.14.0 cycle-10 broadcast outage).
-Plain-JS page scripts and heavy vendor bundles (Cytoscape, CodeMirror)
+Plain-JS page scripts and heavy vendor bundles (CodeMirror)
 stay in the body-end block so they don't delay Alpine boot.
 
 Every bump lands on its own `chore(ui): bump <library> to <version>`
@@ -2954,7 +2951,7 @@ Topology UI), Task [#880](https://github.com/evoila/meho/issues/880)
 
 | Method | Path | Purpose |
 | ------ | ---- | ------- |
-| `GET` | `/ui/topology` | Full-page tabular surface. Accepts `?sort=`, `?direction=`, `?kind=`, `?q=` (name substring), and `?view=` (`table` or `graph`). Returns the full page on a normal browser navigation and the `_table_rows.html` fragment when the request carries `HX-Request: true` (HTMX sort / filter swap). |
+| `GET` | `/ui/topology` | Full-page tabular surface. Accepts `?sort=`, `?direction=`, `?kind=`, `?q=` (name substring), `?drift=`, `?selected=` and `?view=table`. `?view=graph` is an [old address](#old-graph-addresses-uitopologyviewgraph). Returns the full page on a normal browser navigation and the `_table_rows.html` fragment when the request carries `HX-Request: true` (HTMX sort / filter swap). |
 | `GET` | `/ui/topology/estate` | The [estate overview](#estate-overview-uitopologyestate). |
 | `GET` | `/ui/topology/links` | The links behind one line of the estate map, with their evidence, as a fragment for `#node-drawer`. `?a=<target id>&b=<target id>` (or `unassigned`) for a line between two targets, `?edge=<edge id>` (up to 100 times) for a line inside a card. Read only. 404 when the caller may see none of them, 503 when they cannot be read. |
 | `GET` | `/ui/topology/api/drift` | What changed on the estate map since a time, as JSON. `?drift=` is `1h`, `24h`, `7d`, `30d` or an ISO-8601 time in the past. 422 for any other value, 503 when it cannot be read. See [Changes](#estate-overview-uitopologyestate). |
@@ -2994,7 +2991,7 @@ the template.
 | `topology/table.html` | Full-page surface. Extends `base.html`; renders the filter bar + the sortable `<thead>` (via `{% include topology/_table_head.html %}`) + the multi-row checkbox `<tbody>` + the `#node-drawer` slot. Alpine.js holds the selection state (`x-data="{ selected: new Set() }"`) so a future bulk-action button reads selection without a template rewrite. |
 | `topology/_table_head.html` | Sortable `<thead id="topology-table-head">` partial. Rendered in-place from `table.html` on the full page (`oob` false) and re-emitted **out-of-band** from `_table_rows.html` on every HTMX swap (`oob` true, wrapped in a `<template>` per the htmx table-element caveat). The OOB re-render refreshes the server-computed `next_dir` sort links + active-column arrow so the direction toggles back on repeated clicks (issue #140) — without it the swap replaced only the `<tbody>` and the head stayed frozen at the pre-click direction. |
 | `topology/_table_rows.html` | `<tbody id="topology-table-body">` fragment swapped in by HTMX on a sort / filter change. Idempotent shape — re-rendered standalone on an HTMX request or included from the full page on a browser nav. On the standalone (`is_fragment`) render it also emits the OOB `_table_head.html` head alongside the body so the header sort state stays live. |
-| `topology/_drawer.html` | Drawer fragment with node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and the "Show dependents" link handing off to T2/T3's graph view. |
+| `topology/_drawer.html` | Drawer fragment with node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and links to the focused views of the estate map (**Impact**, **Root cause**, **Path**). |
 | `topology/_drawer_not_found.html` | 404 drawer fragment for an unknown / cross-tenant node id. Same outer `aside#node-drawer` shape so the HTMX `outerHTML` swap remains semantically consistent. It has a **Close** button. By itself htmx does not show the answer of a 404; `topology-views.js` allows it for this drawer, so that the details of the node before never stay. |
 
 ### Curated-edge writes (Task #1953)
@@ -3013,8 +3010,8 @@ function is introduced.
 | Method | Path | Purpose |
 | ------ | ---- | ------- |
 | `GET` | `/ui/topology/edges/annotate` | Annotate-modal fragment. Mints + sets a fresh `meho_csrf` cookie so the POST carries a valid double-submit token. The literal `edges` / `annotate` segments register **before** `detail.py`'s `node/{node_id}` param route (first-match-wins). `tenant_admin`-gated. |
-| `POST` | `/ui/topology/edges` | Annotate a curated edge in-process. Builds two `NodeRef(name, kind)` endpoints (never posts a raw `from` JSON key — `from` is a Python keyword) and calls `annotate_edge`. Renders the created edge inline + fires `HX-Trigger: meho:topology-edge-changed`. CSRF + `tenant_admin`. |
-| `DELETE` | `/ui/topology/edges/{edge_id}` | Hard-delete a curated edge (confirm-gated via `hx-confirm`). Calls `unannotate_edge`; on success swaps the row out + fires the graph-refresh trigger. CSRF + `tenant_admin`. |
+| `POST` | `/ui/topology/edges` | Annotate a curated edge in-process. Builds two `NodeRef(name, kind)` endpoints (never posts a raw `from` JSON key — `from` is a Python keyword) and calls `annotate_edge`. Renders the created edge inline. CSRF + `tenant_admin`. |
+| `DELETE` | `/ui/topology/edges/{edge_id}` | Hard-delete a curated edge (confirm-gated via `hx-confirm`). Calls `unannotate_edge`; on success swaps the row out. CSRF + `tenant_admin`. |
 
 **RBAC tier split.** Curated-edge writes are `tenant_admin` at the REST
 layer; the BFF mirrors this two ways. The drawer (`_drawer.html`)
@@ -3043,11 +3040,9 @@ status codes) rather than a dead 5xx:
   the §3 auto-edge no-op rule of Initiative #364). Auto edges resurrect on
   the next refresh, so a naive DELETE retry would confuse the operator.
 
-**Graph reflects the write.** The annotate / unannotate responses fire
-`HX-Trigger: meho:topology-edge-changed`; `_graph_data_island.html`'s
-wrapper listens via `hx-trigger="… , meho:topology-edge-changed from:body"`
-and re-pulls the graph JSON, so a just-written / removed edge shows without
-a hard reload (in addition to the existing 30s poll).
+**The map does not move by itself.** The drawer shows the new or removed
+edge at once. An open estate map notices it with its next status check and
+offers **Apply changes** (see [Estate overview](#estate-overview-uitopologyestate)).
 
 **OpenAPI snapshot.** `/ui/*` routes DO register into the snapshot, so the
 three new `/ui/topology/edges*` paths land in `cli/api/openapi.json` +
@@ -3149,7 +3144,7 @@ pin both invariants.
 
 The page the side menu opens for Topology: one card per target, one for the
 nodes without a target, and the links between them. `GET` only, role
-`operator`. The table and the graph stay at `/ui/topology`.
+`operator`. The table stays at `/ui/topology`.
 
 **How it is built.** `ui/routes/topology/estate.py` puts the answers of
 `topology/overview.py`, `topology/estate_status.py` and `topology/drift.py`
@@ -3202,15 +3197,15 @@ minimap. `topology-estate-export.js` saves the map as a picture that
   asks the person to hide another card first.
 - Closing a card forgets what was in it. Opening it again reads it again.
 
-**Details.** The panel next to the map is the `#node-drawer` of the table and
-the graph, loaded with htmx.
+**Details.** The panel next to the map is the `#node-drawer` of the table,
+loaded with htmx.
 
 - A click on a card or its name shows the node (`/ui/topology/node/{id}`). A
   target without a node of its own, and the nodes without a target, have no
   such page; the panel says so.
 - The links in the drawer keep the filters of the page. The server reads `kind`,
   `q` and `drift` from the `HX-Current-URL` header, and only when that names the
-  table, the graph or the estate. The node goes along with its id, because
+  table or the estate. The node goes along with its id, because
   two targets can have a node with the same kind and name.
 - Each line is an SVG group with `role="button"`: click, Enter or Space shows
   the links behind it (`/ui/topology/links`, `_links_drawer.html`): direction,
@@ -3393,7 +3388,7 @@ service `topology/estate_drift.py`).
 **The address.**
 
 - `?drift=` holds the time of **Changes**. A reload, a shared link, Back, Forward,
-  the next page of targets, and the links to the table and the graph keep it. The
+  the next page of targets, and the link to the table keep it. The
   page itself does not read it. `?selected=` can name a removed node too.
 - `?mode=` is `impact`, `root-cause`, `path` or `unhealthy`, with `focus=<id>`,
   `to=<id>` (path only) and `hops=<n>`. Each change is a step in the browser
@@ -3444,132 +3439,47 @@ wrap text differently at each step.
 `tests/test_ui_topology_structure.py` the structure mark, and
 `tests/browser/estate_browser.py` the map in a real browser.
 
-## Topology graph view (Task #881)
+## Table and estate map
 
-Initiative [#342](https://github.com/evoila/meho/issues/342) (G10.5
-Topology UI), Task [#881](https://github.com/evoila/meho/issues/881)
-(G10.5-T2) layers an interactive Cytoscape.js graph view on top of the
-same `/ui/topology` path via the `?view=graph` branch. The same
-`GET /ui/topology` handler serves both surfaces; one of three response
-shapes is selected per request:
-
-| Query | Header | Response |
-| ----- | ------ | -------- |
-| `view=table` (default) | _none_ | `topology/table.html` full page |
-| `view=table` (default) | `HX-Request: true` | `topology/_table_rows.html` fragment |
-| `view=graph` | _none_ | `topology/graph.html` full page (Cytoscape island) |
-
-The graph view does not have an HTMX-fragment variant — layout
-switches happen client-side via `cy.layout({name}).run()`, and filter
-changes round-trip to the server as a full-page navigation so the URL
-captures the active mode for copy/paste.
-
-A replacement of Cytoscape.js is planned: plain HTML and SVG, with elkjs for
-the layout in a Web Worker
-([decision](../decisions/2026-12-22-topology-canvas-island.md),
-[measurements](topology-canvas-benchmark.md)). The
-[estate overview](#estate-overview-uitopologyestate) is the first page drawn
-that way. This graph view still uses Cytoscape.js.
-
-### Module layout
-
-| Module | Purpose |
-| ------ | ------- |
-| `meho_backplane.ui.routes.topology.table` | `GET /ui/topology` handler. Branches on `view=` and delegates the `graph` branch to `topology.graph.render_graph`; the `table` branch keeps the T1 tabular rendering. |
-| `meho_backplane.ui.routes.topology.graph` | The `?view=graph` render. Pulls nodes via the substrate `list_nodes` capped at 500 (`GRAPH_NODE_CAP`) and edges via a local SQLite-portable ORM query (the substrate `list_edges` relies on PG `jsonb_typeof` for its conflict predicate; the graph view does not need conflict info, so the local helper is the right factoring). Emits node + edge JSON as a `<script type="application/json">` data island the `topology-graph.js` controller reads on init. |
-
-### Vendored JS
-
-The graph view adds four vendored files alongside the chassis bundle
-(`htmx`, `sse`, `alpine`, `cytoscape`, `daisyui`). All four are
-SHA256-pinned in
-[`backend/src/meho_backplane/ui/static/src/vendor/VENDOR.md`](../../backend/src/meho_backplane/ui/static/src/vendor/VENDOR.md).
-
-| File | Library | Version | Notes |
-| ---- | ------- | ------- | ----- |
-| `layout-base.js` | layout-base | 2.0.1 | Shared layout primitive; exposes `window.layoutBase`. |
-| `cose-base.js` | cose-base | 2.2.0 | Consumes `layoutBase`, exposes `window.coseBase`. |
-| `cytoscape-cose-bilkent.js` | cytoscape-cose-bilkent | 4.1.0 | Default organic layout. Consumes `coseBase`; exposes `window.cytoscapeCoseBilkent`. |
-| `cytoscape-dagre.js` | cytoscape-dagre | 3.0.0 | Hierarchical layout; bundles dagre internally (the 2.x line required a separate `dagre` vendored file). |
-
-Script load order in `graph.html` is **load-bearing** (the UMD
-wrappers consume globals exposed by their predecessors):
-
-```
-cytoscape.min.js → layout-base.js → cose-base.js
-                → cytoscape-cose-bilkent.js
-                → cytoscape-dagre.js
-                → topology-graph.js   (the per-page controller)
-```
-
-All carry `defer` so they execute in document order after the HTML is
-parsed — the chassis CSP posture (zero inline JS) is unchanged.
-
-### Controllers
+`/ui/topology` is the table and `/ui/topology/estate` is the map. Each has a
+link to the other one at the top.
 
 | File | Purpose |
 | ---- | ------- |
-| `static/src/app/topology-graph.js` | Cytoscape init for the graph view. Registers the two layout plugins once (`cytoscape.use(...)`), reads the elements + selected-id data islands, mounts `<div id="cy">`, wires node-tap → HTMX drawer swap + URL sync, and drives the `cy.layout(...).run()` switcher off the `<select id="topology-graph-layout">` change event. |
 | `static/src/app/topology-table.js` | The selected node of the table. **View** puts `?selected=<id>` into the address, marks the row and keeps the selection when the list is sorted or filtered. On load it scrolls to the row with `data-selected="true"` and opens its details. |
-| `static/src/app/topology-views.js` | What the estate, the table and the graph share: links with `data-topology-view` keep `kind`, `q`, `drift` and `selected` of the address, links with `data-topology-page` (another page of targets) keep only `drift`, and `[data-drawer-close]` closes the details. |
+| `static/src/app/topology-views.js` | What both pages share: links with `data-topology-view` keep `kind`, `q`, `drift` and `selected` of the address, links with `data-topology-page` (another page of targets) keep only `drift`, and `[data-drawer-close]` closes the details. |
 
-### Cross-link contract (table ↔ graph)
+**Map** in a row of the table opens `/ui/topology/estate?selected=<id>` with the
+same filters. The map opens the cards down to that node and selects it.
 
-The `?selected=<uuid>` query param round-trips selection between the
-two surfaces.
+### Old graph addresses (`/ui/topology?view=graph`)
 
-* **Graph → table**: `cy.on('tap', 'node', ...)` opens the drawer
-  (HTMX swap of `/ui/topology/node/<id>` into `#node-drawer`),
-  `history.replaceState`s `?selected=<id>` into the URL, and updates
-  the header's "Show in table" link `href` so a click takes the
-  operator to `/ui/topology?view=table&selected=<id>`. The table page
-  marks the matching row `data-selected="true"`, and
-  `topology-table.js` scrolls + highlights it.
-* **Table → graph**: each row carries a "Graph" link to
-  `/ui/topology?view=graph&selected=<id>`. The graph route emits the
-  id into `#topology-graph-selected`; `topology-graph.js` reads it,
-  centers the matching node on the first `layoutstop`, selects it,
-  and opens the same drawer. The `cy.one("layoutstop", ...)` cross-link
-  listener is registered **before** the initial `cy.layout(...).run()`
-  — the controller constructs Cytoscape *without* an inline `layout:`
-  option and runs the layout explicitly afterwards. This ordering is
-  load-bearing: an `animate:false` cose-bilkent pass emits `layoutstop`
-  synchronously inside the `run()` turn, so a listener attached after
-  the layout had already run (the pre-#142 shape, where `layout:` sat
-  on the constructor) never fired and the arriving node was never
-  selected/centered/opened. The "Show in table" header link is
-  server-rendered with `&selected=<id>` on arrival, so it round-trips
-  the selection back without waiting on the client.
+There was a second map, drawn with Cytoscape.js. It is gone, with its library.
+Its address was in bookmarks and in the answers MEHO gave to agents, so
+`ui/routes/topology/old_graph.py` still leads it to the same thing on the estate
+page. No page of MEHO links to it.
 
-Both directions preserve active filters (`kind`, `q`) so the toggle
-keeps operator state.
+| Old address | Opens now |
+| ----------- | --------- |
+| `?view=graph` with `kind`, `q`, `drift`, `selected` | The estate map with the same values. Other parameters stay behind. |
+| `from=<name>`, also with `from_kind` or `from_id` | `mode=impact&focus=<id>` |
+| the same with `direction=dependencies` | `mode=root-cause&focus=<id>` |
+| `from=<name>&to=<name>`, also with `to_kind` | `mode=path&focus=<id>&to=<id>` |
+| a name that no live node has, or that more than one has | The table, searching for that name |
 
-### 500-node render cap
+- The answer is 303 with `Cache-Control: no-store`. An old page that is still
+  open asks with htmx every 30 seconds. It gets 204 with `HX-Redirect`, so the
+  browser opens the new page.
+- The names are looked up in the person's tenant only. A node of another tenant
+  leads to the table like a name that never existed.
+- `depth` becomes `hops`, at most 3, because the estate page looks no further.
+  `max_hops` becomes the next step the page offers: 4, 8, 12 or 16.
+- A value that is not allowed gets 422, as before.
 
-Per Initiative #342 work item #6 ("Performance discipline.
-Cytoscape handles ~1k nodes; v0.2 caps frontend-side rendering at
-500 nodes"), `graph.GRAPH_NODE_CAP = 500` and the route passes
-`limit=GRAPH_NODE_CAP + 1` (501) into `list_nodes`. When more than 500
-come back, it keeps the first 500 and shows a truncation banner ("Capped
-at 500 -- narrow the filter or use the dependents query (T3) for larger
-sets"). Larger sets reach the operator through the subgraph query
-overlays (next section).
-
-### Templates
-
-| Template | Purpose |
-| -------- | ------- |
-| `topology/graph.html` | Full-page Cytoscape surface. Extends `base.html`; renders the view toggle, filter bar, status row + layout `<select>`, the `<div id="cy">` mount, the `#node-drawer` slot (shared with the table view), and two `<script type="application/json">` data islands carrying the elements + selected-id payloads. |
-
-### Cross-tenant isolation
-
-Same posture as the tabular surface: every read goes through
-`list_nodes` (substrate-level `WHERE graph_node.tenant_id = :tenant_id`
-first clause) plus a local `_fetch_edges_for_nodes` that joins both
-endpoints with explicit `tenant_id` predicates (defence-in-depth
-matching the T1 drawer's `_fetch_edges` shape). Cross-tenant nodes /
-edges cannot surface even if a future invariant violation introduced
-one.
+`tests/test_ui_topology_old_graph.py` tests the addresses, and
+`tests/browser/topology_browser.py` opens them in a real browser.
+`tests/test_vendored_ui_files.py` fails when a file or a name of the old map
+comes back.
 
 ## Known issues / open items
 
@@ -3601,164 +3511,6 @@ one.
   light. `meho-dark`, `meho-light` and `theme.js` are gone, and
   `tests/test_ui_brand_theme.py` fails if any of them returns.
 
-## Topology query overlays + 30s polling-refresh (Task #882)
-
-Initiative [#342](https://github.com/evoila/meho/issues/342) (G10.5
-Topology UI), Task [#882](https://github.com/evoila/meho/issues/882)
-(G10.5-T3) layers dependents/dependencies subgraph + shortest-path
-overlays on the existing `?view=graph` surface (T2 / #881) plus a
-30-second HTMX polling refresh so the rendered view stays in sync
-with the live graph without losing the operator's pan/zoom.
-
-### URL contract (graph branch additions)
-
-| Query | Render |
-| --- | --- |
-| `?view=graph&from=<name>[&from_kind=<kind>][&from_id=<id>][&depth=N]` | Dependents subgraph rooted at `<name>`. `from_id` picks one of several nodes with that name and kind |
-| `?view=graph&from=<name>&direction=dependencies[&from_kind=<kind>][&depth=N]` | Dependencies subgraph rooted at `<name>` |
-| `?view=graph&from=A&to=B[&from_kind=...&to_kind=...&max_hops=N]` | Shortest path between `A` and `B` (highlighted edges) |
-
-`depth` defaults to `3` (operator-friendly v0.2 value); `max_hops`
-defaults to `8`. `direction` is dual-purpose by branch (sort
-direction on the table, overlay direction on the graph) -- see
-`backend/src/meho_backplane/ui/routes/topology/table.py` module
-docstring for the resolution rules.
-
-### Substrate split (UI-facing helpers, dialect-portable)
-
-| Module | Responsibility |
-| --- | --- |
-| `meho_backplane.ui.routes.topology.queries` | `fetch_dependents_subgraph` / `fetch_dependencies_subgraph` -- bounded BFS over the closed neighbour set, returns `SubgraphResult(nodes, edges, truncated)`. Public `resolve_anchor` resolves `(tenant_id, name [, kind])` into a `GraphNode` row (raises `NodeNotFoundError` / `AmbiguousNodeError`). |
-| `meho_backplane.ui.routes.topology.path_queries` | `fetch_path_subgraph` -- finds two nodes by name and runs the search of `topology/focus_path.py`. Returns `PathSubgraphResult(path_node_ids, nodes, edges, highlighted_edge_ids, total_hops, limit_reason)`. |
-| `meho_backplane.ui.routes.topology.graph` | `render_graph` dispatcher: dispatches to `_render_full_inventory`, `_render_dependents_or_dependencies_overlay`, or `_render_path_overlay` based on `?from=` + `?to=` presence; serves either the full page or the HTMX data-island fragment (on `HX-Request`). |
-
-The UI-facing helpers are intentionally separate from the substrate
-`meho_backplane.topology.query.find_dependents` /
-`find_dependencies` / `find_path` verbs:
-
-1. **Dialect portability** -- the chassis unit-test fixture uses
-   SQLite; the substrate verbs are PG-only (PG `WITH RECURSIVE ...
-   CYCLE`). The UI helpers use plain SQLAlchemy ORM `select(...)`
-   so the unit suite covers the route end-to-end.
-2. **`tenant_id` + `db_session` shape** matches `list_nodes` rather
-   than the substrate's `Operator` requirement.
-3. **Subgraph emission** -- the substrate returns flat closure
-   lists; Cytoscape needs the edges between visited nodes too.
-
-The substrate verbs stay the source of truth for the REST + CLI +
-MCP surfaces.
-
-### Substrate-parity invariants
-
-Every UI BFS module mirrors the substrate's edge-traversal
-predicates so the same closure is reported on both surfaces:
-
-* **Soft-delete (not filtered)** -- the BFS modules do *not* filter
-  `last_seen`, matching the substrate traversal verbs
-  (`_TRAVERSAL_SQL_REVERSE` / `_TRAVERSAL_SQL_FORWARD`), which with their
-  default `include_stale=True` do not filter it either: a soft-deleted node stays reachable on both surfaces
-  (last-refresh-wins; point-in-time visibility is the separate G9.3
-  history/diff/timeline verbs, not a traversal filter). Regression
-  test: `test_dependents_overlay_includes_soft_deleted_node`. (The
-  *full-inventory* graph, table and drawer queries exclude soft-deleted
-  rows. They mirror `list_nodes` / `list_edges`, which filter, not the
-  traversal verbs.)
-* **Superseded-edge exclusion** -- edges carrying
-  `properties->>'superseded_by' IS NOT NULL` are dropped from
-  both the dependents/dependencies BFS and the bidirectional
-  path BFS. Mirrors Initiative #364 §6 / Task #595 on the
-  substrate. The portable SQLAlchemy idiom uses
-  `or_(GraphEdge.properties["superseded_by"].is_(None),
-  GraphEdge.properties["superseded_by"] == JSON.NULL)` because
-  PG returns SQL NULL on a missing JSON key while SQLite's JSON1
-  returns the JSON NULL token. Regression tests:
-  `test_dependents_overlay_excludes_superseded_edges` /
-  `test_path_overlay_excludes_superseded_edges`.
-
-A divergence here is a substrate-vs-UI bug: an operator who
-curates supersede annotations on the substrate REST/CLI API would
-see edges in the UI overlay that the API hides, with no way to
-reconcile.
-
-### Tenant-scoping defense in depth
-
-Every overlay edge query enforces the tenant boundary at three
-points: the edge row itself + both endpoint joins (aliased
-`from_alias` / `to_alias` on `GraphNode`). Same posture
-`...graph._fetch_edges_for_nodes` and `...detail._fetch_edges`
-established for the existing surfaces. The cross-tenant isolation
-acceptance criterion (`test_dependents_overlay_isolates_other_tenants_graph`,
-`test_path_overlay_isolates_other_tenants_graph`) covers each
-overlay flavour.
-
-### 30s polling-refresh wiring
-
-The graph view's data-island wrapper carries:
-
-```html
-<div id="topology-graph-data-wrapper"
-     hx-get="{{ refresh_url }}"
-     hx-trigger="every 30s, meho:topology-edge-changed from:body"
-     hx-swap="outerHTML"
-     hx-headers='{"X-CSRF-Token": "..."}'>
-  <script type="application/json" id="topology-graph-data">[...]</script>
-  <script type="application/json" id="topology-graph-selected">"..."</script>
-  <script type="application/json" id="topology-graph-path-nodes">[...]</script>
-</div>
-```
-
-On every 30s tick HTMX issues `GET /ui/topology?view=graph...`
-with `HX-Request: true`; the route returns the
-`topology/_graph_data_island.html` fragment only. The
-`topology-graph.js` controller listens for `htmx:afterSwap` on the
-wrapper, replaces the elements via `cy.batch(...)`, then re-runs
-the active layout with `preserveViewport: true` (the second
-argument to `layoutOptions(name, preserveViewport)`). Passing
-`true` injects `fit: false` and `randomize: false` into the
-layout options so:
-
-* `cose-bilkent` does NOT zoom-to-fit on layout-stop (the default
-  `fit: true` would override any synchronous pan/zoom restore and
-  was the root cause of PR #1049's B2 finding); and
-* node positions are NOT re-randomised every 30s, preserving the
-  operator's mental map of the graph across refreshes.
-
-Initial render and the user-driven layout-switcher pass
-`preserveViewport: false` (re-fit + re-randomize) because both are
-deliberate viewport-changing actions.
-
-### Error surface
-
-| Status | Reason | Template |
-| --- | --- | --- |
-| 404 | Unknown name (or kind-pinned anchor missing in this tenant) | `topology/_graph_overlay_error.html` (full page) / `topology/_graph_overlay_error_fragment.html` (HX-Request) |
-| 409 | Ambiguous bare name resolves to multiple kinds | Same templates as 404 with a kind-disambiguation hint |
-
-The error fragment keeps the polling trigger active so a transient
-hard-delete + re-create recovers automatically on the next tick.
-
-Both statuses are declared on the `GET /ui/topology`
-`router.add_api_route(..., responses={404: ..., 409: ...})` so
-the generated CLI client + downstream OpenAPI consumers see the
-real response set rather than a 200/422-only contract. The
-`direction` query param's OpenAPI schema carries
-`pattern: ^(asc|desc|dependents|dependencies)$` (the union of
-table-sort + graph-overlay values) so the same client generator
-sees the dual-purpose contract instead of a free-form `string`.
-
-### Tests
-
-`backend/tests/test_ui_topology_queries.py` covers every acceptance
-criterion: dependents/dependencies subgraph rendering,
-depth-bounding, path overlay + highlighted edges (with ordered
-path-id assertion), polling endpoint shape (HTMX fragment),
-cross-tenant isolation (both overlay flavours), 404 unknown-name,
-409 ambiguous-name, drawer cross-link to `?from=`, substrate-
-parity superseded-edge exclusion on both overlay flavours, and
-two source-anchored assertions on `topology-graph.js` (polling
-viewport-preservation + `node.highlight` style rule). All pass
-against the SQLite fixture.
-
 ## References
 
 - v0.2 decisions [#9 / #10 / #11](../decisions/locked-decisions.md).
@@ -3770,9 +3522,7 @@ against the SQLite fixture.
 - Tailwind 4 standalone CLI install — https://tailwindcss.com/docs/installation
 - DaisyUI 5 install — https://daisyui.com/docs/install/
 - Alpine.js — https://alpinejs.dev/
-- Cytoscape.js — https://js.cytoscape.org/
-- Cytoscape `cy.pan` / `cy.zoom` — https://js.cytoscape.org/#cy.pan
-- Cytoscape selector classes — https://js.cytoscape.org/#selectors/class
+- elkjs — https://github.com/kieler/elkjs
 - FastAPI `StaticFiles` (consumed by T5) — https://fastapi.tiangolo.com/tutorial/static-files/
 - markdown-it-py — https://markdown-it-py.readthedocs.io/en/latest/
 - pygments `HtmlFormatter` — https://pygments.org/docs/formatters/
@@ -4171,8 +3921,7 @@ Memory UI), Task [#879](https://github.com/evoila/meho/issues/879)
 * **Server-rendered countdown badges** — every memory with
   `expires_at` shows an `"expires in 3d 4h"` cue, formatted by
   `bulk.format_countdown`. The cards block wrapper carries
-  `hx-trigger="every 60s"` (mirrors topology graph's poll at #882's
-  30-second cadence) so the badge re-renders without a client-side
+  `hx-trigger="every 60s"` so the badge re-renders without a client-side
   timer. The refresh URL preserves the active scope + tag so a poll
   mid-page-stay stays aligned with the operator's filter state.
 * **Recently expired section** — expired-but-unswept rows render in a

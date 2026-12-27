@@ -1,35 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Topology UI routes: tabular view + Cytoscape graph + node detail drawer.
-
-Initiative #342 (G10.5 Topology UI). Task #880 (G10.5-T1) shipped the
-tabular surface + drawer; Task #881 (G10.5-T2) layered the Cytoscape.js
-graph view on the same ``/ui/topology`` path via the ``?view=graph``
-branch. T3 (#882) adds dependents / path query overlays on top of the
-graph.
+"""Topology UI routes: estate map, table and node detail drawer.
 
 Module layout:
 
 * :mod:`~meho_backplane.ui.routes.topology.table` -- the
-  ``GET /ui/topology`` route. One handler serves three response
-  shapes: the full tabular page (browser nav, ``view=table``), the
-  ``_table_rows.html`` HTMX fragment (sort / filter swap), and the
-  Cytoscape graph full page (``view=graph``). The graph branch
-  delegates to ``graph.render_graph``.
-* :mod:`~meho_backplane.ui.routes.topology.graph` -- the
-  ``?view=graph`` render. Pulls nodes via the substrate
-  :func:`list_nodes` (capped at 500 per Initiative #342 work item
-  #6) and edges via a local SQLite-portable ORM query, then emits
-  the Cytoscape elements as a ``<script type="application/json">``
-  data island the ``topology-graph.js`` Alpine controller reads on
-  init.
+  ``GET /ui/topology`` route: the full tabular page (browser nav) and the
+  ``_table_rows.html`` HTMX fragment (sort / filter swap).
+* :mod:`~meho_backplane.ui.routes.topology.old_graph` -- leads
+  ``GET /ui/topology?view=graph``, the address of the graph that the estate
+  map replaced, to the same thing on the estate page.
+* :mod:`~meho_backplane.ui.routes.topology.drift` -- reads the ``?drift=``
+  value of the estate page.
 * :mod:`~meho_backplane.ui.routes.topology.detail` -- the
   ``GET /ui/topology/node/{node_id}`` route. Renders the side-drawer
-  fragment shared by both the table view (HTMX row "View" button)
-  and the graph view (HTMX node-tap handler) with node properties,
-  incoming/outgoing edges, recent audit operations on the node's
-  target (when one is attached), and a "show dependents" link.
+  fragment shared by the table (HTMX row "View" button) and the estate map
+  (a click on a node) with node properties, incoming/outgoing edges, recent
+  audit operations on the node's target (when one is attached), and links to
+  the focused views.
 * :mod:`~meho_backplane.ui.routes.topology.edges` -- the curated-edge
   **write** routes (``GET /ui/topology/edges/annotate`` modal,
   ``POST /ui/topology/edges`` annotate, ``DELETE

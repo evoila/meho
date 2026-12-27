@@ -58,10 +58,10 @@ SWITCH_MARKER: Final[str] = "x-meho-switch"
 """The schema keyword that keeps a parameter hidden while its switch is off."""
 
 FILE_REF_PARAMS_SWITCH: Final[str] = "file_ref_params"
-"""The switch for the file parameters (setting ``file_ref_params``)."""
+"""Retired switch name for file parameters (now always on)."""
 
-KNOWN_SWITCHES: Final[Mapping[str, str]] = {FILE_REF_PARAMS_SWITCH: "file_ref_params"}
-"""The known switch names, each with the name of the setting that holds it."""
+KNOWN_SWITCHES: Final[Mapping[str, str | None]] = {FILE_REF_PARAMS_SWITCH: None}
+"""Known ``x-meho-switch`` names -> ``Settings`` field name, or ``None`` when always on."""
 
 #: Keywords whose value is data, not a schema. The walk does not read a
 #: ``properties`` key inside them as a schema keyword.
@@ -94,8 +94,12 @@ def switch_names(schema: object) -> set[str]:
 
 
 def _switch_is_on(name: str) -> bool:
-    setting = KNOWN_SWITCHES.get(name)
-    return setting is not None and bool(getattr(get_settings(), setting, False))
+    if name not in KNOWN_SWITCHES:
+        return False
+    setting = KNOWN_SWITCHES[name]
+    if setting is None:
+        return True
+    return bool(getattr(get_settings(), setting, False))
 
 
 def _pointer(root: object, ref: str) -> object | None:

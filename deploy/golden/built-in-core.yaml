@@ -2264,7 +2264,6 @@ data:
   # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  FILE_REF_PARAMS: "false"
   # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: ""
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
@@ -2901,7 +2900,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 6e5124dfb8d46bff3124e7fca8990edda7746c6454f97900a2984da616d14f6d
+        checksum/config: 476a0fd471a928f98cc0997b9d05d476c3da07ed8ed2660bde9c1cc2c9aef8d5
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -4193,7 +4192,6 @@ data:
   # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  FILE_REF_PARAMS: "false"
   # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: ""
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered

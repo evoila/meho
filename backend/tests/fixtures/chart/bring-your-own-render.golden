@@ -397,7 +397,6 @@ data:
   # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  FILE_REF_PARAMS: "false"
   # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: ""
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
@@ -1158,7 +1157,6 @@ data:
   # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: "false"
   KB_SIMILAR_CHECK: "false"
-  FILE_REF_PARAMS: "false"
   # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: ""
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered

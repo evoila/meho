@@ -561,11 +561,6 @@
           "enum": ["true", "false"],
           "description": "Check a new knowledge entry for similar entries first; when some exist, nothing is written and the writer gets the list. Rendered into `KB_SIMILAR_CHECK`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/kb.md`."
         },
-        "fileRefParams": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "Show the operation parameters that wait behind this switch, and accept them. Rendered into `FILE_REF_PARAMS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
-        },
         "mcpConnectorProfiles": {
           "type": "string",
           "description": "Extra MCP tool profiles as one JSON object, each with a base tool list and a connector list. Rendered into `MCP_CONNECTOR_PROFILES`. A session at `/mcp?profile=<name>` may use only the connectors of that profile. Empty means none; a bad value stops the start. See `docs/codebase/mcp.md`."

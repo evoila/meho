@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 from collections.abc import Iterator
 from typing import Any
@@ -39,6 +40,7 @@ from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations import switch_params as _switch_params_mod
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.meta_tools import (
@@ -57,7 +59,8 @@ from meho_backplane.operations.switch_registration import check_switch_names
 from meho_backplane.settings import get_settings
 from tests._agent_grants import give_read_everything
 
-_SWITCH = "FILE_REF_PARAMS"
+_REAL_SWITCH_IS_ON = _switch_params_mod._switch_is_on
+_SWITCH = "_TEST_X_MEHO_SWITCH"
 _TENANT = UUID("00000000-0000-0000-0000-00000000a0a0")
 _CONNECTOR = "widget-1.x"
 _OP = "widget.upload"
@@ -93,6 +96,11 @@ def _clean_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("SEARCH_HIT_CALL_HINTS", "true")
     monkeypatch.setenv("PREVIEW_TYPED_WRITES", "true")
     monkeypatch.delenv(_SWITCH, raising=False)
+    monkeypatch.setattr(
+        _switch_params_mod,
+        "_switch_is_on",
+        lambda name: name == FILE_REF_PARAMS_SWITCH and os.environ.get(_SWITCH) == "true",
+    )
     get_settings.cache_clear()
     reset_dispatcher_caches()
     clear_registry()
@@ -121,6 +129,27 @@ def stub_embedding_service(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 def _switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(_SWITCH, "true")
     get_settings.cache_clear()
+
+
+def test_file_ref_params_is_always_on_even_when_removed_env_is_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With removed FILE_REF_PARAMS=false, file_ref_params inputs stay visible and accepted."""
+    monkeypatch.setattr(_switch_params_mod, "_switch_is_on", _REAL_SWITCH_IS_ON)
+    monkeypatch.setenv("FILE_REF_PARAMS", "false")
+    get_settings.cache_clear()
+
+    shown = visible_parameter_schema(_schema())
+    assert _HIDDEN in shown["properties"]
+    assert _NESTED_HIDDEN in shown["properties"]["options"]["properties"]
+    checked = checked_parameter_schema(_schema())
+    Draft202012Validator(checked).validate(
+        {
+            "name": "img",
+            _HIDDEN: "sha256:abc",
+            "options": {"mode": "fast", _NESTED_HIDDEN: "rec-1"},
+        }
+    )
 
 
 class _WidgetConnector(Connector):

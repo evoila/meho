@@ -11,8 +11,8 @@ then reads the stored rows: the tenant's policy and the waiting requests.
   sentence that names ``agents`` and the bound; nothing waits and nothing
   is stored.
 * A stored rule that MEHO cannot read (its ``name`` is a list or a mapping)
-  never blocks an import: the plan shows it as removed, and a valid file
-  replaces it after the click.
+  never blocks an import: the plan says that MEHO cannot read the rules and
+  shows none of them, and a valid file replaces them after the click.
 * A file that holds ``agents`` and another mistake gets only the other
   refusals. The other sentences are the ones a file with one of the
   five other reserved keys gets: the checks after the parse do not run.
@@ -148,10 +148,15 @@ async def test_a_stored_rule_with_a_name_that_is_not_text_never_blocks_an_import
             client, _KEYPAIR, request.id, sub="tenant-admin-b", platform_admin=False
         )
     assert without.status_code == 200, without.text
-    assert without.json()["diff"]["agents"]["removed"] == [{"entry": bad}]
+    assert "agents" not in without.json()["diff"]
+    assert without.json()["no_change"] is False
     assert preview.status_code == 200, preview.text
     agents = preview.json()["diff"]["agents"]
-    assert agents["removed"] == [{"entry": bad}]
+    assert agents["removed"] == []
+    for plan in (without.json(), preview.json()):
+        assert plan["diff"]["loosening"][0]["kind"] == "stored_rules_not_readable"
+        (warning,) = plan["warnings"]
+        assert "MEHO cannot read `agents`. The import replaces it." in warning
     assert [item["entry"]["name"] for item in agents["added"]] == ["helper"]
     assert clicked.status_code == 200, clicked.text
     stored = await a.stored_tenant()

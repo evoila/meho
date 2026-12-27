@@ -11,6 +11,8 @@ command line show the list first:
 
 * ``policy_readable_again``: a stored part cannot be read, so every call
   waits today; after the import the rules of the file count.
+* ``stored_rules_not_readable``: MEHO cannot read a stored part that may hold
+  rules or limits, so it cannot tell everything that the file loosens.
 * ``approval_requirement_removed``: the rule that makes every call of an
   operation wait goes.
 * ``approver_role_lowered``: a lower role may approve a level, or the rule of
@@ -99,6 +101,9 @@ _TENANTS_NOT_LISTED: Final[str] = (
     "This changes the policy of every tenant. This list does not say which operations of a "
     "tenant then run at once, and which standing grants of a tenant then cover calls."
 )
+
+
+_PLACE: Final[Mapping[Scope, str]] = {"install": "the install", "tenant": "this tenant"}
 
 
 def _item(kind: str, text: str, **facts: Any) -> dict[str, Any]:
@@ -305,6 +310,14 @@ def _run_list_items(sections: Mapping[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _not_readable_item(scope: Scope) -> dict[str, Any]:
+    return _item(
+        "stored_rules_not_readable",
+        f"MEHO cannot read the whole stored policy of {_PLACE[scope]}, so this list can miss "
+        "something. A rule or a limit that MEHO cannot read can be stricter than this file.",
+    )
+
+
 def loosening_items(
     scope: Scope,
     before: PolicyDocuments,
@@ -312,18 +325,23 @@ def loosening_items(
     *,
     sections: Mapping[str, Any],
     grants: Iterable[dict[str, Any]] = (),
+    hides_rules: bool = False,
 ) -> list[dict[str, Any]]:
     """Every change from *before* to *after* that lets more run or a lower role approve.
 
     *sections* are the diff parts of the agent rules, with the run lists.
-    *grants* are the lines of :func:`exposed_grants`. The list is empty when
-    the file loosens nothing.
+    *grants* are the lines of :func:`exposed_grants`. *hides_rules* is true
+    when MEHO cannot read a stored part that may hold rules or limits: the list
+    then says that it can miss something. The list is empty when the file
+    loosens nothing.
     """
+    unknown = [_not_readable_item(scope)] if hides_rules else []
     approvals = _approval_items(before, after)
     if scope == "install":
-        items = [*_limit_items(before, after), *approvals]
+        items = [*unknown, *_limit_items(before, after), *approvals]
         return [*items, _item("tenants_not_listed", _TENANTS_NOT_LISTED)] if items else []
     return [
+        *unknown,
         *approvals,
         *_agent_rule_items(before, after),
         *_run_list_items(sections),

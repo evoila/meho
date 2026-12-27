@@ -247,10 +247,10 @@ def test_an_install_import_compares_the_install_policy() -> None:
 
 
 def test_a_tenant_with_no_stored_policy_counts_as_none() -> None:
-    params = {"scope": "tenant", "file_sha256": _FILE_SHA, "based_on": canonical_sha256(None)}
+    params = {"scope": "tenant", "file_sha256": _FILE_SHA, "based_on": canonical_sha256({})}
 
     right = approve_right_on_list(
-        _admin(), _import_row(params=params), policy=ApprovePolicy(_INSTALL, None)
+        _admin(), _import_row(params=params), policy=ApprovePolicy(_INSTALL, {})
     )
 
     assert right.may_approve is True

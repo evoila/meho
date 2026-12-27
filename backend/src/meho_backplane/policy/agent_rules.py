@@ -44,7 +44,6 @@ Pure functions; no database, no settings.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -413,29 +412,18 @@ def rules_above_limits(document: Any, limits: Mapping[str, str], *, place: str) 
     ]
 
 
-def _rule_key(item: Any) -> str:
-    """The name of a stored rule; its whole text when the name is not text."""
-    name = item.get("name") if isinstance(item, Mapping) else None
-    if isinstance(name, str) and name:
-        return name
-    return json.dumps(["not-valid", item], sort_keys=True, default=str)
+def _rules_by_name(document: Mapping[str, Any]) -> dict[str, Any]:
+    return {rule["name"]: rule for rule in document.get("agents") or []}
 
 
-def _rules_by_name(raw: Any) -> dict[str, Any]:
-    items = raw if isinstance(raw, list) else []
-    return {_rule_key(item): item for item in items}
-
-
-def agents_diff(before: Any, after: Any) -> dict[str, Any]:
+def agents_diff(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
     """The ``agents`` part of the import diff: added, changed and removed rules, by name.
 
     It is ``{}`` when neither side has a rule, so the diff of a policy
-    without rules has no ``agents`` section. A stored rule that is not a
-    mapping, or whose ``name`` is not text, keys on its whole text: the
-    import shows it as removed.
+    without rules has no ``agents`` section. Both sides hold only rules that
+    MEHO reads (:func:`~meho_backplane.policy.stored_read.readable_parts`).
     """
-    old = _rules_by_name(before.get("agents") if isinstance(before, Mapping) else None)
-    new = _rules_by_name(after.get("agents") if isinstance(after, Mapping) else None)
+    old, new = _rules_by_name(before), _rules_by_name(after)
     if not old and not new:
         return {}
     return {

@@ -55,6 +55,6 @@ async def plan_document(
     plan = await build_plan(session, scope=scope, tenant_id=tenant_id, content=content)
     if plan.document is not None and not same_meaning(plan.document, document):
         raise not_readable
-    if plan.based_on != canonical_sha256(stored):
+    if plan.based_on != canonical_sha256(stored, scope=scope):
         plan.mistakes = [POLICY_CHANGED]
     return content, plan

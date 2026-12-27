@@ -34,7 +34,7 @@ import copy
 import functools
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -76,7 +76,7 @@ from meho_backplane.policy.risk_levels import (
     stored_risk_levels,
 )
 from meho_backplane.policy.store import _lock_tenant_policy, _override_entries_for
-from meho_backplane.policy.stored_read import approvals_not_readable, reads_back
+from meho_backplane.policy.stored_read import readable_parts, reads_back
 from meho_backplane.policy.validate import (
     KnownOp,
     check_document,
@@ -191,21 +191,22 @@ async def _stored_row(
     return (await session.execute(select(TenantPolicy).where(where))).scalar_one_or_none()
 
 
-async def _stored_document(
-    session: AsyncSession, scope: Scope, tenant_id: uuid.UUID | None
-) -> dict[str, Any] | None:
-    """The stored policy of *scope*; for the install, the built-in file when none is stored."""
+async def _stored_document(session: AsyncSession, scope: Scope, tenant_id: uuid.UUID | None) -> Any:
+    """The stored policy of *scope*, as stored: a damaged row can hold any JSON value.
+
+    When none is stored: ``{}`` for a tenant, the built-in file for the install.
+    """
     stored = await _stored_row(session, scope, tenant_id)
     if stored is not None:
         return stored.document
-    return builtin_install_document() if scope == "install" else None
+    return builtin_install_document() if scope == "install" else {}
 
 
 async def stored_policy_sha256(
     session: AsyncSession, scope: Scope, tenant_id: uuid.UUID | None
 ) -> str:
     """The hash of the stored policy of *scope*: what a plan made now names as ``based_on``."""
-    return canonical_sha256(await _stored_document(session, scope, tenant_id))
+    return canonical_sha256(await _stored_document(session, scope, tenant_id), scope=scope)
 
 
 async def install_limits_sha256(session: AsyncSession) -> str:
@@ -213,28 +214,31 @@ async def install_limits_sha256(session: AsyncSession) -> str:
     return limits_sha256_of(await _stored_document(session, "install", None))
 
 
-def limits_sha256_of(install: dict[str, Any] | None) -> str:
-    """The hash of the ``limits`` and ``classifications`` of the install's policy *install*."""
-    document = install or {}
-    return canonical_sha256({key: document.get(key) for key in ("limits", "classifications")})
+def limits_sha256_of(install: Any) -> str:
+    """The hash of the ``limits`` and ``classifications`` of the install's policy *install*.
+
+    A stored value that is not a mapping has no parts: its hash is the one of the value.
+    A part that is not stored is left out, so it never looks like a stored ``null``.
+    """
+    if not isinstance(install, Mapping):
+        return canonical_sha256(install)
+    parts = {key: install[key] for key in ("limits", "classifications") if key in install}
+    return canonical_sha256(parts)
 
 
 def _stored_name(scope: Scope, tenant_id: uuid.UUID | None) -> str:
     return (
-        "the install's stored policy"
+        "The install's stored policy"
         if scope == "install"
-        else (f"the stored policy of tenant {tenant_id}")
+        else f"The stored policy of tenant {tenant_id}"
     )
 
 
-def _entries_or_note(
-    document: dict[str, Any] | None, scope: Scope, name: str, notes: list[str]
-) -> list[ClassificationEntry]:
-    """The entries of a stored *document*; a bad one adds a note and counts as empty."""
+def _install_entries(document: Any) -> list[ClassificationEntry]:
+    """The entries of the install's stored *document*; one with a bad entry counts as empty."""
     try:
-        return entries_from_document(document, scope=scope)
-    except ValueError as exc:
-        notes.append(f"{name[:1].upper()}{name[1:]} is not valid: {exc} The import replaces it.")
+        return entries_from_document(document, scope="install")
+    except ValueError:
         return []
 
 
@@ -256,16 +260,13 @@ def _values(result: Classification) -> tuple[Any, ...]:
     )
 
 
-def _match_key(entry: Any) -> str:
+def _match_key(entry: dict[str, Any]) -> str:
     """The key of *entry* in the diff: two different matches never share one.
 
     Each part is quoted (JSON), so no pattern text can look like another
-    part. A stored entry that is not a map, or whose ``match`` is not a
-    map, keys on its whole text: the import shows it as removed.
+    part.
     """
-    match = entry.get("match") if isinstance(entry, dict) else None
-    if not isinstance(match, dict):
-        return json.dumps(["not-valid", entry], sort_keys=True, default=str)
+    match = entry["match"]
     return json.dumps([match.get(k) or None for k in ("connector", "group", "op")])
 
 
@@ -386,16 +387,14 @@ def _routing_diff(before: list[Any], after: list[Any]) -> dict[str, list[dict[st
 
 
 def _sides(
-    before: dict[str, Any] | None,
+    before: dict[str, Any],
     after: dict[str, Any],
     *,
     scope: Scope,
     install_document: dict[str, Any] | None,
     other_entries: Sequence[ClassificationEntry],
-    notes: list[str],
-    name: str,
 ) -> tuple[_Side, _Side]:
-    old_entries = _entries_or_note(before, scope, name, notes)
+    old_entries = entries_from_document(before, scope=scope)
     new_entries = entries_from_document(after, scope=scope)
     if scope == "install":
         return (
@@ -403,7 +402,7 @@ def _sides(
             _Side(new_entries, taxonomy_from_documents(after, None)),
         )
     base = [
-        *_entries_or_note(install_document, "install", "the install's stored policy", []),
+        *_install_entries(install_document),
         *other_entries,
     ]
     return (
@@ -413,7 +412,7 @@ def _sides(
 
 
 def _build_diff(
-    before: dict[str, Any] | None,
+    before: dict[str, Any],
     after: dict[str, Any],
     *,
     scope: Scope,
@@ -478,6 +477,12 @@ async def build_plan(
     off (``POST /api/v1/policy/validate``, which shows no diff) the card's
     run lists are not worked out; the mistakes and warnings stay the same.
 
+    A stored policy of *scope* that MEHO cannot read, whatever its JSON shape,
+    stops no plan: the file repairs it. The diff compares with the parts that
+    MEHO reads (:func:`~meho_backplane.policy.stored_read.readable_parts`), a
+    warning names the other places without their values, and ``loosening``
+    says when a rule that MEHO cannot read may go.
+
     Only :data:`_MAX_PLANS_AT_ONCE` plans run at the same time; the others
     wait here, before their first read. So a plan must never make another plan.
     """
@@ -500,12 +505,14 @@ async def _build_plan_now(
     runs_at_once: bool,
 ) -> PolicyPlan:
     """The work of :func:`build_plan`, without the wait for a place."""
-    before = await _stored_document(session, scope, tenant_id)
+    # As stored, and what MEHO reads of it: a damaged row can hold any JSON value.
+    stored = await _stored_document(session, scope, tenant_id)
+    parts = readable_parts(scope, stored)
     plan = PolicyPlan(
         scope=scope,
         tenant_id=tenant_id,
         file_sha256=file_sha256(content),
-        based_on=canonical_sha256(before),
+        based_on=canonical_sha256(stored, scope=scope),
     )
     parsed = parse_policy_file(content, read_risk_levels=True)
     part_mistakes = await _part_mistakes(session, content, parsed, scope, tenant_id)
@@ -534,29 +541,31 @@ async def _build_plan_now(
         )
     except ValueError as exc:
         plan.mistakes = [f"The install's stored policy is not valid: {exc} Import it again first."]
-    plan.mistakes += new_risk_or_wait_mistakes(document, before)
-    unknown, plan.warnings = rule_connector_findings(document, before, ops, scope=scope)
+    plan.mistakes += new_risk_or_wait_mistakes(document, stored)
+    unknown, plan.warnings = rule_connector_findings(document, stored, ops, scope=scope)
     plan.mistakes += unknown
     plan.mistakes += part_mistakes
     if plan.mistakes:
         return plan
+    if parts.not_read:
+        plan.warnings.append(
+            f"{_stored_name(scope, tenant_id)} is not valid: MEHO cannot read {parts.not_read}. "
+            "The import replaces it."
+        )
     old_side, new_side = _sides(
-        before,
+        parts.document,
         document,
         scope=scope,
         install_document=install_document,
         other_entries=other,
-        notes=plan.warnings,
-        name=_stored_name(scope, tenant_id),
     )
     plan.document = document
     # A stored part that cannot be read is repaired by any readable file, also
     # one whose hash is the same as the stored one.
-    plan.no_change = canonical_sha256(document) == plan.based_on and not approvals_not_readable(
-        scope, before
-    )
+    same = canonical_sha256(document, scope=scope) == plan.based_on
+    plan.no_change = same and not parts.not_read
     plan.diff = _build_diff(
-        before,
+        parts.document,
         document,
         scope=scope,
         ops=ops,
@@ -567,7 +576,8 @@ async def _build_plan_now(
         session,
         scope=scope,
         tenant_id=tenant_id,
-        before=before,
+        before=stored,
+        parts=parts,
         document=document,
         install_document=install_document,
         runs_at_once=runs_at_once,
@@ -708,12 +718,7 @@ async def _no_effect_notes(
     A part is ``always_wait: false`` against an install-wide wait, or a
     ``risk`` below the install's level.
     """
-    install_entries = _entries_or_note(
-        await _stored_document(session, "install", None),
-        "install",
-        "the install's stored policy",
-        [],
-    )
+    install_entries = _install_entries(await _stored_document(session, "install", None))
     if not any(e.always_wait or e.risk for e in install_entries):
         return {}
     ops = await load_known_ops(session, scope="tenant", tenant_id=tenant_id)

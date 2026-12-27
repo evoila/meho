@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Iterator
@@ -24,24 +25,32 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy import validate as validate_module
+from meho_backplane.policy.approvals_part import PolicyApprovals
 from meho_backplane.policy.classification import (
     OpCoordinates,
+    Scope,
     Taxonomy,
     classify,
     taxonomy_from_documents,
 )
 from meho_backplane.policy.document import (
+    POLICY_PARTS,
+    PolicyFile,
+    PolicyTaxonomy,
     canonical_sha256,
     document_of,
     file_sha256,
+    normalise_document,
     parse_policy_file,
 )
+from meho_backplane.policy.limits import PolicyLimits
 from meho_backplane.policy.service import (
     KEEP_REVISIONS,
     NO_CHANGE,
@@ -50,6 +59,7 @@ from meho_backplane.policy.service import (
     apply_policy,
     build_plan,
     export_policy,
+    limits_sha256_of,
     list_history,
 )
 from meho_backplane.policy.store import load_classification
@@ -229,7 +239,102 @@ def test_same_meaning_has_the_same_sha() -> None:
     )
     assert one.model is not None and two.model is not None
     assert canonical_sha256(document_of(one.model)) == canonical_sha256(document_of(two.model))
-    assert canonical_sha256(None) == canonical_sha256({"classifications": []})
+    assert canonical_sha256({}) == canonical_sha256({"classifications": []})
+
+
+def test_each_value_that_is_not_a_mapping_has_its_own_sha() -> None:
+    values: list[Any] = [None, False, True, 0, 1, 7, "", "7", "null", "{}", [], [7], ["7"], {}]
+    hashes = [canonical_sha256(value) for value in values]
+    assert len(set(hashes)) == len(values)
+    assert hashes == [canonical_sha256(value) for value in values]
+
+
+def test_each_mapping_with_a_damaged_empty_value_has_its_own_sha() -> None:
+    values: list[dict[str, Any]] = [
+        {},
+        {"unknown": None},
+        {"unknown": ""},
+        {"limits": []},
+        {"limits": ""},
+        {"limits": {"personal_agent": ""}},
+        {"limits": {"unknown": None}},
+        {"agents": {}},
+        {"approvals": ""},
+        {"approvals": {"levels": []}},
+        {"approvals": {"operations": {}}},
+        {"approvals": {"levels": {"dangerous": None}}},
+        {"approvals": {"levels": {"safe": None}}},
+        {"taxonomy": {"categories": None}},
+        {"taxonomy": {"categories": {"network": None}}},
+        {"classifications": None},
+        {"description": "Before"},
+        {"description": "Before", "classifications": None},
+        {"description": "Before", "unknown": []},
+    ]
+    assert len({canonical_sha256(value) for value in values}) == len(values)
+
+
+@pytest.mark.parametrize(
+    ("scope", "other", "part", "empty"),
+    [("tenant", "install", "limits", {}), ("install", "tenant", "agents", [])],
+)
+def test_an_empty_part_of_the_other_scope_has_its_own_sha(
+    scope: Scope, other: Scope, part: str, empty: Any
+) -> None:
+    """MEHO cannot read the part there, so each of its values is damage of its own."""
+    more = {"description": "Before"}
+    values: list[dict[str, Any]] = [{}, {part: empty}, {part: None}]
+    values += [{**more, **value} for value in values]
+    assert len({canonical_sha256(value, scope=scope) for value in values}) == len(values)
+    # Where MEHO reads the part, and without a scope, an empty part has no meaning.
+    assert len({canonical_sha256(value, scope=other) for value in values}) == 2
+    assert len({canonical_sha256(value) for value in values}) == 2
+    # A policy without the part has the same hash with and without its scope.
+    assert canonical_sha256(more, scope=scope) == canonical_sha256(more)
+
+
+#: Each place of a stored policy that is a key of its own, as in the model of the file.
+_PLACES = [
+    *((key,) for key in sorted(POLICY_PARTS)),
+    *(("taxonomy", key) for key in PolicyTaxonomy.model_fields),
+    *(("limits", key) for key in PolicyLimits.model_fields),
+    *(("approvals", key) for key in PolicyApprovals.model_fields),
+]
+
+
+@pytest.mark.parametrize("empty", [None, "", [], {}], ids=["null", "text", "list", "map"])
+@pytest.mark.parametrize("place", _PLACES, ids=".".join)
+def test_an_empty_value_counts_only_where_the_file_may_not_hold_it(
+    place: tuple[str, ...], empty: Any
+) -> None:
+    """An empty value the file may hold keeps the hash of the meaning; any other is damage."""
+    document: dict[str, Any] = {place[-1]: empty}
+    if len(place) == 2:
+        document = {place[0]: document}
+    try:
+        PolicyFile.model_validate({"policy": "v1", **document})
+        hashed: dict[str, Any] = normalise_document(document)
+    except ValidationError:
+        hashed = document
+    text = json.dumps(hashed, sort_keys=True, separators=(",", ":"))
+    assert canonical_sha256(document) == file_sha256(text.encode())
+
+
+def test_the_hash_of_the_limits_tells_a_missing_part_from_a_damaged_one() -> None:
+    entry = {"match": {"op": "x"}, "category": "network"}
+    without = limits_sha256_of({"description": "Before"})
+    assert without == limits_sha256_of({"limits": None, "classifications": []})
+    assert without != limits_sha256_of({"description": "Before", "classifications": None})
+    assert without != limits_sha256_of({"limits": []})
+    assert limits_sha256_of({"classifications": [entry]}) == limits_sha256_of(
+        {"limits": {}, "classifications": [entry]}
+    )
+
+
+@pytest.mark.parametrize("categories", [7, True, "network", {"network": 1}])
+def test_categories_that_are_not_a_list_have_a_sha_of_their_own(categories: Any) -> None:
+    damaged = canonical_sha256({"taxonomy": {"categories": categories}})
+    assert damaged != canonical_sha256({"taxonomy": {"categories": ["network"]}})
 
 
 # ---------------------------------------------------------------------------
@@ -544,7 +649,7 @@ async def test_a_file_that_does_not_match_its_sha_is_refused() -> None:
                 tenant_id=_TENANT,
                 content=_FILE_B.encode(),
                 expected_sha256="0" * 64,
-                based_on=canonical_sha256(None),
+                based_on=canonical_sha256({}),
                 imported_by="a",
                 approved_by="b",
             )
@@ -651,7 +756,11 @@ async def test_a_bad_stored_document_names_the_document_and_the_entry() -> None:
             session, scope="tenant", tenant_id=_TENANT, content=_FILE_B.encode()
         )
     assert plan.mistakes == []
-    assert any("is not valid" in w and "The import replaces it." in w for w in plan.warnings)
+    assert plan.warnings == [
+        f"The stored policy of tenant {_TENANT} is not valid: MEHO cannot read "
+        "`classifications[0]`. The import replaces it."
+    ]
+    assert "huge" not in message
 
 
 @pytest.mark.asyncio

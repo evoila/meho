@@ -290,7 +290,7 @@ def test_the_diff_shows_added_changed_and_removed_rules_by_name() -> None:
         }
     }
     assert agents_diff({}, {"agents": []}) == {}
-    assert agents_diff(None, {}) == {}
+    assert agents_diff({"agents": None}, {}) == {}
 
 
 # ---------------------------------------------------------------------------

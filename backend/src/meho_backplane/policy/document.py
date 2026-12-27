@@ -78,6 +78,7 @@ from meho_backplane.instance_settings.schema import (
 )
 from meho_backplane.policy.agent_rules import stored_agents
 from meho_backplane.policy.approvals_part import PolicyApprovals
+from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.limits import PolicyLimits, not_read_mistake
 from meho_backplane.policy.store import _check_labels
 
@@ -86,6 +87,7 @@ __all__ = [
     "BINDING_PRINCIPALS",
     "GROUP_KINDS",
     "MAX_POLICY_BYTES",
+    "POLICY_PARTS",
     "POLICY_VERSION",
     "RESERVED_KEYS",
     "ParsedPolicy",
@@ -495,7 +497,46 @@ def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def canonical_sha256(document: dict[str, Any] | None) -> str:
+#: The parts a stored policy can hold.
+POLICY_PARTS: Final[frozenset[str]] = frozenset(PolicyFile.model_fields) - {"policy"}
+
+#: The part that belongs only to the policy of the other scope, also when it is empty.
+FOREIGN_PART: Final[dict[Scope, str]] = {"install": "agents", "tenant": "limits"}
+
+#: The empty values that MEHO reads at each place of a stored policy: the ones that
+#: the model of the file accepts there. An empty value anywhere else is damage.
+_READABLE_EMPTY: Final[dict[tuple[str, ...], tuple[Any, ...]]] = {
+    ("description",): (None, ""),
+    ("taxonomy",): (None, {}),
+    ("taxonomy", "default"): (None, ""),
+    ("taxonomy", "categories"): ([],),
+    ("classifications",): ([],),
+    ("routing",): ([],),
+    ("bindings",): ([],),
+    ("limits",): (None, {}),
+    ("limits", "personal_agent"): (None,),
+    ("limits", "service_agent"): (None,),
+    ("limits", "personal_agent_up_to"): (None,),
+    ("agents",): (None, []),
+    ("approvals",): (None, {}),
+    ("approvals", "levels"): (None, {}),
+    ("approvals", "operations"): (None, []),
+}
+
+
+def _empty_values_are_readable(document: dict[str, Any], place: tuple[str, ...] = ()) -> bool:
+    """True when each empty value that :func:`normalise_document` drops is one MEHO reads."""
+    for key, value in document.items():
+        here = (*place, key)
+        if value in (None, "", [], {}):
+            if value not in _READABLE_EMPTY.get(here, ()):
+                return False
+        elif isinstance(value, dict) and not _empty_values_are_readable(value, here):
+            return False
+    return True
+
+
+def canonical_sha256(document: Any, *, scope: Scope | None = None) -> str:
     """The SHA-256 of *document*'s meaning.
 
     Key order, comments and empty keys do not count, and neither does the
@@ -507,7 +548,24 @@ def canonical_sha256(document: dict[str, Any] | None) -> str:
     matches a login counts, and the rule that fits best counts. Nor does
     the order of the ``approvals.operations`` entries: each names its own
     operation.
+
+    "No policy" is ``{}``. Some stored values are damage: one that is not a
+    mapping (also JSON ``null``), one with a key that is no part of a policy,
+    and one with an empty value of the wrong type, for example ``limits: []``.
+    The hash of such a value is the one of the value as stored. So it never
+    equals the hash of a policy that MEHO reads, and a change of the value
+    changes the hash.
+
+    With *scope*, the part of the other scope (:data:`FOREIGN_PART`) is damage
+    too, also when it is empty. The hash of a stored policy always names its scope.
     """
+    if (
+        not isinstance(document, dict)
+        or (scope is not None and FOREIGN_PART[scope] in document)
+        or not document.keys() <= POLICY_PARTS
+        or not _empty_values_are_readable(document)
+    ):
+        return hashlib.sha256(_json(document).encode()).hexdigest()
     meaning = normalise_document(document)
     for key in ("classifications", "bindings", "agents"):
         if isinstance(meaning.get(key), list):
@@ -516,7 +574,7 @@ def canonical_sha256(document: dict[str, Any] | None) -> str:
     if isinstance(approvals, dict) and isinstance(approvals.get("operations"), list):
         approvals["operations"] = sorted(approvals["operations"], key=_json)
     taxonomy = meaning.get("taxonomy")
-    if isinstance(taxonomy, dict) and "categories" in taxonomy:
+    if isinstance(taxonomy, dict) and isinstance(taxonomy.get("categories"), list):
         taxonomy["categories"] = sorted(taxonomy["categories"], key=_json)
     return hashlib.sha256(_json(meaning).encode()).hexdigest()
 

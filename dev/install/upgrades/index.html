@@ -5993,6 +5993,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.54.0</strong></td>
+<td>An operation can carry capability labels, such as <code>infra.vm.list</code>. A search for a label finds the operations that do the same job on each connector. <code>meho policy explain</code> and the connector review show the labels. A label grants no access and changes no decision. The database step adds one column, <code>capability_labels</code>, to <code>endpoint_descriptor</code>.</td>
+<td>Nothing to do.</td>
+</tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
 <td>With the built-in Keycloak, a person from the company login gets in only through the company login. A password or passkey that they set in Keycloak no longer opens MEHO (<code>company_login_required</code>). <code>meho-host company-login off</code> now also ends their logins. The company login's addresses must be <code>https://</code>, and the ones Keycloak calls must be public or on the list <code>config.targetSsrfAllowlist</code>. The token of an approval sign-in (<code>meho-cli-approve</code>) now reaches only the approval routes and the two other commands that open this sign-in (<code>meho principal unblock</code>, <code>meho connector confirm-group</code>); everything else answers 403 <code>approval_token_route_closed</code>. The token of the console's approval sign-in (<code>meho-web-approve</code>) opens no REST route and no <code>/mcp</code>.</td>
 <td>Only with a company login, before the upgrade: when it is in a private network, add that network to <code>config.targetSsrfAllowlist</code> (on a Linux server: <code>sudo meho-host target-networks &lt;list&gt;</code>, with all your networks). Without it, or with an address that is not <code>https://</code> or not in DNS, the bootstrap Job stops and the upgrade is reported as failed. Login works as before the upgrade until you fix the address and run the upgrade again. After the upgrade, look for the line <code>check these people:</code> in the output of the bootstrap Job. It names people who use the company login and also have a sign-in of their own. For a company person, delete that password or passkey in Keycloak and run the upgrade again. A script that used the approval token for other calls must use the token of <code>meho login</code>.</td>
 </tr>

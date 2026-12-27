@@ -15,6 +15,8 @@
   topology-estate-focus.js shows one part of the estate in #estate-focus, in
   the place of the map. topology-estate-drift.js marks what changed since a
   time the person picks, and adds a card for each removed node.
+  topology-estate-keys.js has the keys, and topology-estate-minimap.js fills
+  #estate-minimap.
 
   Nothing here changes data: no form, no drag, no delete.
 -#}
@@ -68,14 +70,14 @@
 
 {% macro zoom_buttons(id, label) -%}
   <div id="{{ id }}" class="join" role="group" aria-label="{{ label }}" hidden>
-    <button type="button" class="btn btn-sm join-item" data-zoom="out" aria-label="Zoom out">&minus;</button>
-    <button type="button" class="btn btn-sm join-item" data-zoom="fit">Fit</button>
-    <button type="button" class="btn btn-sm join-item" data-zoom="in" aria-label="Zoom in">+</button>
+    <button type="button" class="btn btn-sm join-item" data-zoom="out" aria-label="Zoom out" aria-keyshortcuts="-">&minus;</button>
+    <button type="button" class="btn btn-sm join-item" data-zoom="fit" aria-keyshortcuts="0">Fit</button>
+    <button type="button" class="btn btn-sm join-item" data-zoom="in" aria-label="Zoom in" aria-keyshortcuts="Plus">+</button>
   </div>
 {%- endmacro %}
 
 {% block content %}
-<section class="space-y-4" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+<section class="estate-page space-y-4" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
   <header class="flex flex-wrap items-center justify-between gap-4">
     <div>
       <h1 class="flex items-center gap-2 text-2xl font-semibold">Topology{% include "_maturity_badge.html" %}</h1>
@@ -184,6 +186,29 @@
           <button type="button" class="btn btn-sm">Show changes</button>
         </span>
       </div>
+
+      {# The keys work with the script only, so the script shows this. #}
+      <details id="estate-keys" class="estate-keys" hidden>
+        <summary class="btn btn-sm">Keyboard</summary>
+        <dl class="estate-keys__list">
+          {% for keys, what in (
+            (("Tab",), "Go to the next card or button. All lines together are one stop."),
+            (("Enter", "Space"), "Show the details, or open and close a card"),
+            (("\u2190", "\u2191", "\u2192", "\u2193"), "Go to the card in that direction. On a line: go to the next line."),
+            (("L",), "Go from a card to its lines, and back"),
+            (("D",), "Go to the details"),
+            (("Esc",), "Close the details or the search, and go back"),
+            (("/",), "Find a node"),
+            (("+", "\u2212", "0"), "Zoom in, zoom out, make the map fit"),
+            (("M",), "Show or hide the minimap"),
+          ) %}
+            <div>
+              <dt>{% for key in keys %}<kbd class="kbd kbd-sm">{{ key }}</kbd>{% endfor %}</dt>
+              <dd>{{ what }}</dd>
+            </div>
+          {% endfor %}
+        </dl>
+      </details>
     </div>
     {# What the marks stand for, what is missing, or why there are none. #}
     <div id="estate-drift-message" class="estate-drift-message" role="status"></div>
@@ -206,10 +231,22 @@
         <button type="button" id="estate-again" class="btn btn-sm" hidden>Draw the map again</button>
       </div>
       {# The script shows these when the map is drawn. #}
-      {{ zoom_buttons("estate-zoom", "Zoom") }}
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          id="estate-minimap-toggle"
+          class="btn btn-sm"
+          aria-expanded="false"
+          aria-controls="estate-minimap"
+          aria-keyshortcuts="M"
+          hidden
+        >Minimap</button>
+        {{ zoom_buttons("estate-zoom", "Zoom") }}
+      </div>
     </div>
 
     <div class="estate-split">
+      <div class="estate-stage">
       <div id="estate-view" class="estate-view" role="region" aria-label="Estate map">
         <div id="estate-canvas" class="estate-canvas" data-structure="{{ page.structure }}" data-check-seconds="{{ check_seconds }}"{% if page.paged %} data-paged{% endif %}>
           <ul class="estate-cards" aria-label="Targets">
@@ -288,6 +325,15 @@
           {% endif %}
           <svg id="estate-lines" class="estate-lines" role="group" aria-label="Links between targets"></svg>
         </div>
+      </div>
+      {# Where the person is on the map. For the mouse and touch; the keyboard moves
+         the map itself. topology-estate-minimap.js fills it from the last layout. #}
+      <div id="estate-minimap" class="estate-minimap" hidden>
+        <svg aria-hidden="true">
+          <g></g>
+          <rect class="estate-minimap__view" />
+        </svg>
+      </div>
       </div>
 
       {# One part of the estate instead of the map. The script fills it. #}

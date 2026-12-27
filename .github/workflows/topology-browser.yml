@@ -2,14 +2,15 @@
 # Copyright (c) 2026 evoila Group
 
 # Open /ui/topology in a real browser (headless Chromium, Playwright) on a
-# made-up estate of 10,000 nodes, in every theme, and measure the security
-# baseline of the console (docs/codebase/ui-security-baseline.md).
+# made-up estate of 10,000 nodes, in every theme, measure the security
+# baseline of the console (docs/codebase/ui-security-baseline.md), and decide
+# requests on /ui/approvals.
 #
 # scripts/browser-tests.sh does the work, here and on a developer's
 # computer. See "Browser tests" in docs/codebase/ui.md.
 #
-# Runs on a pull request that changes the console, the topology code or the
-# tests themselves. Not a required check. Runner: GitHub-hosted
+# Runs on a pull request that changes the console, the topology code, the
+# approval rules or the tests themselves. Not a required check. Runner: GitHub-hosted
 # ubuntu-latest. No secrets; the built-in token only reads the repository.
 
 name: topology-browser
@@ -25,6 +26,8 @@ on:
       - "docs/codebase/ui-security-baseline.md"
       - "backend/src/meho_backplane/topology/**"
       - "backend/src/meho_backplane/db/models/topology.py"
+      - "backend/src/meho_backplane/operations/approval*.py"
+      - "backend/src/meho_backplane/policy/approve_rule.py"
       - "backend/tests/browser/**"
       - "backend/tests/fixtures/topology_estate_10k.py"
       - "backend/tests/_console_app.py"

@@ -228,8 +228,8 @@ CLI of the pinned version (see "Local dev workflow").
 
 No file there starts with `test_`, so the normal test jobs collect none of
 them. The workflow `topology-browser.yml` runs them on a pull request that
-changes the console, the topology code or the harness. Nothing is skipped: a
-missing browser or a missing CSS file is a failure.
+changes the console, the topology code, the approval rules or the harness.
+Nothing is skipped: a missing browser or a missing CSS file is a failure.
 
 - **Data.** `tests/fixtures/topology_estate_10k.py` builds a made-up estate of
   10,000 nodes and 30,000 edges per tenant, always with the same ids. It has
@@ -255,6 +255,11 @@ missing browser or a missing CSS file is a failure.
   CSRF token, and the security headers. The list, one PASS or FAIL line for
   each check, is in [ui-security-baseline.md](ui-security-baseline.md). The
   test fails when a line changes.
+- **Approvals page.** `approvals_browser.py` opens `/ui/approvals` of the
+  production app as a Reader, an Operator, an Admin and an Admin of a second
+  tenant. They approve and reject, also their own change and a step out of
+  order, and a forced click is refused. It also fails on a line in the
+  browser's error log. No operation runs: a stand-in stores the result.
 
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.

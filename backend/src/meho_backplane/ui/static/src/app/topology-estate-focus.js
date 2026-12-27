@@ -211,7 +211,10 @@ export function setUpFocus({ go, showMap, selected, pick, pickLinks, lookAtNew }
       missing.replaceChildren(...view.missing.map(makeItem));
       missing.hidden = !view.missing.length;
       legend.hidden = !view.lines.length;
-      readAt.textContent = `Read at ${new Date().toISOString().slice(11, 19)} UTC.`;
+      const time = document.createElement("time");
+      time.dateTime = new Date().toISOString();
+      time.textContent = `${time.dateTime.slice(11, 19)} UTC`;
+      readAt.replaceChildren("Read at ", time, ".");
       again.hidden = false;
       const drawing = map.show(view);
       mark(marked.id, marked.query);

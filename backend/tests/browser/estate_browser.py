@@ -16,17 +16,20 @@ one part of the estate instead of the map: what an asset can affect and what it
 depends on, the path between two assets, or only what needs a look. The marks say
 what changed since a time, and a removed node is a card that a person can only read.
 All of it works with the keyboard alone, and a card that is zoomed out far shows its
-name and its health only.
+name and its health only. "Export PNG" saves what is on the map, and nothing else, as a
+picture that says itself what is missing.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import closing
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -3891,3 +3894,557 @@ def test_the_focus_and_the_small_views_are_easy_to_see_in_every_theme(
         for part, colour in (("g", "fill"), (".estate-minimap__view", "stroke")):
             mark = {"part": f"#estate-minimap {part}", "colour": colour, "width": "strokeWidth"}
             assert page.evaluate(_RING, [mark, "#estate-minimap"])[0] >= _LINE_AA, part
+
+
+# ---- "Export PNG" ----------------------------------------------------------------
+
+#: Keeps every text that goes on a canvas, with its colour.
+_WATCH_THE_CANVAS = """() => {
+  window.__drawn = [];
+  const { fillText } = CanvasRenderingContext2D.prototype;
+  CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+    window.__drawn.push([String(text), this.fillStyle]);
+    return fillText.call(this, text, ...rest);
+  };
+}"""
+
+#: Opens a PNG and reads its size, single points, and how many colours it has.
+_READ_PNG = """async ([data, points]) => {
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+  const canvas = new OffscreenCanvas(image.width, image.height);
+  const pen = canvas.getContext("2d", {willReadFrequently: true});
+  pen.drawImage(image, 0, 0);
+  const at = (x, y) => [...pen.getImageData(x, y, 1, 1).data];
+  const all = new Uint32Array(pen.getImageData(0, 0, image.width, image.height).data.buffer);
+  return {
+    width: image.width, height: image.height,
+    points: points.map(([x, y]) => at(x < 0 ? image.width + x : x, y < 0 ? image.height + y : y)),
+    colours: new Set(all).size,
+  };
+}"""
+
+#: The theme's own colours for the map, a card and the text, as numbers.
+_THEME_COLOURS = """() => {
+  const pen = new OffscreenCanvas(1, 1).getContext("2d");
+  const style = getComputedStyle(document.documentElement);
+  return ["--color-base-200", "--color-base-100", "--color-base-content"].map((token) => {
+    pen.fillStyle = style.getPropertyValue(token);
+    pen.fillRect(0, 0, 1, 1);
+    return [...pen.getImageData(0, 0, 1, 1).data];
+  });
+}"""
+
+
+@dataclass
+class _Picture:
+    name: str
+    data: bytes
+    #: Every text on it, with its colour.
+    drawn: list[tuple[str, str]]
+    #: What the browser asked for while it was made.
+    requests: list[str]
+
+    @property
+    def text(self) -> str:
+        """All words. A long line is broken, so the parts are joined again."""
+        return " ".join(text for text, _ in self.drawn)
+
+    @property
+    def size(self) -> tuple[int, int]:
+        assert self.data[:8] == b"\x89PNG\r\n\x1a\n" and self.data[12:16] == b"IHDR"
+        return int.from_bytes(self.data[16:20]), int.from_bytes(self.data[20:24])
+
+
+def _export(page: Page) -> _Picture:
+    """Press "Export PNG"; give the file that the browser saved."""
+    if not page.evaluate("Boolean(window.__drawn)"):
+        page.evaluate(_WATCH_THE_CANVAS)
+    page.evaluate("window.__drawn.length = 0")
+    asked: list[str] = []
+
+    def note(request: Any) -> None:
+        # The console has two timers of its own that go on: the health of the map and
+        # the number of approvals. The picture starts neither.
+        path = urlsplit(request.url).path
+        timers = ("/ui/topology/api/status", "/ui/approvals/badge")
+        if not request.url.startswith("blob:") and path not in timers:
+            asked.append(request.url)
+
+    page.on("request", note)
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Export PNG").click()
+    expect(page.locator("#estate-export-message")).to_contain_text("Saved meho-topology-estate-")
+    page.remove_listener("request", note)
+    assert download.value.url.startswith("blob:")
+    drawn = [(text, colour) for text, colour in page.evaluate("window.__drawn")]
+    data = Path(download.value.path()).read_bytes()
+    return _Picture(download.value.suggested_filename, data, drawn, asked)
+
+
+def _pixels(page: Page, picture: _Picture, *points: tuple[int, int]) -> dict[str, Any]:
+    read: dict[str, Any] = page.evaluate(
+        _READ_PNG, [base64.b64encode(picture.data).decode(), [list(point) for point in points]]
+    )
+    return read
+
+
+def _ratio(page: Page, colour: str, under: list[int]) -> float:
+    ratio: float = page.evaluate(
+        _COLOUR
+        + """
+          const [colour, under] = argument;
+          const [r, g, b, a] = rgba(colour);
+          return contrast(over([r, g, b], a, under), under);
+        }""",
+        [colour, under],
+    )
+    return ratio
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_map_is_saved_as_a_picture_in_the_theme_of_the_page(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], theme: str
+) -> None:
+    dark = theme.endswith("dark")
+    with open_console(browser, base_url, sessions[_TENANT], theme) as console:
+        page = _open_map(console)
+        picture = _export(page)
+        assert re.fullmatch(
+            r"meho-topology-estate-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ\.png", picture.name
+        )
+        assert picture.requests == []
+        # Two pixels for each one of the map, and the footer under it.
+        size = page.evaluate(
+            """() => {
+              const map = document.getElementById("estate-canvas");
+              return [map.offsetWidth, map.offsetHeight];
+            }"""
+        )
+        width, height = picture.size
+        assert width == 2 * size[0] and 2 * size[1] + 300 < height < 2 * size[1] + 1200
+
+        # The colours of the theme, and nothing that can be seen through.
+        read = _pixels(page, picture, (4, 4), (-4, -4))
+        view, card, _ = page.evaluate(_THEME_COLOURS)
+        assert (read["width"], read["height"]) == (width, height)
+        assert read["points"] == [view, card]
+        assert (max(view[:3]) < 80) is dark and (min(view[:3]) > 200) is not dark
+        assert read["colours"] > 50, "the picture is empty"
+
+        # Every text can be read, on a card and in the footer.
+        colours = {colour for _, colour in picture.drawn}
+        assert len(colours) >= 4
+        low = {colour: _ratio(page, colour, card) for colour in colours}
+        assert not {colour: ratio for colour, ratio in low.items() if ratio < 4.5}
+        assert _ratio(page, page.evaluate(_COLOURS)["line"], view) >= _LINE_AA
+
+
+def test_the_picture_follows_a_change_of_the_theme(console: Console) -> None:
+    page = _open_map(console)
+    corners = []
+    for value in ("light", "dark"):
+        page.evaluate(
+            "v => document.querySelector(`[data-meho-theme-choice][value=${v}]`).click()", value
+        )
+        corners.append(_pixels(page, _export(page), (4, 4))["points"][0])
+    assert min(corners[0][:3]) > 200 and max(corners[1][:3]) < 80
+
+
+def test_the_picture_has_what_is_on_the_map_and_says_what_is_missing(
+    console: Console, changes: str
+) -> None:
+    page = _open_changes(console)
+    _press(page, _toggle(_open_cluster(page)))
+    _show_removed(page, _card(page, "site-01"))
+    page.locator("#estate-find-text").fill("host-01")
+    page.keyboard.press("Escape")
+    expect(page.locator(".estate-node__health", has_text="Health not read yet")).to_have_count(0)
+    places = _places(page)
+    picture = _export(page)
+    words = {text for text, _ in picture.drawn}
+
+    # The cards, open and closed, with their marks.
+    for name in page.locator(
+        "#estate-canvas :is(.estate-card__name, .estate-node__name)"
+    ).all_inner_texts():
+        assert name in words, name
+    assert {"+", "~", "\u2212", "Added", "Changed", "Removed", "gone-vm", "1 changed"} <= words
+    assert "Power state and 1 other" in picture.text
+    assert {"17 links", "8 links"} <= words
+
+    # From when it is, and with which choices.
+    health = page.locator("#estate-health time").get_attribute("datetime") or ""
+    assert f"Health from {health[:19].replace('T', ' ')} UTC." in picture.text
+    read = page.locator("[data-test=estate-totals] time").get_attribute("datetime") or ""
+    assert f"Map read {read[:19].replace('T', ' ')} UTC." in picture.text
+    for text in (
+        "MEHO topology: Estate map",
+        "Changes: Last 24 hours, since ",
+        'Search text: "host-01".',
+        "Nodes in 24 h: 1 added, 1 changed, 2 removed.",
+        f"13 targets and {page.locator('.estate-node:not(.estate-node--removed)').count()} nodes",
+        "cards are closed: what is inside is not shown.",
+        # What is missing. The cluster has more nodes than one page.
+        "This map is not complete:",
+        "1 open card does not show everything inside.",
+        "Some links inside the open cards are not drawn.",
+        "The health of some nodes is not known in 12 targets.",
+        # What the signs mean.
+        "Healthy",
+        "Warning",
+        "Critical",
+        "Unknown, or no sensor",
+        "A failure that comes from another node",
+        "Links between two cards",
+        "The card of a removed node",
+    ):
+        assert text in picture.text, text
+    expect(page.locator("#estate-export-message")).to_contain_text("The map is not complete")
+    # Making it moved nothing.
+    assert _places(page) == places
+
+
+def test_the_picture_does_not_depend_on_the_zoom_or_the_place_of_the_map(
+    console: Console,
+) -> None:
+    page = _open_map(console)
+    page.locator("#estate-view").evaluate("view => view.scrollTo(0, 0)")
+    before = _export(page)
+    _zoom_out(page)
+    page.locator("#estate-view").evaluate("view => view.scrollTo(300, 300)")
+    after = _export(page)
+    assert page.locator("#estate-canvas[data-compact]").count() == 1
+    assert after.size == before.size
+
+    def cards(picture: _Picture) -> list[str]:
+        texts = [text for text, _ in picture.drawn]
+        return texts[: texts.index("MEHO topology: Estate map")]
+
+    assert cards(after) == cards(before)
+
+
+def test_a_full_page_and_old_health_are_said_in_the_picture(
+    console: Console, often: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read_page = estate_route._page
+
+    def cut(*args: Any, **more: Any) -> Any:
+        page = read_page(*args, **more)
+        return replace(page, paged=True, total_groups=1234, links_cut=True)
+
+    monkeypatch.setattr(estate_route, "_page", cut)
+    page = _open_map(console)
+    page.route(_STATUS, lambda route: route.fulfill(status=503, json={}))
+    page.wait_for_selector("#estate-canvas[data-health=old]")
+    old = page.locator("#estate-health-problem").inner_text()
+    text = _export(page).text
+    for words in (
+        "This map is not complete:",
+        "13 of 1,234 targets are on this page. Links to targets on other pages are not shown.",
+        "There are more links than this page can hold. Some are not shown.",
+        "MEHO cannot read the health now and tries again by itself.",
+        "Page of targets: the first one.",
+    ):
+        assert words in text, words
+    assert "The map shows the health from" in old and "The map shows the health from" in text
+    assert "Try again now" not in text
+    console.problems.clear()  # the 503
+
+
+def test_changes_that_are_not_known_are_said_in_the_picture(
+    console: Console, changes: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TOPOLOGY_HISTORY_RETENTION_DAYS", "7")
+    estate_drift_route.get_settings.cache_clear()
+    monkeypatch.setattr(drift_service, "MAX_CHANGED", 2)
+    page = _open_changes(console, "drift=2020-01-01")
+    text = _export(page).text
+    for notice in _message(page).locator("li").all_inner_texts():
+        assert notice in text, notice
+    assert "MEHO looks back 30 days at most." in text and "The changes are not known for" in text
+
+    page.route(_DRIFT, lambda route: route.fulfill(status=503, json={}))
+    page.get_by_label("Changes", exact=True).select_option("7d")
+    _wait_for_changes(page, "failed")
+    text = _export(page).text
+    assert "MEHO cannot read the changes now. This does not mean that nothing changed." in text
+    assert "The changes are not known for 13 targets." in text and "Try again" not in text
+    console.problems.clear()  # the 503
+
+
+def test_a_map_without_a_gap_says_so_and_a_new_gap_too(console: Console) -> None:
+    """The words of the footer for the two cases, on a page where MEHO knows everything."""
+    page = _open_map(console)
+    page.evaluate(
+        """() => {
+          document.querySelectorAll('.estate-pill[data-state="unknown"]').forEach(e => e.remove());
+          for (const e of document.querySelectorAll(".estate-live > .estate-note")) {
+            e.dataset.state = "healthy";
+          }
+          for (const e of document.querySelectorAll(".estate-day")) {
+            e.dataset.state = "unmonitored";
+            e.querySelector("span").textContent = "No change in 24 h";
+          }
+        }"""
+    )
+    text = _export(page).text
+    assert "MEHO knows of nothing that is missing on this map." in text
+    assert "not complete" not in text + page.locator("#estate-export-message").inner_text()
+    page.locator(".estate-changed").evaluate("e => { e.hidden = false; }")
+    text = _export(page).text
+    assert "This map is not complete:" in text
+    assert "The estate changed after this map was drawn." in text
+
+
+def test_a_focused_view_is_saved_with_its_question_and_answer(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    _change(tmp_path, _FEW_NODES)
+    host, cluster = _id(estates, "host-01-0"), _id(estates, "cluster-01")
+    page = console.page
+    for query, title, own in (
+        (f"mode=impact&focus={host}", "Impact of host-01-0", "Affected systems (17)"),
+        (
+            f"mode=root-cause&focus={host}",
+            "Root cause: what host-01-0 depends on",
+            "Dependencies (2)",
+        ),
+        (
+            f"mode=path&focus={_id(estates, 'curated-000')}&to={cluster}",
+            "Path from curated-000 to cluster-01",
+            "",  # the title of this group is for a screen reader
+        ),
+        ("mode=unhealthy", "Only unhealthy assets", ""),
+    ):
+        _open_focus(console, query)
+        expect(page.locator("#estate-focus").get_by_text("Health not read yet")).to_have_count(0)
+        # The titles of the columns stay in view on the page, not in the picture.
+        page.locator("#estate-focus-view").evaluate("view => view.scrollTo(0, 400)")
+        picture = _export(page)
+        assert picture.requests == []
+        words = {text for text, _ in picture.drawn}
+        assert set(page.locator("#estate-focus .estate-node__name").all_inner_texts()) <= words
+        # Nothing of the estate map, which is hidden.
+        assert not {"site-02", "17 links", "Show what is inside"} & words
+        assert own in words or not own
+        assert "Assets on the path" not in words
+        text = picture.text
+        read = page.locator("#estate-focus-read-at time").get_attribute("datetime") or ""
+        assert f"Read {read[:19].replace('T', ' ')} UTC. Health from " in text
+        for said in (
+            f"MEHO topology: {title}",
+            page.locator("#estate-focus-message").inner_text().strip(),
+            "Changes: not shown in this view.",
+            "Points to what an asset depends on",
+        ):
+            assert said in text, said
+        for gap in page.locator("#estate-focus-missing li").all_inner_texts():
+            assert gap in text, gap
+        assert ("Up to " in text) == ("unhealthy" not in query)
+        title_at = page.locator(".estate-focus__column-title").first
+        assert title_at.evaluate("e => e.style.position") == ""
+
+
+def test_a_cut_off_view_says_so_in_the_picture(console: Console) -> None:
+    console.page.route(_FOCUS, lambda route: route.fulfill(json=_focus_answer()))
+    page = _open_focus(console, f"mode=impact&focus={uuid.UUID(int=1)}")
+    picture = _export(page)
+    gaps = page.locator("#estate-focus-missing li").all_inner_texts()
+    assert len(gaps) >= 4
+    for gap in gaps:
+        assert gap in picture.text, gap
+    assert "This map is not complete:" in picture.text
+    assert "made-up-399" not in picture.text, "it is only in the list under the map"
+    console.problems.clear()  # the made-up nodes have no health
+
+
+def test_a_picture_has_nothing_that_the_person_does_not_see(
+    console: Console,
+    estates: dict[uuid.UUID, fixture.Estate],
+    sessions: dict[uuid.UUID, uuid.UUID],
+    changes: str,
+    tmp_path: Path,
+) -> None:
+    """A made-up secret in every place that is near the map but not on it."""
+    site, own = _site_id(estates, "site-01"), _id(estates, "host-01-0")
+    closed = estates[_TENANT].named("vm-02-")[0]["id"]
+    with closing(sqlite3.connect(tmp_path / "default.db")) as database, database:
+        for change, values in (
+            # In a node that is on the map, in one that no open card shows, and all
+            # over another tenant.
+            (
+                "UPDATE graph_node SET properties = ? WHERE id = ?",
+                (json.dumps({"password": _PLANTED, "note": _PLANTED}), uuid.UUID(own).hex),
+            ),
+            (
+                "UPDATE graph_node SET name = ? WHERE id = ?",
+                (_PLANTED + "-hidden", closed.hex),
+            ),
+            (
+                "UPDATE graph_node SET name = ? || id WHERE tenant_id = ?",
+                (_PLANTED + "-tenant", _OTHER.hex),
+            ),
+            (
+                "UPDATE targets SET name = ? || id WHERE tenant_id = ?",
+                (_PLANTED + "-target", _OTHER.hex),
+            ),
+        ):
+            assert database.execute(change, values).rowcount, change
+    page = _open_changes(console)
+    _press(page, _toggle(_open_cluster(page)))
+    _show_removed(page, _card(page, "site-01"))
+    # The details next to the map are not a part of it.
+    _pick(page, _node(page, "host-01-0").get_by_role("button").first)
+    page.evaluate(
+        """secret => {
+          sessionStorage.setItem("t", secret);
+          localStorage.setItem("t", secret);
+          document.cookie = `t=${secret}; path=/`;
+          document.body.dataset.token = secret;
+          document.getElementById("node-drawer").append(secret);
+          const card = document.querySelector("#estate-canvas .estate-card");
+          card.title = secret;
+          card.dataset.secret = secret;
+          card.querySelector("button").setAttribute("aria-label", secret);
+          for (const how of ["sr-only", "hidden", "invisible"]) {
+            const words = document.createElement("span");
+            words.className = how;
+            if (how === "hidden") words.hidden = true;
+            if (how === "invisible") words.style.visibility = "hidden";
+            words.textContent = secret;
+            card.querySelector(".estate-head").append(words);
+          }
+        }""",
+        _PLANTED,
+    )
+    picture = _export(page)
+    assert picture.requests == []
+    secrets = [_PLANTED, str(sessions[_TENANT]), str(_TENANT), str(_OTHER), str(site), own]
+    everything = " ".join([picture.text, picture.name, picture.text.replace(" ", "")])
+    assert "host-01-0" in everything
+    for secret in secrets:
+        assert secret not in everything, secret
+        assert secret.encode() not in picture.data
+    # A PNG can hold texts of its own. This one has only the picture.
+    kinds, at = [], 8
+    while at < len(picture.data):
+        kinds.append(picture.data[at + 4 : at + 8])
+        at += 12 + int.from_bytes(picture.data[at : at + 4])
+    assert not {b"tEXt", b"zTXt", b"iTXt", b"eXIf"} & set(kinds)
+    assert _PLANTED not in page.locator("#estate-export-message").inner_text()
+
+
+@pytest.mark.parametrize(
+    ("fault", "words"),
+    [
+        ("HTMLCanvasElement.prototype.toBlob = (done) => done(null)", "cannot be made"),
+        (
+            "HTMLCanvasElement.prototype.toBlob = () => {"
+            " throw new DOMException('x', 'SecurityError') }",
+            "cannot be made",
+        ),
+        ("HTMLCanvasElement.prototype.getContext = () => null", "cannot be made"),
+        # What a browser does with a canvas over its own limit.
+        ("CanvasRenderingContext2D.prototype.fillRect = () => {}", "cannot be made"),
+        (
+            "document.getElementById('estate-canvas').style.width = '90000px'",
+            "The map is too large for one picture",
+        ),
+    ],
+)
+def test_a_picture_that_cannot_be_made_says_so(console: Console, fault: str, words: str) -> None:
+    page = _open_map(console)
+    saved: list[Any] = []
+    page.on("download", saved.append)
+    page.evaluate(f"() => {{ {fault}; }}")
+    button = page.get_by_role("button", name="Export PNG")
+    button.focus()
+    page.keyboard.press("Enter")
+    message = page.locator("#estate-export-message")
+    expect(message).to_contain_text(words)
+    expect(message).to_contain_text("nothing was saved")
+    assert message.get_attribute("role") == "status"
+    expect(button).to_be_focused()
+    expect(button).not_to_have_attribute("aria-busy", "true")
+    assert not saved
+
+
+def test_a_large_map_gets_a_smaller_scale_and_says_so(console: Console) -> None:
+    page = _open_map(console)
+    # As large as a map with very many cards. The cards stay where they are.
+    page.locator("#estate-canvas").evaluate(
+        "e => { e.style.width = '6000px'; e.style.height = '5000px'; }"
+    )
+    picture = _export(page)
+    width, height = picture.size
+    assert 6000 < width < 12000 and width * height <= 40_000_000
+    assert re.search(r"\d\d% of the normal size, because the map is large\.", picture.text)
+    assert "This map is not complete:" in picture.text
+
+
+def test_a_name_with_code_in_it_is_only_text_in_the_picture(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    hostile = "<img src=x onerror=alert(1)>"
+    host = _id(estates, "host-01-0")
+    with closing(sqlite3.connect(tmp_path / "default.db")) as database, database:
+        for change, values in (
+            ("UPDATE targets SET name = ? WHERE name = 'site-01'", (hostile,)),
+            ("UPDATE graph_node SET name = ? WHERE id = ?", (hostile, uuid.UUID(host).hex)),
+        ):
+            assert database.execute(change, values).rowcount, change
+    page = _open_map(console)
+    dialogs: list[str] = []
+    page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.dismiss()))
+    for query in ("", f"mode=impact&focus={host}"):
+        if query:
+            _open_focus(console, query)
+        picture = _export(page)
+        # A long name is broken where the card breaks it.
+        assert hostile.replace(" ", "") in picture.text.replace(" ", "")
+        assert picture.requests == [] and "img" not in picture.name
+        assert picture.size[0] > 1000
+        assert page.locator(".estate-page img").count() == 0
+    assert f"MEHO topology: Impact of {hostile}" in picture.text
+    assert not dialogs
+
+
+def test_without_a_map_there_is_nothing_to_export(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    page = _open_map(console)
+    button = page.locator("#estate-export")
+    expect(button).to_be_visible()
+    # A focused view that waits for an asset has no map, and neither has an error.
+    page.get_by_role("button", name="Path", exact=True).click()
+    expect(page.locator("#estate-focus-message")).to_contain_text("Pick both assets")
+    expect(button).to_be_hidden()
+    page.get_by_role("button", name="Back to estate map").click()
+    expect(button).to_be_visible()
+    # A message about one map does not stay above another one.
+    _export(page)
+    page.get_by_role("button", name="Only unhealthy").click()
+    _wait_for_focus(page)
+    expect(page.locator("#estate-export-message")).to_be_empty()
+    expect(button).to_be_visible()
+
+    page.route("**/elk-worker*", lambda route: route.fulfill(status=404, body=""))
+    console.open(_ESTATE)
+    page.wait_for_selector("#estate-canvas[data-layout=failed]")
+    expect(button).to_be_hidden()
+    console.problems.clear()  # the worker
+
+
+def test_a_map_that_still_changes_is_not_saved(console: Console) -> None:
+    page = _open_map(console)
+    held: list[Route] = []
+    page.route("**/ui/topology/api/expand?**", held.append)
+    _toggle(_card(page, "site-02")).click()
+    _until(page, lambda: bool(held))
+    page.get_by_role("button", name="Export PNG").click()
+    message = page.locator("#estate-export-message")
+    expect(message).to_contain_text("The map still changes")
+    held[0].continue_()
+    _settle(page)
+    assert "does not show everything inside" in _export(page).text

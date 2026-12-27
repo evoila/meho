@@ -21,7 +21,8 @@
 //     draws the map again when the person presses "Apply changes";
 //   * zooms. Moving around is the browser's own scrolling, so the keyboard
 //     and touch work without code here. topology-estate-keys.js has the keys that
-//     go from card to card, and topology-estate-minimap.js the minimap.
+//     go from card to card, and topology-estate-minimap.js the minimap;
+//   * saves the map as a picture (topology-estate-export.js).
 //
 // It only reads. Names come from outside systems, so they go into the page
 // as text (textContent), never as HTML.
@@ -39,6 +40,7 @@ import {
   setUpZoom,
 } from "./topology-estate-draw.js";
 import { setUpDrift } from "./topology-estate-drift.js";
+import { setUpExport } from "./topology-estate-export.js";
 import { setUpFind } from "./topology-estate-find.js";
 import { readFocus, setUpFocus, writeFocus } from "./topology-estate-focus.js";
 import { setUpKeys } from "./topology-estate-keys.js";
@@ -131,6 +133,7 @@ function start() {
       page: null, // the last page that was read
       failure: null, // why the last read did not work
       reading: null, // ends when that page is there
+      loading: false, // that page is on its way
     };
     // The free space of a card works like its name.
     element.addEventListener("click", (event) => {
@@ -172,6 +175,7 @@ function start() {
     box.edgesCut = false;
     box.page = null;
     box.failure = null;
+    box.loading = false;
   }
 
   function close(box) {
@@ -275,6 +279,7 @@ function start() {
     // A pressed button goes away here, so the focus must move on afterwards.
     const pressed = box.status.querySelector("button") !== null;
     box.status.replaceChildren(line("Loading…"));
+    box.loading = true;
     let added = [];
     try {
       const page = await readInside(box, cursor);
@@ -296,6 +301,7 @@ function start() {
         }),
       );
     }
+    box.loading = false;
     if (pressed) {
       const end = box.status.firstElementChild;
       const next = added.length ? added[0].element.querySelector("button") : end;
@@ -337,6 +343,20 @@ function start() {
     // While a page is read, the line says so and changes by itself.
     if (box.status.querySelector("button") || !box.page.next_cursor) sayWhatIsShown(box);
     layOut(box.element); // at once: a layout that is on its way has no place for it
+  }
+
+  // What a picture of the map says about it (topology-estate-export.js).
+  function whatIsOnTheMap() {
+    const boxes = [...targets, ...shown.values()];
+    const open = boxes.filter((box) => box.visit);
+    return {
+      targets: targets.length,
+      nodes: shown.size,
+      closed: boxes.filter((box) => box.toggle && !box.visit).length,
+      reading: open.some((box) => box.loading),
+      cutOff: open.filter((box) => box.children.size !== box.page?.total_count).length,
+      linesLeft: open.some((box) => !box.note.hidden),
+    };
   }
 
   // ---- lines inside a target -------------------------------------------
@@ -1101,6 +1121,7 @@ function start() {
     layOut,
     applied: afterDrift,
   });
+  setUpExport({ estate: canvas, onMap: whatIsOnTheMap, focused: () => focus.current, drift });
   setUpKeys({
     leave: leaveDetails,
     isPicked: () => picked !== null || pickedLinks !== null,

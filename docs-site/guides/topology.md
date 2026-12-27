@@ -261,6 +261,12 @@ close a card to make room. Nothing on the map can be moved or deleted.
 - **Minimap:** press **Minimap** above the map. A small drawing shows all targets
   and a frame around the part you see. Click in it or drag the frame to move the
   map. Your browser remembers if it is open.
+- **Export PNG:** save the map you see as a picture, in the light or dark theme that
+  is on. It has all of the map, also the part you have to scroll to, but not what is
+  in a closed card. The text under the map says from when it is (UTC), which view and
+  filters it has, what is missing, and what the signs mean. A very large map gets a
+  smaller scale, or MEHO asks you to close some cards first. The names of your systems
+  are in the picture, so think about who gets it.
 - **Less movement:** when your computer asks for less movement, the map jumps to a
   place and does not glide.
 

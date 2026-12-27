@@ -149,6 +149,10 @@ from meho_backplane.operations.addon_orchestration import (
 )
 from meho_backplane.operations.approval_resume_checks import apply_recorded_host
 from meho_backplane.operations.caller_waits import with_caller_waits
+from meho_backplane.operations.capability_labels import (
+    label_match_is_clear,
+    stored_capability_labels,
+)
 from meho_backplane.operations.delivery_budget import (
     bound_complete_response,
     refuse_undeliverable_receipt,
@@ -461,6 +465,8 @@ class OperationSearchHit(BaseModel):
     labels: dict[str, str] = Field(default_factory=dict)
     required_params: list[str] = Field(default_factory=list)
     target_required: bool = False
+    #: Words for finding the operation, left out when it has none. They grant nothing.
+    capability_labels: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     fused_score: float
     bm25_score: float | None
     cosine_score: float | None
@@ -500,6 +506,10 @@ class OperationDescriptor(BaseModel):
     group_id: uuid.UUID | None
     group_key: str | None
     tags: list[str]
+    #: Words for finding the operation (:mod:`~meho_backplane.operations.capability_labels`).
+    capability_labels: list[str] = Field(
+        default_factory=list, description="For search only. A label grants no access."
+    )
     parameter_schema: dict[str, Any]
     response_schema: dict[str, Any] | None
     llm_instructions: dict[str, Any] | None
@@ -1540,6 +1550,10 @@ async def _run_search(
         ):
             # Nothing is left to narrow (#5490).
             outcome = "matched"
+        label_is_clear = label_match_is_clear(hits, query)
+        if label_is_clear is not None:
+            # The query names a capability label: one operation has it, or several do.
+            outcome = "matched" if label_is_clear else "ambiguous"
         return hits[:limit], outcome, None
     has_enabled = await _has_enabled_operation(
         session,
@@ -2374,6 +2388,7 @@ async def describe_descriptor(
             group_id=descriptor.group_id,
             group_key=None if group is None else group.group_key,
             tags=list(descriptor.tags or []),
+            capability_labels=stored_capability_labels(descriptor.capability_labels),
             parameter_schema=dict(visible_parameter_schema(descriptor.parameter_schema) or {}),
             response_schema=(
                 dict(descriptor.response_schema) if descriptor.response_schema else None

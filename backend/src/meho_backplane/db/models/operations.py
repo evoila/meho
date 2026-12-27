@@ -465,6 +465,12 @@ class EndpointDescriptor(Base):
     # import writes it. NULL when the product has no catalog row, for typed
     # ops, and for a row written before the column existed.
     rules_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Words that help to find the op, for example ``infra.vm.list``. For
+    # search and display only: no decision reads them. NULL means none. See
+    # ``operations/capability_labels.py``.
+    capability_labels: Mapped[list[str] | None] = mapped_column(
+        _PORTABLE_JSON, nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

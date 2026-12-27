@@ -211,6 +211,12 @@ class PolicyExplainResponse(_Frozen):
     )
     today: ExplainToday | None = None
     classification: ExplainClassification | None = None
+    capability_labels: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+        description="Labels that help to find the operation in a search. For information "
+        "only: they grant no access and did not change this answer. Left out when there is none.",
+    )
     request: ExplainStoredRequest | None = None
     not_checked: list[str] | None = Field(
         default=None,

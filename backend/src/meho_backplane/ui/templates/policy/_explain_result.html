@@ -18,6 +18,7 @@
     {% if answer.asker %}<p>Asked as {{ answer.asker.kind }} with the role {{ answer.asker.role }}{% if answer.asker.kind == "user" %}, {{ "in the web console" if answer.asker.via == "web" else "with a tool" }}{% endif %}{% if login %}, login {{ login }}{% endif %}.</p>{% endif %}
     {% if answer.today and answer.today.reason %}<p>Why: {{ answer.today.reason }}</p>{% endif %}
     {% if answer.classification %}<p>Risk level: {{ answer.classification.risk_level }}.</p>{% endif %}
+    {% if answer.capability_labels %}<p class="text-muted" data-policy-explain-capability-labels>Capability labels: {{ answer.capability_labels | join(", ") }}. They only help to find the operation and grant no access.</p>{% endif %}
     {% if answer.approvers %}<p>Who may approve: {{ answer.approvers.roles | join(", ") ~ "." if answer.approvers.roles else answer.approvers.reason or "nobody." }}</p>{% endif %}
   </div>
 {% endmacro %}

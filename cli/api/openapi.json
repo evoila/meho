@@ -38280,6 +38280,14 @@
           "proposal": {
             "$ref": "#/components/schemas/ConnectorReviewProposal",
             "nullable": true
+          },
+          "capability_labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capability Labels",
+            "description": "For search only. A label grants no access."
           }
         },
         "type": "object",
@@ -45850,6 +45858,14 @@
             "type": "array",
             "title": "Tags"
           },
+          "capability_labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capability Labels",
+            "description": "For search only. A label grants no access."
+          },
           "parameter_schema": {
             "additionalProperties": true,
             "type": "object",
@@ -47276,6 +47292,14 @@
           "classification": {
             "$ref": "#/components/schemas/ExplainClassification",
             "nullable": true
+          },
+          "capability_labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capability Labels",
+            "description": "Labels that help to find the operation in a search. For information only: they grant no access and did not change this answer. Left out when there is none."
           },
           "request": {
             "$ref": "#/components/schemas/ExplainStoredRequest",

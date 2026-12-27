@@ -54,7 +54,8 @@
     * ``op``             -- dict: {op_id, summary, description,
                             custom_description, safety_level,
                             requires_approval, is_enabled, tenant_enabled,
-                            tags, category, labels, suggested?}.
+                            tags, category, labels, capability_labels,
+                            suggested?}.
                             ``suggested`` is MEHO's suggestion of the
                             attributes of an imported op. ``safety_level``
                             and ``requires_approval`` are the values in
@@ -120,6 +121,9 @@
     </span>
     <a class="link link-hover" href="/ui/policy" data-op-policy-link>change in Policy</a>
   </div>
+  {% if op.capability_labels is defined and op.capability_labels %}
+    <p class="text-xs text-muted" data-op-capability-labels>Capability labels: {{ op.capability_labels | join(", ") }}. They only help to find the operation and grant no access.</p>
+  {% endif %}
 
   {% if is_tenant_admin %}
     {#- ---- Edit controls (tenant_admin) ----

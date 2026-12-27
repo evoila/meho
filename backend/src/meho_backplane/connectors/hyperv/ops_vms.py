@@ -218,6 +218,7 @@ VMS_OPS: tuple[HypervOp, ...] = (
         response_schema=_LIST_RESPONSE_SCHEMA,
         group_key="vms",
         tags=("read-only", "vms", "inventory"),
+        capability_labels=("infra.vm.list",),
         safety_level="safe",
         requires_approval=False,
         effect="read",

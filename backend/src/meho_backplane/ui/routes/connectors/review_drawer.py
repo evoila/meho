@@ -233,6 +233,7 @@ def _op_context(op: ConnectorReviewOp) -> dict[str, Any]:
         "tags": op.tags,
         "category": op.category,
         "labels": op.labels,
+        "capability_labels": op.capability_labels,
     }
 
 

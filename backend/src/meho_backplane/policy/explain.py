@@ -65,6 +65,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations.approval_deciders import Deciders, deciders_of, who_may_decide
 from meho_backplane.operations.approval_queue import ApprovePolicy, load_approve_policy
+from meho_backplane.operations.capability_labels import stored_capability_labels
 from meho_backplane.operations.decide_call import PolicyDocuments
 from meho_backplane.operations.grant_approval import deciders_read_call_facts
 from meho_backplane.policy.classification import (
@@ -330,6 +331,7 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
             reason=reason,
         ),
         classification=_classification_view(descriptor),
+        capability_labels=stored_capability_labels(descriptor.capability_labels),
         not_checked=not_checked(descriptor=descriptor, answer=answer),
     )
 

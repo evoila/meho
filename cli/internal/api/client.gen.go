@@ -5627,6 +5627,8 @@ type ConnectorReviewGroupAdvisory struct {
 // sending 4 KB of schema per op would balloon the review payload
 // for connectors with thousands of operations.
 type ConnectorReviewOp struct {
+	// CapabilityLabels For search only. A label grants no access.
+	CapabilityLabels           *[]string          `json:"capability_labels,omitempty"`
 	Category                   *string            `json:"category"`
 	ClassifiedRequiresApproval *bool              `json:"classified_requires_approval"`
 	ClassifiedSafetyLevel      *string            `json:"classified_safety_level"`
@@ -9857,9 +9859,11 @@ type OperationCatalogStatus struct {
 // “tenant_admin“ so the per-op agent prompt stays out of read-only
 // operators' hands.
 type OperationDescriptor struct {
-	CustomDescription *string `json:"custom_description"`
-	CustomNotes       *string `json:"custom_notes"`
-	Description       *string `json:"description"`
+	// CapabilityLabels For search only. A label grants no access.
+	CapabilityLabels  *[]string `json:"capability_labels,omitempty"`
+	CustomDescription *string   `json:"custom_description"`
+	CustomNotes       *string   `json:"custom_notes"`
+	Description       *string   `json:"description"`
 
 	// Facts The nine facts the policy model reads. ``null`` means "not stored".
 	Facts             StoredFacts             `json:"facts"`
@@ -10545,6 +10549,9 @@ type PolicyExplainResponse struct {
 
 	// Asker Who the question is for.
 	Asker *ExplainAsker `json:"asker,omitempty"`
+
+	// CapabilityLabels Labels that help to find the operation in a search. For information only: they grant no access and did not change this answer. Left out when there is none.
+	CapabilityLabels *[]string `json:"capability_labels,omitempty"`
 
 	// Classification The values the call is checked with, and the classification entries that matched.
 	Classification *ExplainClassification  `json:"classification,omitempty"`

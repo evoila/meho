@@ -56,6 +56,7 @@ from meho_backplane.operations._lookup import (
     visible_scope_clause,
 )
 from meho_backplane.operations._search import agent_description
+from meho_backplane.operations.capability_labels import stored_capability_labels
 from meho_backplane.operations.op_policy import (
     CLASSIFICATION_FIELDS,
     apply_effective_policy,
@@ -147,6 +148,8 @@ class OperationContract(BaseModel):
     pagination_hint: dict[str, Any] | None
     recovery: list[str]
     guidance: dict[str, Any] | None = None
+    #: Words for finding the operation, left out when it has none. They grant nothing.
+    capability_labels: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     def as_payload(self) -> dict[str, Any]:
         """Return the JSON payload.
@@ -353,4 +356,5 @@ async def build_operation_contract(
             safety_level=descriptor.safety_level,
         ),
         guidance=bounded_guidance(llm_instructions),
+        capability_labels=stored_capability_labels(descriptor.capability_labels),
     )

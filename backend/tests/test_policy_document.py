@@ -229,7 +229,20 @@ def test_same_meaning_has_the_same_sha() -> None:
     )
     assert one.model is not None and two.model is not None
     assert canonical_sha256(document_of(one.model)) == canonical_sha256(document_of(two.model))
-    assert canonical_sha256(None) == canonical_sha256({"classifications": []})
+    assert canonical_sha256({}) == canonical_sha256({"classifications": []})
+
+
+def test_each_value_that_is_not_a_mapping_has_its_own_sha() -> None:
+    values: list[Any] = [None, False, True, 0, 1, 7, "", "7", "null", "{}", [], [7], ["7"], {}]
+    hashes = [canonical_sha256(value) for value in values]
+    assert len(set(hashes)) == len(values)
+    assert hashes == [canonical_sha256(value) for value in values]
+
+
+@pytest.mark.parametrize("categories", [7, True, "network", {"network": 1}])
+def test_categories_that_are_not_a_list_have_a_sha_of_their_own(categories: Any) -> None:
+    damaged = canonical_sha256({"taxonomy": {"categories": categories}})
+    assert damaged != canonical_sha256({"taxonomy": {"categories": ["network"]}})
 
 
 # ---------------------------------------------------------------------------
@@ -544,7 +557,7 @@ async def test_a_file_that_does_not_match_its_sha_is_refused() -> None:
                 tenant_id=_TENANT,
                 content=_FILE_B.encode(),
                 expected_sha256="0" * 64,
-                based_on=canonical_sha256(None),
+                based_on=canonical_sha256({}),
                 imported_by="a",
                 approved_by="b",
             )
@@ -651,7 +664,11 @@ async def test_a_bad_stored_document_names_the_document_and_the_entry() -> None:
             session, scope="tenant", tenant_id=_TENANT, content=_FILE_B.encode()
         )
     assert plan.mistakes == []
-    assert any("is not valid" in w and "The import replaces it." in w for w in plan.warnings)
+    assert plan.warnings == [
+        f"The stored policy of tenant {_TENANT} is not valid: MEHO cannot read "
+        "`classifications[0]`. The import replaces it."
+    ]
+    assert "huge" not in message
 
 
 @pytest.mark.asyncio

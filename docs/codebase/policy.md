@@ -239,9 +239,8 @@ of `docs-site/guides/policy-file.md`.
   `service_agent_runs_at_once` (when `service_agent` rules exist or are
   affected). An install's plan gets `agents_above_limit` checking both
   `personal_agent` and `service_agent` limits (see below). `agents_diff`
-  keys a stored rule on its name; a stored rule that is not a mapping, or
-  whose `name` is not text, keys on its whole text, so the plan shows it
-  as removed and a valid file replaces it.
+  keys a stored rule on its name. When MEHO cannot read the stored rules,
+  the plan shows none of them; see "A bad stored document".
 - `loosening` is the first part of a plan's `diff`: each change that lets
   more calls run, or lets a lower role approve, as `{kind, text, ...}`
   (`loosening_items` in `policy/loosening.py`, whose module text lists the
@@ -417,8 +416,8 @@ on every install.
   (`Stricter.not_readable`, `OperationRule.not_readable`: "the install",
   "this tenant", or both), never as "no part". `not_readable_in` gives
   only that fact, for a caller that needs nothing else. Its callers: the
-  plan of an import (`policy/service.py` `_not_readable`: a repair is a
-  change; `policy/agent_rules_plan.py` `_approvals_change`), and through
+  plan of an import (`policy/stored_read.py` `approvals_not_readable`: a
+  repair is a change; `policy/agent_rules_plan.py` `_approvals_change`), and through
   `ApprovePolicy.not_readable_in` (`load_approve_policy`) the web console's
   policy page and the three starters of unattended work below. Every call of every
   operation of the install, or of that tenant, waits
@@ -1194,7 +1193,8 @@ text as the import refusal. The entries are data: no call reads them
   values). Entries are told apart by their whole `match` (each part on its
   own), so two different matches never share one line. `operations_changed` counts all operations whose values change.
   `based_on` is the SHA-256 of the meaning of the stored policy (key order,
-  comments and empty keys do not count). It covers only the stored policy
+  comments and empty keys do not count). A stored value that is not a
+  mapping has the SHA-256 of the value itself. It covers only the stored policy
   of the import's own scope. A tenant import does not notice a change to
   the install's policy, or to the category and labels of a single
   operation (`operation_policy_override`), made after the plan. The run
@@ -1546,10 +1546,24 @@ level that does not exist), a read of that tenant's stored
 classification fails (`load_classification` in `policy/store.py`, for
 example the classify page of the web console). The error names the document and the entry, for example
 "The stored policy of tenant `<tenant-id>` is not valid, so MEHO cannot
-classify operations: tenant:classifications[3]: ...". An import of a good
-file replaces it; the preview says so in a warning. This holds also when
-an entry or its `match` is not a map, or `classifications` is not a list:
-the diff then lists such an entry as removed.
+classify operations: tenant:classifications[3]: ...".
+
+An import of a good file replaces the stored policy, whatever JSON value the
+row holds: `null`, a number, a text, a list, an empty mapping for the install,
+or a mapping with parts MEHO cannot read. This is the repair that
+`INSTALL_POLICY_UNREADABLE` asks for. `readable_parts` in
+`policy/stored_read.py` gives the plan the parts and entries that MEHO reads:
+
+- The diff compares only with those. A warning names the other places, for
+  example `classifications[3]`, and never a stored value or an unknown key.
+- When the whole document, `limits`, `agents` or an unknown part cannot be
+  read, `loosening` starts with `stored_rules_not_readable`: MEHO cannot tell
+  everything that the file loosens. For `approvals` it holds
+  `policy_readable_again`.
+- Such a plan is never "No change.", also when the file means the same as an
+  empty policy.
+- `based_on` is the hash of the damaged value, so an import planned against
+  one damaged value does not run after the value changed.
 
 ## The default policy (the plan for release 0.50)
 

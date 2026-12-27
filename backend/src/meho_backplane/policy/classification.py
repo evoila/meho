@@ -521,7 +521,8 @@ def _entry_from_raw(raw: Mapping[str, Any], *, ref: str, scope: Scope) -> Classi
         raise ValueError(f"{ref}: `labels` must be a map of text to text.")
     risk = raw.get("risk")
     if risk is not None and risk not in RISK_LEVELS:
-        raise ValueError(f"{ref}: `risk` {risk!r} is not a risk level.")
+        # No stored value in the text: it can be anything.
+        raise ValueError(f"{ref}: `risk` is not a risk level.")
     always_wait = raw.get("always_wait")
     if always_wait is not None and not isinstance(always_wait, bool):
         raise ValueError(f"{ref}: `always_wait` must be true or false.")

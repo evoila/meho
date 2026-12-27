@@ -82,6 +82,7 @@ from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.limits import agent_limit
 from meho_backplane.policy.loosening import exposed_grants, loosening_items
 from meho_backplane.policy.store import connector_id_of
+from meho_backplane.policy.stored_read import StoredParts
 
 __all__ = ["NO_TARGET_NOTE", "PROTECTED_REALM_NOTE", "agents_plan"]
 
@@ -361,7 +362,8 @@ async def agents_plan(
     *,
     scope: Scope,
     tenant_id: uuid.UUID | None,
-    before: dict[str, Any] | None,
+    before: Any,
+    parts: StoredParts,
     document: dict[str, Any],
     install_document: dict[str, Any] | None,
     runs_at_once: bool = True,
@@ -369,10 +371,10 @@ async def agents_plan(
     """The diff sections and the warnings of the agent rules.
 
     *document* is the planned document, without mistakes; *before* is the
-    stored one of the same scope, and *install_document* the install's
-    stored file. A tenant's plan shows the rules added, changed and removed
-    (``agents``), what starts to run at once for personal agents
-    (``runs_at_once``), and what starts to run at once for service agents
+    stored value of the same scope, *parts* what MEHO reads of it, and
+    *install_document* the install's stored file. A tenant's plan shows the
+    rules added, changed and removed (``agents``), what starts to run at once
+    for personal agents (``runs_at_once``), and what starts to run at once for service agents
     (``service_agent_runs_at_once``, when service-agent rules are present or
     affected). An install's plan lists tenants whose stored ``personal_agent``
     or ``service_agent`` rules exceed a lowered outer limit. Both list what
@@ -381,6 +383,8 @@ async def agents_plan(
     With *runs_at_once* off (a check that shows no diff) the run lists are
     not worked out, also not ``loosening``; the warnings stay the same.
     """
+    # The gate reads a value that is not a mapping as a file with no rule.
+    before = before if isinstance(before, dict) else {}
     if scope == "install":
         limits = {caller: agent_limit(document, caller) for caller in RULE_CALLERS}
         found = await _tenants_above_limit(session, limits)
@@ -392,12 +396,17 @@ async def agents_plan(
         sections: dict[str, Any] = {"agents_above_limit": found} if found else {}
         if runs_at_once:
             sections |= _loosening(
-                scope, PolicyDocuments(before, None), PolicyDocuments(document, None), sections
+                scope,
+                PolicyDocuments(before, None),
+                PolicyDocuments(document, None),
+                sections,
+                parts,
             )
         return sections, warnings
-    diff = agents_diff(before, document)
+    diff = agents_diff(parts.document, document)
     approvals_change = _approvals_change(before, document)
-    if tenant_id is None or not runs_at_once or not (diff or approvals_change):
+    changes = diff or approvals_change or parts.hides_rules
+    if tenant_id is None or not runs_at_once or not changes:
         return diff, []
     # Imported here: the plan service imports this module.
     from meho_backplane.policy.service import builtin_install_document
@@ -421,7 +430,7 @@ async def agents_plan(
         diff["service_agent_runs_at_once"] = service_runs_at_once
     if any(personal_runs.values()) or any(service_runs_at_once.values()):
         diff["runs_at_once_note"] = NO_TARGET_NOTE
-    return {**diff, **_loosening(scope, old, new, diff, grants)}, []
+    return {**diff, **_loosening(scope, old, new, diff, parts, grants)}, []
 
 
 def _loosening(
@@ -429,10 +438,18 @@ def _loosening(
     before: PolicyDocuments,
     after: PolicyDocuments,
     sections: dict[str, Any],
+    parts: StoredParts,
     grants: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The ``loosening`` part of the diff, or ``{}`` when the file loosens nothing."""
-    items = loosening_items(scope, before, after, sections=sections, grants=grants or [])
+    items = loosening_items(
+        scope,
+        before,
+        after,
+        sections=sections,
+        grants=grants or [],
+        hides_rules=parts.hides_rules,
+    )
     return {"loosening": items} if items else {}
 
 

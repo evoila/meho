@@ -178,18 +178,18 @@ def _decides(raw: Mapping[str, Any]) -> tuple[Any, bool]:
     return raw.get("risk"), raw.get("always_wait") is True
 
 
-def new_risk_or_wait_mistakes(
-    document: Mapping[str, Any], stored: Mapping[str, Any] | None
-) -> list[str]:
+def new_risk_or_wait_mistakes(document: Mapping[str, Any], stored: Any) -> list[str]:
     """One sentence per entry of *document* that newly sets a risk level or "always wait".
 
     Such an entry decides nothing, so MEHO takes no new one
     (:data:`~meho_backplane.policy.store.NO_NEW_RISK_OR_WAIT`). An entry
     that *stored*, the stored document of the same scope, already holds
-    with the same ``match`` and the same values stays: old data is kept.
+    with the same ``match`` and the same values stays: old data is kept. A
+    *stored* value that MEHO cannot read holds no entry.
     """
     old: dict[str, tuple[Any, bool]] = {}
-    for raw in (stored or {}).get("classifications") or []:
+    entries = stored.get("classifications") if isinstance(stored, Mapping) else None
+    for raw in entries if isinstance(entries, list) else []:
         if isinstance(raw, Mapping):
             old[_match_key(raw)] = _decides(raw)
     mistakes: list[str] = []

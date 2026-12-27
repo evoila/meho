@@ -495,7 +495,7 @@ def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def canonical_sha256(document: dict[str, Any] | None) -> str:
+def canonical_sha256(document: Any) -> str:
     """The SHA-256 of *document*'s meaning.
 
     Key order, comments and empty keys do not count, and neither does the
@@ -507,7 +507,14 @@ def canonical_sha256(document: dict[str, Any] | None) -> str:
     matches a login counts, and the rule that fits best counts. Nor does
     the order of the ``approvals.operations`` entries: each names its own
     operation.
+
+    "No policy" is ``{}``. A stored value that is not a mapping (also JSON
+    ``null``) is no policy MEHO can read. Its hash is the one of the value as
+    stored, so it never equals the hash of a mapping, and a change of the
+    value changes the hash.
     """
+    if not isinstance(document, dict):
+        return hashlib.sha256(_json(document).encode()).hexdigest()
     meaning = normalise_document(document)
     for key in ("classifications", "bindings", "agents"):
         if isinstance(meaning.get(key), list):
@@ -516,7 +523,7 @@ def canonical_sha256(document: dict[str, Any] | None) -> str:
     if isinstance(approvals, dict) and isinstance(approvals.get("operations"), list):
         approvals["operations"] = sorted(approvals["operations"], key=_json)
     taxonomy = meaning.get("taxonomy")
-    if isinstance(taxonomy, dict) and "categories" in taxonomy:
+    if isinstance(taxonomy, dict) and isinstance(taxonomy.get("categories"), list):
         taxonomy["categories"] = sorted(taxonomy["categories"], key=_json)
     return hashlib.sha256(_json(meaning).encode()).hexdigest()
 

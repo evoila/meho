@@ -4,7 +4,7 @@
 """The plan of a policy file import (:func:`meho_backplane.policy.service.build_plan`).
 
 * A stored policy whose entries are not maps is "not valid": the plan
-  says so, shows those entries as removed, and the import replaces it.
+  says so, names the places without their values, and the import replaces it.
 * Two different matches never share one line of the plan, also when the
   text of one pattern looks like the parts of another.
 """
@@ -44,27 +44,37 @@ async def _plan(content: str) -> Any:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "stored",
+    ("stored", "places"),
     [
-        pytest.param({"classifications": ["not a map", 7]}, id="entries-not-maps"),
-        pytest.param({"classifications": [{"match": "x", "category": "network"}]}, id="match-text"),
-        pytest.param({"classifications": "not a list"}, id="list-not-a-list"),
+        pytest.param(
+            {"classifications": ["not a map", 7]},
+            "`classifications[0]`, `classifications[1]`",
+            id="entries-not-maps",
+        ),
+        pytest.param(
+            {"classifications": [{"match": "x", "category": "network"}]},
+            "`classifications[0]`",
+            id="match-text",
+        ),
+        pytest.param({"classifications": "not a list"}, "`classifications`", id="list-not-a-list"),
     ],
 )
 async def test_a_stored_policy_with_entries_that_are_not_maps_is_replaced(
-    stored: dict[str, Any],
+    stored: dict[str, Any], places: str
 ) -> None:
     await _store(stored)
     plan = await _plan(_FILE)
     assert plan.mistakes == []
-    assert any("is not valid" in warning for warning in plan.warnings), plan.warnings
+    assert plan.warnings == [
+        f"The stored policy of tenant {_TENANT} is not valid: MEHO cannot read {places}. "
+        "The import replaces it."
+    ]
     assert plan.diff is not None
     added = plan.diff["classifications"]["added"]
     assert [entry["entry"]["match"] for entry in added] == [{"connector": "polfix-1.x"}]
-    raw = stored["classifications"]
-    removed = plan.diff["classifications"]["removed"]
-    assert [entry["entry"] for entry in removed] == (raw if isinstance(raw, list) else [])
-    assert all(entry["matches"] is None for entry in removed)
+    assert plan.diff["classifications"]["removed"] == []
+    # Classifications decide no call, so this repair loosens nothing.
+    assert "loosening" not in plan.diff
 
     async with get_sessionmaker()() as session, session.begin():
         result = await apply_policy(
@@ -83,6 +93,20 @@ async def test_a_stored_policy_with_entries_that_are_not_maps_is_replaced(
     assert row.document["classifications"] == [
         {"match": {"connector": "polfix-1.x"}, "category": "network"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_entry_with_a_retired_group_kind_is_shown_as_written() -> None:
+    """An older version stored these kinds: MEHO knows them, so they are no damage."""
+    route = {"match": {"risk": "dangerous"}, "approvers": ["Approvers", "Admins"]}
+    alone = {"match": {"risk": "caution"}, "approvers": ["SA-Operators"]}
+    binding = {"match": {"group": "/T/G"}, "kind": "Approvers", "categories": ["*"]}
+    await _store({"routing": [route, alone], "bindings": [binding]})
+    plan = await _plan(_FILE)
+    assert plan.warnings == []
+    assert plan.diff is not None
+    assert [item["entry"] for item in plan.diff["routing"]["removed"]] == [route, alone]
+    assert plan.diff["bindings"]["removed"] == [{"entry": binding}]
 
 
 @pytest.mark.asyncio

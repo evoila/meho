@@ -412,8 +412,8 @@ agents:
   refused on its next import, also when it did not change: lower the rule
   first.
 - If MEHO cannot read the stored rules, no rule counts, and MEHO logs one
-  warning. Import the tenant's file again to fix it: the plan shows each
-  stored rule it cannot read as removed.
+  warning. Import the tenant's file again to fix it: the plan says that it
+  cannot read the stored rules. It does not show them.
 - Since release 0.50, the decision of every call reads the rules. With
   no rule, an agent runs only `safe` operations at once. An operation
   whose code leaves out one of its facts reads no rule: it runs as with

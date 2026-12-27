@@ -5858,8 +5858,8 @@ async def load_approve_policy(
     """The stored policy files of the install and of *tenant_id*, read once.
 
     The install's shipped file counts while none is imported, as for a
-    call. *session* is a database session to read with; without one the
-    function opens its own.
+    call, and ``{}`` while the tenant has no policy. *session* is a database
+    session to read with; without one the function opens its own.
     """
     from meho_backplane.policy.service import builtin_install_document
     from meho_backplane.policy.store import _documents
@@ -5872,7 +5872,7 @@ async def load_approve_policy(
     install, tenant = await _documents(session, tenant_id)
     return ApprovePolicy(
         install.document if install is not None else builtin_install_document(),
-        tenant.document if tenant is not None else None,
+        tenant.document if tenant is not None else {},
     )
 
 

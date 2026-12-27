@@ -152,7 +152,7 @@ async def rule_form(
     named = (old or {}).get("connectors") or []
     context = {
         "rule": old,
-        "based_on": canonical_sha256(stored),
+        "based_on": canonical_sha256(stored, scope="tenant"),
         "callers": RULE_CALLERS,
         "roles": RULE_ROLES,
         "levels": LIMIT_LEVELS,

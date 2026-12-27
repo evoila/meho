@@ -374,7 +374,7 @@ async def policy_read(operator: Operator, target: Any, params: dict[str, Any]) -
         edits = await stored_risk_levels(session, scope="tenant", tenant_id=tenant_id)
         summary = _summary(install, tenant, len(edits))
         try:
-            based_on = canonical_sha256({} if tenant is None else tenant)
+            based_on = canonical_sha256({} if tenant is None else tenant, scope="tenant")
             text = await export_policy(session, scope="tenant", tenant_id=tenant_id)
         except (TypeError, AttributeError):
             # A part with a wrong shape, for example a number in place of a list.

@@ -78,6 +78,7 @@ from meho_backplane.instance_settings.schema import (
 )
 from meho_backplane.policy.agent_rules import stored_agents
 from meho_backplane.policy.approvals_part import PolicyApprovals
+from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.limits import PolicyLimits, not_read_mistake
 from meho_backplane.policy.store import _check_labels
 
@@ -499,6 +500,9 @@ def _json(value: Any) -> str:
 #: The parts a stored policy can hold.
 POLICY_PARTS: Final[frozenset[str]] = frozenset(PolicyFile.model_fields) - {"policy"}
 
+#: The part that belongs only to the policy of the other scope, also when it is empty.
+FOREIGN_PART: Final[dict[Scope, str]] = {"install": "agents", "tenant": "limits"}
+
 #: The empty values that MEHO reads at each place of a stored policy: the ones that
 #: the model of the file accepts there. An empty value anywhere else is damage.
 _READABLE_EMPTY: Final[dict[tuple[str, ...], tuple[Any, ...]]] = {
@@ -532,7 +536,7 @@ def _empty_values_are_readable(document: dict[str, Any], place: tuple[str, ...] 
     return True
 
 
-def canonical_sha256(document: Any) -> str:
+def canonical_sha256(document: Any, *, scope: Scope | None = None) -> str:
     """The SHA-256 of *document*'s meaning.
 
     Key order, comments and empty keys do not count, and neither does the
@@ -551,9 +555,13 @@ def canonical_sha256(document: Any) -> str:
     The hash of such a value is the one of the value as stored. So it never
     equals the hash of a policy that MEHO reads, and a change of the value
     changes the hash.
+
+    With *scope*, the part of the other scope (:data:`FOREIGN_PART`) is damage
+    too, also when it is empty. The hash of a stored policy always names its scope.
     """
     if (
         not isinstance(document, dict)
+        or (scope is not None and FOREIGN_PART[scope] in document)
         or not document.keys() <= POLICY_PARTS
         or not _empty_values_are_readable(document)
     ):

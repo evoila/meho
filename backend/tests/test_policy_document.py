@@ -35,6 +35,7 @@ from meho_backplane.policy import validate as validate_module
 from meho_backplane.policy.approvals_part import PolicyApprovals
 from meho_backplane.policy.classification import (
     OpCoordinates,
+    Scope,
     Taxonomy,
     classify,
     taxonomy_from_documents,
@@ -271,6 +272,25 @@ def test_each_mapping_with_a_damaged_empty_value_has_its_own_sha() -> None:
         {"description": "Before", "unknown": []},
     ]
     assert len({canonical_sha256(value) for value in values}) == len(values)
+
+
+@pytest.mark.parametrize(
+    ("scope", "other", "part", "empty"),
+    [("tenant", "install", "limits", {}), ("install", "tenant", "agents", [])],
+)
+def test_an_empty_part_of_the_other_scope_has_its_own_sha(
+    scope: Scope, other: Scope, part: str, empty: Any
+) -> None:
+    """MEHO cannot read the part there, so each of its values is damage of its own."""
+    more = {"description": "Before"}
+    values: list[dict[str, Any]] = [{}, {part: empty}, {part: None}]
+    values += [{**more, **value} for value in values]
+    assert len({canonical_sha256(value, scope=scope) for value in values}) == len(values)
+    # Where MEHO reads the part, and without a scope, an empty part has no meaning.
+    assert len({canonical_sha256(value, scope=other) for value in values}) == 2
+    assert len({canonical_sha256(value) for value in values}) == 2
+    # A policy without the part has the same hash with and without its scope.
+    assert canonical_sha256(more, scope=scope) == canonical_sha256(more)
 
 
 #: Each place of a stored policy that is a key of its own, as in the model of the file.

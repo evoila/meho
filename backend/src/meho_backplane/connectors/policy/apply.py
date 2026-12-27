@@ -359,7 +359,7 @@ def import_refusal_with(
     if card.get("file_sha256") != params.get("file_sha256"):
         return FILE_HASH_DIFFERS
     stored = install if card["scope"] == "install" else tenant
-    if params.get("based_on") != canonical_sha256(stored):
+    if params.get("based_on") != canonical_sha256(stored, scope=card["scope"]):
         return POLICY_CHANGED
     # The key decides, not its value: an empty hash differs from the install's.
     if PLANNED_WITH_INSTALL_KEY in card and card[PLANNED_WITH_INSTALL_KEY] != limits_sha256_of(

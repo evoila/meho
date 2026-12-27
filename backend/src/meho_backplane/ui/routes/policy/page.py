@@ -169,7 +169,7 @@ def _tenant_edit(install_document: Any, tenant: TenantPolicy | None) -> dict[str
         document, error = {}, str(exc)
     return {
         "tenant_edit_error": error,
-        "tenant_based_on": canonical_sha256(document),
+        "tenant_based_on": canonical_sha256(document, scope="tenant"),
         "approver_choices": approver_choices(install_document, document),
         "approver_roles": APPROVER_ROLES,
         "operation_rules": (document.get("approvals") or {}).get("operations") or [],

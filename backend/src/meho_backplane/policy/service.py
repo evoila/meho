@@ -206,7 +206,7 @@ async def stored_policy_sha256(
     session: AsyncSession, scope: Scope, tenant_id: uuid.UUID | None
 ) -> str:
     """The hash of the stored policy of *scope*: what a plan made now names as ``based_on``."""
-    return canonical_sha256(await _stored_document(session, scope, tenant_id))
+    return canonical_sha256(await _stored_document(session, scope, tenant_id), scope=scope)
 
 
 async def install_limits_sha256(session: AsyncSession) -> str:
@@ -512,7 +512,7 @@ async def _build_plan_now(
         scope=scope,
         tenant_id=tenant_id,
         file_sha256=file_sha256(content),
-        based_on=canonical_sha256(stored),
+        based_on=canonical_sha256(stored, scope=scope),
     )
     parsed = parse_policy_file(content, read_risk_levels=True)
     part_mistakes = await _part_mistakes(session, content, parsed, scope, tenant_id)
@@ -562,7 +562,8 @@ async def _build_plan_now(
     plan.document = document
     # A stored part that cannot be read is repaired by any readable file, also
     # one whose hash is the same as the stored one.
-    plan.no_change = canonical_sha256(document) == plan.based_on and not parts.not_read
+    same = canonical_sha256(document, scope=scope) == plan.based_on
+    plan.no_change = same and not parts.not_read
     plan.diff = _build_diff(
         parts.document,
         document,

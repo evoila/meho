@@ -263,7 +263,7 @@ async def plan_edit(
     if not reads_back("install", await _stored_document(session, "install", None)):
         raise PolicyEditError(INSTALL_POLICY_UNREADABLE)
     stored = await stored_tenant_document(session, tenant_id)
-    if canonical_sha256(stored) != based_on:
+    if canonical_sha256(stored, scope="tenant") != based_on:
         raise PolicyEditError(CHANGED_SINCE_PAGE)
     return await plan_document(
         session,

@@ -1195,8 +1195,10 @@ text as the import refusal. The entries are data: no call reads them
   `based_on` is the SHA-256 of the meaning of the stored policy (key order,
   comments and empty keys do not count). A stored value that is not a
   mapping, or a mapping with an unknown key or an empty value of the wrong
-  type (`limits: []`), has the SHA-256 of the value itself. It covers only the stored policy
-  of the import's own scope. A tenant import does not notice a change to
+  type (`limits: []`), has the SHA-256 of the value itself. So has a stored
+  policy with the part of the other scope, also an empty one: `agents` for the
+  install, `limits` for a tenant (`canonical_sha256` with `scope`). It covers
+  only the stored policy of the import's own scope. A tenant import does not notice a change to
   the install's policy, or to the category and labels of a single
   operation (`operation_policy_override`), made after the plan. The run
   plans again, so the floors and conflict checks still use the policy of
@@ -1566,7 +1568,10 @@ or a mapping with parts MEHO cannot read. This is the repair that
 - Such a plan is never "No change.", also when the file means the same as an
   empty policy.
 - `based_on` is the hash of the damaged value, so an import planned against
-  one damaged value does not run after the value changed.
+  one damaged value does not run after the value changed. The hash knows the
+  scope: `limits: {}`, `limits: null` and no `limits` are three different
+  values for a tenant, and so are `agents: []`, `agents: null` and no `agents`
+  for the install.
 
 ## The default policy (the plan for release 0.50)
 

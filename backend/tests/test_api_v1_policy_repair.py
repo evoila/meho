@@ -28,7 +28,7 @@ import respx
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
-from meho_backplane.connectors.policy.apply import PLAN_NOT_THE_SAME
+from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.service import INSTALL_POLICY_UNREADABLE, POLICY_CHANGED
 
@@ -105,7 +105,7 @@ async def test_an_import_repairs_a_value_that_is_no_policy(
     embedding: AsyncMock,
     key: Any,
     caplog: pytest.LogCaptureFixture,
-    scope: str,
+    scope: Scope,
     damaged: Any,
 ) -> None:
     await h.setup_ops(embedding)
@@ -121,7 +121,7 @@ async def test_an_import_repairs_a_value_that_is_no_policy(
     assert checked.json()["ok"] is True, checked.text
     plan = preview.json()
     assert (plan["ok"], plan["no_change"]) == (True, False), plan
-    assert plan["based_on"] == canonical_sha256(damaged)
+    assert plan["based_on"] == canonical_sha256(damaged, scope=scope)
     (warning,) = plan["warnings"]
     assert "is not valid: MEHO cannot read it. The import replaces it." in warning
     # The list never looks empty: MEHO cannot tell what the damaged value held.
@@ -205,6 +205,10 @@ async def test_an_import_does_not_run_after_the_damaged_value_changed(
     ("scope", "before", "now"),
     [
         ("install", {}, {"limits": []}),
+        ("install", {}, {"agents": []}),
+        ("install", {"agents": []}, {"agents": None}),
+        ("tenant", {"limits": {}}, {"limits": None}),
+        ("tenant", {"limits": None}, {}),
         ("tenant", {"limits": []}, {"agents": {}}),
         ("tenant", {"approvals": {"levels": []}}, {"approvals": {"operations": {}}}),
         *(
@@ -227,18 +231,16 @@ async def test_an_import_does_not_run_after_only_an_empty_value_changed(
 
 
 @pytest.mark.parametrize(
-    ("now", "refusal"),
-    [({"agents": {}}, POLICY_CHANGED), ({"limits": {}}, PLAN_NOT_THE_SAME)],
-    ids=["wrong type", "part of the install"],
+    "now", [{"agents": {}}, {"limits": {}}], ids=["wrong type", "part of the install"]
 )
 async def test_an_import_planned_without_a_policy_does_not_run_after_a_damaged_one_came(
-    client: TestClient, embedding: AsyncMock, key: Any, now: Any, refusal: str
+    client: TestClient, embedding: AsyncMock, key: Any, now: Any
 ) -> None:
     await h.setup_ops(embedding)
     asked = h.post(client, "import", _token(key, "tenant"), REPAIR)
     await store(h.TENANT, now)
     clicked = await _approve(client, key, "tenant", asked)
-    assert refusal in clicked.text
+    assert POLICY_CHANGED in clicked.text
     assert await stored(h.TENANT) == now
 
 
@@ -247,7 +249,7 @@ async def test_an_import_planned_without_a_policy_does_not_run_after_a_damaged_o
     [("tenant", {"limits": {}}), ("tenant", {"limits": None}), ("install", {"agents": []})],
 )
 async def test_an_empty_part_of_the_other_scope_is_repaired(
-    client: TestClient, embedding: AsyncMock, key: Any, scope: str, damaged: Any
+    client: TestClient, embedding: AsyncMock, key: Any, scope: Scope, damaged: Any
 ) -> None:
     """The part has no meaning, but it may not be there: an empty file still replaces it."""
     await h.setup_ops(embedding)
@@ -256,6 +258,7 @@ async def test_an_empty_part_of_the_other_scope_is_repaired(
     preview = h.post(client, "import", token, "policy: v1\n", scope=scope, preview="true")
     plan = preview.json()
     assert (plan["ok"], plan["no_change"]) == (True, False), plan
+    assert plan["based_on"] == canonical_sha256(damaged, scope=scope) != canonical_sha256({})
     (warning,) = plan["warnings"]
     assert f"MEHO cannot read `{next(iter(damaged))}`. The import replaces it." in warning
     asked = h.post(client, "import", token, "policy: v1\n", scope=scope)

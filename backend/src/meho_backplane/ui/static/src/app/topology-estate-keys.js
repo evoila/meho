@@ -15,7 +15,7 @@
 // under "Keyboard" (#estate-keys).
 
 import { detailsOpen, focusDetails } from "./topology-estate-details.js";
-import { motion } from "./topology-estate-draw.js";
+import { isVisible, motion } from "./topology-estate-draw.js";
 
 const CARD = ".estate-card, .estate-node";
 const ZOOM = { "+": "in", "=": "in", "-": "out", 0: "fit" };
@@ -89,7 +89,9 @@ export function setUpKeys({ leave, isPicked, minimap, say }) {
   // Gives false when the person did not come from a card.
   function goBackFrom(line) {
     if (!from?.lines.includes(line) || !from.card.isConnected) return false;
-    goToCard(from.card);
+    const { card } = from;
+    from = null;
+    goToCard(card);
     return true;
   }
 
@@ -100,15 +102,14 @@ export function setUpKeys({ leave, isPicked, minimap, say }) {
 
   // Gives false when there is no map to zoom.
   function zoom(way) {
-    const pressed = [...document.querySelectorAll(`[data-zoom="${way}"]`)].find((one) =>
-      one.checkVisibility(),
-    );
+    const pressed = [...document.querySelectorAll(`[data-zoom="${way}"]`)].find(isVisible);
     if (!pressed) return false;
     const focused = document.activeElement;
     pressed.click();
-    if (!focused.closest(".estate-canvas")) return true;
+    if (!focused?.closest?.(".estate-canvas")) return true;
     // A small card has no other button than its name.
-    if (!focused.checkVisibility()) nameOf(focused.closest(CARD)).focus({ preventScroll: true });
+    const card = focused.closest(CARD);
+    if (!isVisible(focused) && card) nameOf(card).focus({ preventScroll: true });
     bringIntoView(document.activeElement, "instant");
     return true;
   }
@@ -161,8 +162,10 @@ export function setUpKeys({ leave, isPicked, minimap, say }) {
     if (isForPage(event) && press(event)) event.preventDefault();
   });
 
-  // Tab comes back to the line where the person was.
   document.addEventListener("focusin", ({ target }) => {
+    // The person left the lines of the card. The details of a line lead back to it.
+    if (from && !from.lines.includes(target) && !target.closest?.("#node-drawer")) from = null;
+    // Tab comes back to the line where the person was.
     if (!target.matches?.(".estate-line")) return;
     for (const line of target.parentElement.children) {
       line.setAttribute("tabindex", line === target ? "0" : "-1");

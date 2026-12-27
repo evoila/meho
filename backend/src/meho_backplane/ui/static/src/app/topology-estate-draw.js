@@ -29,6 +29,13 @@ export const LAYERED = {
 export const motion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
 
+// Safari knows checkVisibility() only since 17.4, and MEHO supports 16.4.
+export const isVisible = (element) =>
+  Boolean(
+    element &&
+      (element.checkVisibility ? element.checkVisibility() : element.getClientRects().length > 0),
+  );
+
 // Runs `measure` while the cards look as they do on the map at the normal zoom.
 // A layout must not depend on the zoom.
 export function asOnTheMap(canvas, measure) {

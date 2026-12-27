@@ -3301,8 +3301,9 @@ def _focused(page: Page) -> tuple[str, str]:
 
 
 def _zoom_out(page: Page, below: float = 0.5) -> None:
-    while page.evaluate(_ZOOM) >= below:
+    while (now := page.evaluate(_ZOOM)) >= below:
         page.keyboard.press("-")
+        assert page.evaluate(_ZOOM) < now
 
 
 def test_an_investigation_with_the_keyboard_alone(
@@ -3396,6 +3397,57 @@ def test_tab_goes_through_the_cards_and_stops_once_at_all_lines(console: Console
           return width(document.activeElement) > 3 * width(document.querySelector(".estate-line"));
         }"""
     )
+
+
+@pytest.mark.parametrize("leave", ["Escape", "Shift+Tab"])
+def test_the_keyboard_reaches_all_lines_after_those_of_one_card(
+    console: Console, leave: str
+) -> None:
+    page = _open_map(console)
+    ends = page.locator("#estate-lines .estate-line").evaluate_all(
+        "all => all.map(line => line.dataset.ends.split(' '))"
+    )
+    # A card with some of the lines, but not with all of them.
+    card = next(end for line in ends for end in line if not all(end in one for one in ends))
+    name = page.locator(f'.estate-card[data-group="{card}"] .estate-card__name button').first
+    name.focus()
+    page.keyboard.press("l")
+    on = "document.activeElement.dataset.ends?.split(' ') ?? null"
+    assert card in page.evaluate(on)
+    page.keyboard.press(leave)
+    if leave == "Escape":
+        expect(name).to_be_focused()
+    assert page.evaluate(on) is None
+    for _ in range(3 * (fixture.TARGET_COUNT + 1)):
+        page.keyboard.press("Tab")
+        if page.evaluate(on) is not None:
+            break
+    reached = []
+    for _ in ends:
+        page.keyboard.press("ArrowRight")
+        reached.append(page.evaluate(on))
+    assert sorted(reached) == sorted(ends)
+    assert any(card not in line for line in reached)
+
+
+def test_the_keyboard_works_in_a_browser_without_check_visibility(console: Console) -> None:
+    console.page.add_init_script("delete Element.prototype.checkVisibility")
+    page = _open_map(console)
+    assert page.evaluate("document.body.checkVisibility === undefined")
+    toggle = _toggle(_card(page, "site-05"))
+    toggle.focus()
+    _zoom_out(page)
+    name = _card(page, "site-05").locator(".estate-card__name button")
+    expect(name).to_be_focused()
+    page.keyboard.press("/")
+    page.keyboard.press("Escape")
+    expect(name).to_be_focused()
+    page.keyboard.press("m")
+    expect(page.locator("#estate-minimap")).to_be_visible()
+    _pick(page, name)
+    page.keyboard.press("Escape")
+    expect(_drawer(page)).to_contain_text("Pick a card")
+    expect(name).to_be_focused()
 
 
 @pytest.mark.parametrize("focused", [False, True])
@@ -3545,10 +3597,6 @@ def test_a_small_card_is_its_name_and_its_health(console: Console, tmp_path: Pat
     _press(page, _toggle(_card(page, "site-05")))
     assert _places(page) == places
     _zoom_out(page)
-    page.evaluate(
-        "() => document.querySelectorAll('#estate-canvas .estate-expand')"
-        ".forEach(e => e.closest('.estate-card').innerText)"
-    )
     _card(page, "site-05").locator(".estate-expand").first.evaluate("button => button.click()")
     _settle(page)
     assert _places(page) == opened
@@ -3702,6 +3750,63 @@ def test_the_minimap_shows_and_moves_what_is_in_view(console: Console) -> None:
     page.keyboard.press("m")
     expect(small).to_be_hidden()
     expect(toggle).to_have_attribute("aria-expanded", "false")
+
+
+def test_the_minimap_works_when_the_browser_keeps_nothing(console: Console) -> None:
+    console.page.add_init_script(
+        """for (const name of ["getItem", "setItem"]) {
+          Storage.prototype[name] = () => { throw new DOMException("no", "SecurityError"); };
+        }"""
+    )
+    page = _open_map(console)
+    small = page.locator("#estate-minimap")
+    expect(small).to_be_hidden()
+    page.keyboard.press("m")
+    expect(small).to_be_visible()
+    page.keyboard.press("m")
+    expect(small).to_be_hidden()
+
+
+def test_the_minimap_stays_right_without_a_size_or_before_the_start(console: Console) -> None:
+    page = _open_map(console)
+    page.keyboard.press("m")
+    # Safari scrolls past the start for a moment.
+    x, y = page.evaluate(
+        """() => {
+          const view = document.getElementById("estate-view");
+          for (const name of ["scrollLeft", "scrollTop"]) {
+            Object.defineProperty(view, name, {get: () => -40, configurable: true});
+          }
+          view.dispatchEvent(new Event("scroll"));
+          delete view.scrollLeft;
+          delete view.scrollTop;
+          const frame = document.querySelector(".estate-minimap__view");
+          return ["x", "y"].map(name => Number(frame.getAttribute(name)));
+        }"""
+    )
+    assert (x, y) == (0, 0)
+    # A drawing without a size on the screen moves nothing; a script error fails the test.
+    drawing = page.locator("#estate-minimap svg")
+    for matrix in (
+        "null",
+        "new DOMMatrix([0, 0, 0, 0, 0, 0])",
+        "new DOMMatrix([NaN, 0, 0, 1, 0, 0])",
+    ):
+        drawing.evaluate(f"svg => {{ svg.getScreenCTM = () => {matrix}; }}")
+        drawing.click(position={"x": 20, "y": 20})
+    # A layout without a size gives no minimap.
+    for size in ("{width: 0, height: 10}", "{width: 10, height: NaN}", "{}"):
+        left = page.evaluate(
+            f"""async () => {{
+              const {{ setUpMinimap }} = await import(
+                "/ui/static/src/app/topology-estate-minimap.js");
+              const view = document.getElementById("estate-view");
+              setUpMinimap({{ view, zoom: () => 1 }}).draw({{ children: [], ...{size} }});
+              return document.querySelectorAll("#estate-minimap g rect").length;
+            }}"""
+        )
+        assert left == 0
+        expect(page.locator("#estate-minimap")).to_be_hidden()
 
 
 def test_a_card_with_the_focus_is_not_under_the_minimap(console: Console) -> None:

@@ -8,7 +8,7 @@
 // the mouse and for touch: with the keyboard, the arrow keys move the map itself.
 // So a screen reader gets the button that shows it, and not the drawing.
 
-import { motion } from "./topology-estate-draw.js";
+import { isVisible, motion } from "./topology-estate-draw.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const KEPT = "meho.topology.minimap"; // in this browser, "open" or "closed"
@@ -29,6 +29,8 @@ function keep(open) {
   }
 }
 
+const isLength = (value) => Number.isFinite(value) && value > 0;
+
 // `view` is the box that scrolls, `zoom()` gives how large the map is now.
 export function setUpMinimap({ view, zoom }) {
   const toggle = document.getElementById("estate-minimap-toggle");
@@ -47,8 +49,10 @@ export function setUpMinimap({ view, zoom }) {
   function follow() {
     if (panel.hidden || !size) return;
     const scale = zoom();
+    if (!isLength(scale)) return;
     const part = (start, length, whole) => {
-      const from = Math.min(start / scale, whole);
+      // Safari scrolls past the start for a moment, and then `start` is below 0.
+      const from = Math.max(0, Math.min(start / scale, whole));
       return [from, Math.min(length / scale, whole - from)];
     };
     const [x, width] = part(view.scrollLeft, view.clientWidth, size.width);
@@ -71,9 +75,10 @@ export function setUpMinimap({ view, zoom }) {
 
   // Moves the map so that this point is in the middle.
   function goTo(event, behavior) {
-    const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(
-      drawing.getScreenCTM().inverse(),
-    );
+    const ctm = drawing.getScreenCTM();
+    if (!ctm || ctm.a === 0 || ctm.d === 0) return; // the drawing has no size on the screen
+    const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(ctm.inverse());
+    if (!Number.isFinite(at.x) || !Number.isFinite(at.y)) return;
     view.scrollTo({
       left: at.x * zoom() - view.clientWidth / 2,
       top: at.y * zoom() - view.clientHeight / 2,
@@ -98,8 +103,11 @@ export function setUpMinimap({ view, zoom }) {
   return {
     // `laidOut` is the answer of elkjs, or null when there is no map.
     draw(laidOut) {
-      size = laidOut && { width: laidOut.width, height: laidOut.height };
-      if (size) {
+      const drawn = isLength(laidOut?.width) && isLength(laidOut?.height);
+      size = drawn ? { width: laidOut.width, height: laidOut.height } : null;
+      if (!size) {
+        cards.replaceChildren();
+      } else {
         drawing.setAttribute("viewBox", `0 0 ${size.width} ${size.height}`);
         cards.replaceChildren(
           ...laidOut.children.map(({ x, y, width, height }) => {
@@ -114,7 +122,7 @@ export function setUpMinimap({ view, zoom }) {
     follow,
     // For the key. Gives false when there is no map to show.
     toggle() {
-      if (!toggle.checkVisibility()) return false;
+      if (!isVisible(toggle)) return false;
       press();
       return true;
     },

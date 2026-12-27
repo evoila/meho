@@ -32,6 +32,7 @@ import {
   button,
   cardSize,
   drawLines,
+  isVisible,
   LAYERED,
   markLines,
   putAt,
@@ -628,7 +629,7 @@ function start() {
     picked = id;
     pickedLinks = query;
     pickedRemoved = null;
-    pickedIn = document.activeElement.closest("#estate-focus-reasons button");
+    pickedIn = document.activeElement?.closest?.("#estate-focus-reasons button") || null;
     mark(element);
     markLines(canvas, query);
     focus.mark(id, query);
@@ -900,7 +901,7 @@ function start() {
     pickNothing();
     setAddress(null, null);
     const map = document.getElementById(focus.current ? "estate-focus-view" : "estate-view");
-    const next = [back, map].find((one) => one?.checkVisibility());
+    const next = [back, map].find(isVisible);
     next?.focus({ preventScroll: true });
     if (next === back) back?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }

@@ -8,6 +8,7 @@
 //
 // Names come from outside systems, so they go into the page as text only.
 
+import { isVisible } from "./topology-estate-draw.js";
 import { isForPage } from "./topology-estate-keys.js";
 import { readJson } from "./topology-estate-read.js";
 
@@ -163,7 +164,7 @@ export function setUpFind(pick, searched) {
     event.preventDefault(); // the browser would clear the text
     const back = cameFrom;
     input.blur();
-    if (back?.isConnected && back.checkVisibility()) back.focus({ preventScroll: true });
+    if (back?.isConnected && isVisible(back)) back.focus({ preventScroll: true });
   });
   input.addEventListener("blur", () => {
     cameFrom = null;

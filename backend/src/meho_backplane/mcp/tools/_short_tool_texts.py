@@ -196,7 +196,7 @@ PREVIEW_OPERATION_SHORT: Final = ShortText(
         "`call_operation`. Returns request (`method`, `resolved_path`, "
         "`query`, redacted body), risk (`safety_level`, `requires_approval`) "
         "and `policy_verdict` (`auto-execute`, `needs-approval`, `deny`). "
-        "Sends nothing.\n"
+        "Nothing is sent or written.\n"
         "Shows why a write failed and gives the `preview_hash` destructive "
         "calls need. A typed operation gives "
         '`status="unavailable"`, except a write or an approval-gated one: '
@@ -212,10 +212,10 @@ PREVIEW_OPERATION_SHORT: Final = ShortText(
         '`status="unavailable"`.'
     ),
     inputs={
-        "op_id": "Operation id from `search_operations`.",
+        "op_id": "Op id from `search_operations`.",
         "target": _TARGET,
-        "target.fqdn": "Host name for this call only.",
-        "params": "The operation's parameters, checked as by `call_operation`.",
+        "target.fqdn": "Host for this call only.",
+        "params": "Operation params (checked as by `call_operation`).",
     },
 )
 
@@ -306,20 +306,18 @@ CALL_OPERATION_SHORT: Final = ShortText(
     inputs={
         "op_id": "Operation id from `search_operations`.",
         "target": _TARGET,
-        "target.fqdn": "Host name for this call only.",
+        "target.fqdn": "Host for this call only.",
         "params": (
-            "The operation's parameters. Unknown fields are refused. Secret values "
-            "are hidden. " + REVEAL_FLAG_SHORT_TEXT
+            "Operation params; unknown fields refused, secrets hidden. " + REVEAL_FLAG_SHORT_TEXT
         ),
-        "work_ref": "Optional change-ticket reference.",
+        "work_ref": "Change-ticket ref.",
         "preview_hash": (
-            "REQUIRED for a `destructive` operation: from `preview_operation` with the "
-            "same arguments."
+            "REQUIRED for `destructive` ops: from `preview_operation` with same args."
         ),
-        "idempotency_key": "Optional retry key for a call that waits for approval.",
-        "async": "Run in the background.",
+        "idempotency_key": "Retry key for approval wait.",
+        "async": "Run in background.",
         "run_id": "Check an `async` call. Nothing runs again.",
-        "wait_seconds": "With `run_id`: wait up to this many seconds for the end.",
+        "wait_seconds": "With `run_id`: max wait seconds.",
     },
 )
 

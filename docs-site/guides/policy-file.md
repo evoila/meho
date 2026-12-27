@@ -422,6 +422,22 @@ agents:
 The `agents` part is accepted, shown in the plan with the list of what
 runs at once, and exported on every install.
 
+### Change one rule on the Policy page
+
+An Admin can add, change or remove one rule on the Policy page of the web
+console, with no file:
+
+1. Under "Rules for agents", click "Add a rule", or "Change or remove" next
+   to a rule.
+2. Fill in the form. Choose "Every connector", or pick connectors from the
+   list of your tenant.
+3. Click "Show what changes". MEHO shows first what the change loosens.
+4. Click "Ask to apply". The change waits until an Admin approves it.
+
+MEHO keeps every other part of the policy. If somebody changed the policy
+after you opened the page, MEHO asks for nothing and tells you to load the
+page again. The new file in the history has no comments.
+
 ## Stricter approvals
 
 The install's file and a tenant's file can make approval stricter, by
@@ -455,6 +471,9 @@ approvals:
   refused, and the message names it.
 - A tenant's entry can only be stricter than the install's entry: a lower
   role, or no preview where the install asks for one, is refused.
+- An Admin can also set the part of the tenant on the Policy page of the web
+  console, under "Stricter approvals of this tenant", in the same steps as
+  for one agent rule.
 - `meho policy diff` prints each entry the file adds, changes or removes,
   and `meho policy export` writes the part.
 - The part is accepted on every install.

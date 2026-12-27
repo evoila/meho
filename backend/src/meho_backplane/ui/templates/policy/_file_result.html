@@ -17,6 +17,9 @@
                        first (``_loosening.html``).
 
   ``limits`` is true for the outer limits: the form then posts to their route.
+  ``edit_target`` is the id of the element that shows the answer, for a form
+  that sent values and no file (``ui/routes/policy/tenant_edit.py``). MEHO made
+  the file from the stored policy, and the import form is the same.
 -#}
 {% if error %}
   <p class="alert alert-error text-sm" data-policy-file-error>{{ error }}
@@ -36,7 +39,7 @@
       <p class="alert alert-warning text-sm" data-policy-file-warning>{{ warning }}</p>
     {% endfor %}
     {% if plan.no_change %}
-      <p class="text-sm" data-policy-file-no-change>No change. {{ "These are the stored limits." if limits else "The file holds the stored policy." }}</p>
+      <p class="text-sm" data-policy-file-no-change>No change. {{ "These are the stored limits." if limits else "This is what the policy says now." if edit_target else "The file holds the stored policy." }}</p>
     {% elif plan.diff %}
       {% set diff = plan.diff %}
       {% include "policy/_loosening.html" %}
@@ -63,8 +66,8 @@
               hx-confirm="Ask to change the outer limits for every tenant of this install?">
         {% else %}
         <form hx-post="/ui/policy/file/import" hx-encoding="multipart/form-data"
-              hx-target="#policy-file-result" hx-swap="innerHTML"
-              hx-confirm="Ask to import this file? It replaces the whole policy of this tenant.">
+              hx-target="#{{ edit_target or "policy-file-result" }}" hx-swap="innerHTML"
+              hx-confirm="{{ "Ask for this change of the tenant's policy? Every other part stays as it is." if edit_target else "Ask to import this file? It replaces the whole policy of this tenant." }}">
         {% endif %}
           {% for name, value in form_fields.items() %}
             <input type="hidden" name="{{ name }}" value="{{ value }}" />
@@ -72,7 +75,7 @@
           {% if limits %}
             <button type="submit" class="btn btn-sm btn-warning" data-policy-limits-ask>Ask to apply</button>
           {% else %}
-            <button type="submit" class="btn btn-sm btn-warning" data-policy-file-import>Ask to import</button>
+            <button type="submit" class="btn btn-sm btn-warning" data-policy-file-import>{{ "Ask to apply" if edit_target else "Ask to import" }}</button>
           {% endif %}
         </form>
       {% endif %}

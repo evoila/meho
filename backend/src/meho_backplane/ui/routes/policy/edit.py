@@ -24,7 +24,10 @@
 * ``GET /ui/policy/explain/logins`` -- the logins the explain form can ask for.
 
 The form of the install's outer limits is in
-:mod:`~meho_backplane.ui.routes.policy.limits_edit`.
+:mod:`~meho_backplane.ui.routes.policy.limits_edit`. The forms for one agent
+rule and for the stricter approvals are in
+:mod:`~meho_backplane.ui.routes.policy.tenant_edit`; what they preview is
+asked for with the import form here.
 
 Each form needs a tenant admin (or a Platform Admin, who counts as one).
 Preview and import also need a person, like the REST import route. The
@@ -159,10 +162,30 @@ def _refused(request: Request, error: str, **more: Any) -> HTMLResponse:
 
 
 def _result(request: Request, context: dict[str, Any]) -> HTMLResponse:
-    empty = dict.fromkeys(("error", "requested", "plan", "form_fields", "sign_in_url", "limits"))
+    keys = ("error", "requested", "plan", "form_fields", "sign_in_url", "limits", "edit_target")
+    empty = dict.fromkeys(keys)
     return get_templates().TemplateResponse(
         request, "policy/_file_result.html", {**empty, **context}
     )
+
+
+def _plan_result(
+    request: Request,
+    session_ctx: UISessionContext,
+    operator: Operator,
+    content: bytes,
+    plan: PolicyPlan,
+    *,
+    edit_target: str | None = None,
+) -> HTMLResponse:
+    """The *plan* of *content*, with the import form when there is something to ask for.
+
+    *edit_target* is the page element of a form that sent no file.
+    """
+    fields = None
+    if plan.diff and not plan.mistakes and not plan.no_change:
+        fields = preview_fields(session_ctx, operator, content, plan)
+    return _result(request, {"plan": plan, "form_fields": fields, "edit_target": edit_target})
 
 
 async def preview_file(
@@ -175,11 +198,7 @@ async def preview_file(
     content = await _read_upload(request)
     if isinstance(content, str):
         return _result(request, {"error": content})
-    plan = await _plan(operator, content)
-    fields = None
-    if plan.diff and not plan.mistakes and not plan.no_change:
-        fields = preview_fields(session_ctx, operator, content, plan)
-    return _result(request, {"plan": plan, "form_fields": fields})
+    return _plan_result(request, session_ctx, operator, content, await _plan(operator, content))
 
 
 async def import_file(

@@ -1340,8 +1340,15 @@ risk-level edits it shows:
   `caution` and a `dangerous` call runs or waits (`cells_of`), the outer
   limit of the install, and the stricter approvals by level;
 - the outer limits of the install, with a form for a Platform Admin (below);
-- the agent rules of the tenant's file (`rules_from_document`);
+- the agent rules and the stricter approvals of the tenant's file, with
+  forms that change them (below);
+- where each setting lives: this page, the Grants page, the connector
+  registry and the Targets page (`policy/_where.html`);
 - the imported files of the tenant (`list_history`).
+
+A service login with the Admin role can open the page. It sees the policy
+and gets no form that changes it (`may_edit`); each such route refuses it
+with 403.
 
 The forms (`ui/routes/policy/edit.py`) post with htmx and need the CSRF
 token, like every console form:
@@ -1382,6 +1389,49 @@ token, like every console form:
   needs its login groups too. The gate decides, as for the login's own
   call (`backend/tests/test_policy_explain_logins.py`).
 
+### One agent rule, and the stricter approvals
+
+An Admin changes one agent rule at a time, or the stricter approvals, with no
+file (`ui/routes/policy/tenant_edit.py`):
+
+- `GET /ui/policy/agents/form` gives the form of a new rule, or of the stored
+  rule `?rule=<name>`. It offers the connectors with an operation that the
+  tenant can call now (`rule_connector_choices`). A connector that the rule
+  names and that is off or gone stays in the list, with a note, so an edit
+  never drops it without a word. "Every connector" is a choice of its own: a
+  rule with no connector left never becomes a rule for all of them.
+- `POST /ui/policy/agents/preview` with `action` `add`, `change` or `remove`,
+  and `POST /ui/policy/approvals/preview` with `action` `levels` (the role
+  for each risk level), `operation` (add or replace the rule of one
+  operation) or `remove_operation`, show what the change does and what it
+  loosens first. They write nothing and ask nothing.
+
+There is no other route that asks for the change. `plan_edit`
+(`policy/tenant_edit.py`) changes the one part in the stored policy, writes
+the result as a policy file and plans its import. The preview returns the
+import form of that file, so `POST /ui/policy/file/import` makes the request:
+with the same signature, the same compare of `based_on` and `plan_sha256`,
+the same fresh sign-in, and the same approval.
+
+- Each form also holds the hash of the stored policy that the page showed.
+  When the policy changed since, the preview is refused, so a form that is
+  out of date never sets back the change of another Admin.
+- The change goes through every check of an imported file. A rule above the
+  outer limit, or an approver role below the one of the install, is a mistake.
+- A stored policy that MEHO cannot read in full never counts as empty
+  (`readable_tenant_document`, with `reads_back` in `policy/stored_edit.py`,
+  which the form of the outer limits uses too). The page then shows the
+  reason in place of the forms, and each route answers with that reason.
+- When the approvals part of the install cannot be read, MEHO does not know
+  who approves. The page says so and offers no form for the approvals
+  (`approver_choices` is empty), and each preview is a mistake.
+- The file that MEHO writes has no comments and no `risk_levels` part. The
+  comments of an older file stay in the history.
+- A refusal of these routes repeats no value that the person sent.
+
+`classifications`, `routing`, `bindings`, `taxonomy` and the description
+still change with a file only.
+
 ### The outer limits of the install
 
 The page shows the outer limit of each kind of agent to every tenant admin.
@@ -1406,7 +1456,7 @@ file stay in the history.
 
 The import replaces the whole policy, so a stored policy that MEHO cannot
 read in full must never count as empty. `readable_install_document` accepts
-it only when the file model gives back the same meaning. Else the page shows
+it only when the file model gives back the same meaning (`reads_back`). Else the page shows
 the reason in place of the form, and both routes answer with that reason and
 ask nothing. Like the other forms, they answer 200 with the reason, so that
 htmx shows it.

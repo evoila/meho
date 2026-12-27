@@ -193,7 +193,8 @@ def test_page_forms_post_with_htmx_and_have_no_inline_script(
     assert not re.search(r"\son[a-z]+=", content)
     assert 'hx-post="/ui/policy/file/preview"' in content
     assert 'hx-post="/ui/policy/explain"' in content
-    assert content.count(f'"X-CSRF-Token": "{client.cookies.get(CSRF_COOKIE_NAME)}"') == 2
+    tokens = content.count(f'"X-CSRF-Token": "{client.cookies.get(CSRF_COOKIE_NAME)}"')
+    assert tokens == content.count("<form hx-post=") >= 4
     assert csrf
     methods = {m for route in build_policy_router().routes for m in getattr(route, "methods", ())}
     assert methods == {"GET", "POST"}

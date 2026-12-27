@@ -26,6 +26,12 @@ shows:
   handler. The link does not navigate yet -- it carries the URL the
   graph view will accept.
 
+A node of a target the caller may not see gets the same 404 as an id that
+never existed, and the drawer of a visible node names no hidden one: not in
+its edges and not as a source of its health. The bound target view and the
+read scope of a service login both count
+(:mod:`meho_backplane.topology.visibility`).
+
 Tenant scoping is enforced at every layer:
 
 * The substrate ``list_edges`` and the local ``audit_log`` query
@@ -65,11 +71,14 @@ from sqlalchemy.orm import aliased, defer
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import AuditLog, GraphEdge, GraphNode, GraphNodeIdentity
+from meho_backplane.no_store import set_no_store
 from meho_backplane.topology.health import NodeHealth, load_estate_health
 from meho_backplane.topology.identity_mode import not_legacy_scope
+from meho_backplane.topology.visibility import NodeVisibility
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import OperatorRoleProbe, resolve_role_probe
+from meho_backplane.ui.routes.topology.read_access import UNREADABLE, nodes_seen_by, unavailable
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_detail_router"]
@@ -119,11 +128,12 @@ async def _fetch_node(
     *,
     tenant_id: uuid.UUID,
     node_id: uuid.UUID,
+    visibility: NodeVisibility,
 ) -> GraphNode | None:
     """Resolve ``(tenant_id, node_id)`` to a ``graph_node`` row.
 
-    Returns ``None`` when no row matches. Cross-tenant ids surface
-    identically -- the tenant boundary is opaque to the caller, per
+    Returns ``None`` when no row matches. A node the caller may not see
+    and a cross-tenant id surface identically -- the tenant boundary is opaque to the caller, per
     the same contract :func:`unannotate_edge` uses for its
     "edge_not_found" branch (the substrate refuses to leak the
     existence of rows in another tenant).
@@ -131,6 +141,7 @@ async def _fetch_node(
     stmt = select(GraphNode).where(
         GraphNode.tenant_id == tenant_id,
         GraphNode.id == node_id,
+        visibility.condition(),
     )
     result = await db_session.execute(stmt)
     return result.scalar_one_or_none()
@@ -143,6 +154,7 @@ async def _fetch_edges(
     node_id: uuid.UUID,
     direction: str,
     limit: int,
+    visibility: NodeVisibility,
 ) -> list[_EdgeRow]:
     """Return the immediate neighbour edges in *direction*.
 
@@ -153,7 +165,8 @@ async def _fetch_edges(
     a live snapshot, not stale relationships. Edges with a
     ``legacy:`` scoped end are excluded too (#3749): the scope
     cut-over set that row aside, so the edge is not a live
-    relationship, whichever end the drawer is opened on.
+    relationship, whichever end the drawer is opened on. So are edges
+    to a node the caller may not see.
 
     The query joins both endpoint nodes explicitly via aliases so the
     result carries the human-readable ``(kind, name)`` for each
@@ -195,6 +208,8 @@ async def _fetch_edges(
             to_alias.tenant_id == tenant_id,
             not_legacy_scope(from_alias.source_scope),
             not_legacy_scope(to_alias.source_scope),
+            visibility.condition(from_alias),
+            visibility.condition(to_alias),
             GraphEdge.last_seen.is_not(None),
         )
         .order_by(GraphEdge.last_seen.desc(), GraphEdge.id)
@@ -413,12 +428,15 @@ async def _render_node_detail(
     annotate / remove request carries a valid double-submit token.
 
     Returns the not-found drawer fragment (HTTP 404) for a missing /
-    cross-tenant id; HTMX swaps either response into ``#node-drawer``.
+    cross-tenant id and for a node the caller may not see; HTMX swaps either
+    response into ``#node-drawer``.
     """
+    visibility = await nodes_seen_by(session_ctx)
     node = await _fetch_node(
         db_session,
         tenant_id=session_ctx.tenant_id,
         node_id=node_id,
+        visibility=visibility,
     )
     if node is None:
         # 404 fragment -- HTMX swaps it into the drawer and the operator
@@ -438,6 +456,7 @@ async def _render_node_detail(
         node_id=node.id,
         direction="out",
         limit=_EDGE_LIMIT,
+        visibility=visibility,
     )
     incoming = await _fetch_edges(
         db_session,
@@ -445,6 +464,7 @@ async def _render_node_detail(
         node_id=node.id,
         direction="in",
         limit=_EDGE_LIMIT,
+        visibility=visibility,
     )
     recent_ops = await _fetch_recent_ops(
         db_session,
@@ -456,7 +476,11 @@ async def _render_node_detail(
         tenant_id=session_ctx.tenant_id,
         node_id=node.id,
     )
-    estate_health = await load_estate_health(db_session, session_ctx.tenant_id)
+    estate_health = await load_estate_health(
+        db_session,
+        session_ctx.tenant_id,
+        visible=visibility.condition if visibility.hides_nodes else None,
+    )
     node_health = estate_health.by_node.get(node.id)
 
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
@@ -476,7 +500,7 @@ async def _render_node_detail(
     # remove controls' echoed token lines up after the HTMX swap (the
     # cookie-desync class the approvals modal also guards against).
     set_csrf_cookie(response, csrf_token)
-    return response
+    return set_no_store(response)
 
 
 def build_detail_router() -> APIRouter:
@@ -497,13 +521,16 @@ def build_detail_router() -> APIRouter:
         role_probe: OperatorRoleProbe = _resolve_role_probe_dep,
     ) -> HTMLResponse:
         """``GET /ui/topology/node/{node_id}`` -- delegates to the renderer."""
-        return await _render_node_detail(
-            request,
-            node_id,
-            session_ctx=session_ctx,
-            db_session=db_session,
-            role_probe=role_probe,
-        )
+        try:
+            return await _render_node_detail(
+                request,
+                node_id,
+                session_ctx=session_ctx,
+                db_session=db_session,
+                role_probe=role_probe,
+            )
+        except UNREADABLE as exc:
+            return unavailable(request, session_ctx, exc, page=False)
 
     router.add_api_route(
         "/ui/topology/node/{node_id}",
@@ -514,10 +541,16 @@ def build_detail_router() -> APIRouter:
         responses={
             404: {
                 "description": (
-                    "Node id does not exist in this tenant (or exists only "
-                    "for another tenant). Returns the not-found drawer fragment."
+                    "Node id does not exist in this tenant, exists only for "
+                    "another tenant, or is a node the caller may not see. "
+                    "Returns the not-found drawer fragment."
                 ),
                 "content": {"text/html": {}},
+            },
+            503: {
+                "description": (
+                    "The node, or what the caller may see, cannot be read. Nothing is known."
+                ),
             },
         },
     )

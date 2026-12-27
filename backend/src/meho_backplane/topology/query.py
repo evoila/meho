@@ -136,7 +136,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from uuid import UUID
 
 from sqlalchemy import DateTime, bindparam, text
@@ -188,6 +188,9 @@ from meho_backplane.topology.timeline_cursor import (
     decode_timeline_cursor,
     encode_timeline_cursor,
 )
+
+if TYPE_CHECKING:
+    from meho_backplane.topology.visibility import NodeVisibility
 
 
 def _estate_graph_enabled() -> bool:
@@ -2602,6 +2605,7 @@ class TopologyNodeListEntry:
     * ``children_count`` — number of inbound non-soft-deleted edges
       (``graph_edge.to_node_id = node.id AND last_seen IS NOT NULL``).
       The same count :func:`find_dependents` walks. ``0`` for a leaf.
+      Only edges from nodes the caller may see count.
     """
 
     __slots__ = (
@@ -2647,6 +2651,7 @@ async def list_nodes(
     session: AsyncSession,
     tenant_id: UUID,
     *,
+    visibility: NodeVisibility,
     kind: str | None = None,
     name_contains: str | None = None,
     sort: str = "name",
@@ -2671,6 +2676,10 @@ async def list_nodes(
             across tenants" mode by construction. The first SQL WHERE
             clause is always ``graph_node.tenant_id = :tenant_id``;
             no filter combination overrides it.
+        visibility: Which nodes the caller may see
+            (:func:`~meho_backplane.topology.visibility.read_node_visibility`).
+            Mandatory, so no caller can leave the question out. A hidden
+            node is not listed and not counted in ``children_count``.
         kind: Optional exact-match ``graph_node.kind`` filter (any
             kind slug; the vocabulary is open per T1 #2534, with
             :data:`meho_backplane.db.models.WELL_KNOWN_NODE_KINDS` as
@@ -2727,6 +2736,7 @@ async def list_nodes(
     # broader topology package and matches the existing per-helper
     # localisation pattern in this module.
     from sqlalchemy import asc, desc, func, or_, select
+    from sqlalchemy.orm import aliased
 
     from meho_backplane.db.models import GraphEdge, GraphNode
 
@@ -2751,6 +2761,13 @@ async def list_nodes(
                 GraphEdge.discovered_by != "stitcher",
             )
         )
+    if visibility.hides_nodes:
+        child = aliased(GraphNode)
+        children_count_filters.append(
+            GraphEdge.from_node_id.in_(
+                select(child.id).where(child.tenant_id == tenant_id, visibility.condition(child))
+            )
+        )
 
     children_count_subq = (
         select(func.count(GraphEdge.id))
@@ -2769,7 +2786,7 @@ async def list_nodes(
         GraphNode.last_seen,
         GraphNode.discovered_by,
         children_count_subq.label("children_count"),
-    ).where(GraphNode.tenant_id == tenant_id)
+    ).where(GraphNode.tenant_id == tenant_id, visibility.condition())
 
     if not include_soft_deleted:
         stmt = stmt.where(GraphNode.last_seen.is_not(None))

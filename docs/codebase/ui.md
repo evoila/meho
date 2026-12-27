@@ -2957,7 +2957,7 @@ Topology UI), Task [#880](https://github.com/evoila/meho/issues/880)
 | `GET` | `/ui/topology` | Full-page tabular surface. Accepts `?sort=`, `?direction=`, `?kind=`, `?q=` (name substring), and `?view=` (`table` or `graph`). Returns the full page on a normal browser navigation and the `_table_rows.html` fragment when the request carries `HX-Request: true` (HTMX sort / filter swap). |
 | `GET` | `/ui/topology/estate` | The [estate overview](#estate-overview-uitopologyestate). |
 | `GET` | `/ui/topology/links` | The links behind one line of the estate map, with their evidence, as a fragment for `#node-drawer`. `?a=<target id>&b=<target id>` (or `unassigned`) for a line between two targets, `?edge=<edge id>` (up to 100 times) for a line inside a card. Read only. 404 when the caller may see none of them, 503 when they cannot be read. |
-| `GET` | `/ui/topology/node/{node_id}` | Per-node detail drawer fragment. Returns `_drawer.html` on a happy path; `_drawer_not_found.html` with HTTP 404 when the node id is unknown or belongs to another tenant. |
+| `GET` | `/ui/topology/node/{node_id}` | Per-node detail drawer fragment. Returns `_drawer.html` on a happy path; `_drawer_not_found.html` with HTTP 404 when the node id is unknown, belongs to another tenant, or is a node [the caller may not see](#who-sees-which-node). |
 
 These routes need the `operator` role (`require_ui_operator`, the same as
 the REST topology reads). A `read_only` session gets `403 operator_required`.
@@ -3089,6 +3089,32 @@ audit class `audit_query`, the same as their REST routes.
   and the fragment template. Per the
   [HTMX 2 reference](https://htmx.org/reference/#request_headers),
   HTMX sets `HX-Request: true` on every fetch its directives drive.
+
+### Who sees which node
+
+The table and the drawer show only the nodes the caller may see. The rules are
+in `meho_backplane.topology.visibility`; the routes read them through
+`meho_backplane.ui.routes.topology.read_access`.
+
+* Two limits count, and both must allow a target: the bound target view and
+  the read scope of a service login. A signed-in person sees the whole tenant.
+* A node without a target is hidden when the view hides targets, or when the
+  read scope has no `no_target` entry. A node whose `target_id` names no target
+  is hidden from every caller with a limit.
+* A hidden node is not in a row, not in a "Children" count, and not found by
+  `q` or `kind`. The kinds in the filter are a fixed list, so they say nothing
+  about hidden nodes. In the drawer, a hidden node gets the same 404 as an
+  unknown id, and a visible node names no hidden one in its edges or its health.
+* `?view=graph` walks the graph by name and does not know these limits. A
+  caller that has one is sent to the [estate overview](#estate-overview-uitopologyestate)
+  (303, or `HX-Redirect` for htmx).
+* When the view, the scope or the nodes cannot be read, the answer is 503 with
+  `Cache-Control: no-store`: a page that says so, or JSON for a part of a page.
+  It is never an empty table. The log line `ui_topology_read_unavailable` has
+  only the tenant id and the class of the error.
+
+`list_nodes` needs a `visibility` argument, so a new caller cannot leave the
+question out. Tests: `tests/test_ui_topology_table_scope.py`.
 
 ### Cross-tenant isolation
 

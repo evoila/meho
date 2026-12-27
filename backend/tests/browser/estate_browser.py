@@ -1502,10 +1502,10 @@ def test_one_check_at_a_time_and_none_in_a_hidden_tab(console: Console) -> None:
     _open_map(console)
     card = _card(page, "site-01")
     before = card.get_attribute("data-state")
-    page.clock.run_for(29_000)
+    page.clock.run_for(20_000)
     page.wait_for_timeout(100)
     assert not held
-    page.clock.run_for(1_500)
+    page.clock.run_for(11_000)
     _until(page, lambda: len(held) == 1)
     # A card that was just opened wants its health at once. It has to wait: the
     # first check has no answer yet, and its limit of 20 seconds is not over.

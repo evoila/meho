@@ -237,7 +237,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # text, and the similar-entry check on a new knowledge entry.
   TEAM_KNOWLEDGE_RECALL: {{ .Values.config.teamKnowledgeRecall | quote }}
   KB_SIMILAR_CHECK: {{ .Values.config.kbSimilarCheck | quote }}
-  FILE_REF_PARAMS: {{ .Values.config.fileRefParams | quote }}
   # Tool profiles with a connector list. None by default.
   MCP_CONNECTOR_PROFILES: {{ .Values.config.mcpConnectorProfiles | quote }}
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered

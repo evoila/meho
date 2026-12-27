@@ -319,20 +319,10 @@ async def _run_handler() -> tuple[dict[str, Any], AsyncMock]:
 
 
 @pytest.mark.asyncio
-async def test_handler_without_the_switch_answers_as_before() -> None:
-    result, pods = await _run_handler()
-    pods.assert_not_awaited()
-    assert result["rows"] == [node_row(_node("n1")), node_row(_node("idle"))]
-    for row in result["rows"]:
-        assert not set(_NEW_FIELDS) & set(row)
-    jsonschema.validate(result, _node_list_op().response_schema)
-
-
-@pytest.mark.asyncio
-async def test_handler_with_the_switch_adds_the_new_fields(
+async def test_handler_always_adds_the_new_fields_even_with_removed_env_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _switch_on(monkeypatch)
+    monkeypatch.setenv("K8S_NODE_LIST_RESOURCES", "false")
     result, pods = await _run_handler()
     pods.assert_awaited()
     first = result["rows"][0]
@@ -353,21 +343,10 @@ async def _registered_node_list(monkeypatch: pytest.MonkeyPatch) -> dict[str, An
 
 
 @pytest.mark.asyncio
-async def test_register_without_the_switch_keeps_the_old_text(
+async def test_register_always_uses_the_new_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    op = _node_list_op()
-    kwargs = await _registered_node_list(monkeypatch)
-    assert kwargs["description"] == op.description
-    assert kwargs["llm_instructions"] == op.llm_instructions
-    assert kwargs["response_schema"] == op.response_schema
-
-
-@pytest.mark.asyncio
-async def test_register_with_the_switch_uses_the_new_text(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch_on(monkeypatch)
+    monkeypatch.setenv("K8S_NODE_LIST_RESOURCES", "false")
     on = with_node_resources(_node_list_op())
     kwargs = await _registered_node_list(monkeypatch)
     assert kwargs["description"] == on.description
@@ -381,6 +360,5 @@ async def test_register_does_not_need_the_other_settings(
 ) -> None:
     monkeypatch.delenv("KEYCLOAK_ISSUER_URL", raising=False)
     get_settings.cache_clear()
-    _switch_on(monkeypatch)
     kwargs = await _registered_node_list(monkeypatch)
     assert kwargs["description"] == with_node_resources(_node_list_op()).description

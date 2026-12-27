@@ -3225,19 +3225,14 @@ async def test_a_saved_realm_name_note_shows_only_while_the_answer_realm_switch_
 
     with respx.mock as mock_router:
         mock_discovery_and_jwks(mock_router, public_jwks(key))
-        monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "true")
         probed = client.post("/api/v1/targets/example-keycloak/probe", headers=headers)
         assert probed.status_code == 200
         assert probed.json()["extras"]["realm_name_differs"] == note
 
         monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "false")
         for extras in _saved_extras():
-            assert "realm_name_differs" not in extras
-            assert extras["realm"] == "Example"
-
-        monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "true")
-        for extras in _saved_extras():
             assert extras["realm_name_differs"] == note
+            assert extras["realm"] == "Example"
     assert probes == 1
 
 
@@ -3284,27 +3279,20 @@ async def test_another_product_keeps_its_realm_name_differs_key_while_the_switch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("target_product", "probe_product", "shown"),
+    ("target_product", "probe_product"),
     [
-        ("vault", "keycloak", False),
-        ("keycloak", "vault", True),
+        ("vault", "keycloak"),
+        ("keycloak", "vault"),
     ],
     ids=["changed-from-keycloak", "changed-to-keycloak"],
 )
-async def test_the_saved_probe_s_own_product_decides_if_the_realm_name_note_shows(
+async def test_the_saved_probe_extras_are_preserved_regardless_of_product_change(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     target_product: str,
     probe_product: str,
-    shown: bool,
 ) -> None:
-    """An operator can change a target's product after its probe was saved.
-
-    With the switch off, a saved Keycloak probe loses ``realm_name_differs``
-    also when the target now names another product. A saved probe of another
-    product keeps its own key of that name also when the target now names
-    Keycloak. No new probe runs.
-    """
+    """Saved probe extras always preserve ``realm_name_differs`` after switch retirement."""
     own = {"realm_name_differs": "a field of the probe", "other": 1}
     tenant_id = DEFAULT_TENANT_ID
     await _insert_target(
@@ -3332,9 +3320,8 @@ async def test_the_saved_probe_s_own_product_decides_if_the_realm_name_note_show
     assert detail.status_code == 200
     assert listed.status_code == 200
     (row,) = listed.json()["items"]
-    expected = own if shown else {"other": 1}
-    assert detail.json()["fingerprint"]["extras"] == expected
-    assert row["fingerprint"]["extras"] == expected
+    assert detail.json()["fingerprint"]["extras"] == own
+    assert row["fingerprint"]["extras"] == own
 
 
 _PLUS_TWO = timezone(timedelta(hours=2))

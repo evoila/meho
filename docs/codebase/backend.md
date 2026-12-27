@@ -1360,14 +1360,13 @@ agent-facing switch by env name, sorted, with its current value:
   Decide if the setting changes what the AI sees. If yes, mark it and
   put it in the agent-facing group. If no, put it in the other group.
 - The list is not on `meho_status`, `tools/list` or any tool text.
-- Five agent-facing switches are on by default since release 0.50:
+- Four agent-facing switches are on by default since release 0.50:
   `APPROVAL_RETRY_OWN_AUDIT_ROW`, `APPROVAL_SAME_CALL_REUSE`,
-  `EMBEDDING_MODEL_HEALTH_CHECK`,
-  `K8S_APPLY_ONE_APPROVAL_HINT` and `K8S_APPLY_PREVIEW_DRY_RUN`.
-  `/version` lists all five as on. Every other agent-facing switch is off by default. The
-  same test pins them in one set by name (`ON_BY_DEFAULT`).
-  `AUDIT_SECRET_READ_AS` is retired (every audit read always includes
-  `secret_read_as`).
+  `K8S_APPLY_ONE_APPROVAL_HINT` and `K8S_APPLY_PREVIEW_DRY_RUN` (plus
+  `TOPOLOGY_ESTATE_GRAPH`). `/version` lists them as on. Every other
+  agent-facing switch is off by default. The same test pins them in one
+  set by name (`ON_BY_DEFAULT`). `AUDIT_SECRET_READ_AS` and
+  `EMBEDDING_MODEL_HEALTH_CHECK` are retired.
 - Limit: `/version` knows no tenant and no agent definition. Settings
   per tenant (such as a tenant's wiki collection) and settings
   per agent definition (such as `meta_tools`) are not on the list.

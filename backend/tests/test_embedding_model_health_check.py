@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -92,29 +94,12 @@ def _check_names(payload: dict[str, Any]) -> list[str]:
     return [check["name"] for check in payload["readiness"]["checks"]]
 
 
-def test_with_the_switch_off_a_mismatch_leaves_the_meho_status_answer_as_it_was(
+def test_removed_env_false_still_adds_the_embedding_model_item(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
+    """With removed EMBEDDING_MODEL_HEALTH_CHECK=false, mismatch still adds the check."""
     monkeypatch.setenv("EMBEDDING_MODEL_HEALTH_CHECK", "false")
-    get_settings.cache_clear()
-    _store_model(get_settings().retrieval_embedding_model)
-    matching, matching_warnings = _start_and_read_status(capfd)
-
-    _store_model(OTHER_MODEL)
-    mismatch, mismatch_warnings = _start_and_read_status(capfd)
-
-    assert matching_warnings == 0
-    assert mismatch_warnings == 1
-    assert "embedding_model" not in _check_names(mismatch)
-    assert _without_clock(mismatch) == _without_clock(matching)
-
-
-def test_with_the_switch_on_a_mismatch_adds_the_embedding_model_item(
-    monkeypatch: pytest.MonkeyPatch,
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setenv("EMBEDDING_MODEL_HEALTH_CHECK", "true")
     get_settings.cache_clear()
     _store_model(OTHER_MODEL)
 
@@ -130,11 +115,9 @@ def test_with_the_switch_on_a_mismatch_adds_the_embedding_model_item(
     assert "reembed" in items[0]["detail"]
 
 
-def test_with_the_switch_on_matching_models_add_no_item(
-    monkeypatch: pytest.MonkeyPatch,
+def test_matching_models_add_no_item(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("EMBEDDING_MODEL_HEALTH_CHECK", "true")
     get_settings.cache_clear()
     _store_model(get_settings().retrieval_embedding_model)
 
@@ -142,3 +125,20 @@ def test_with_the_switch_on_matching_models_add_no_item(
 
     assert warnings == 0
     assert "embedding_model" not in _check_names(payload)
+
+
+def test_guard_no_file_under_backend_src_names_retired_connector_health_switches() -> None:
+    """No file under backend/src/ may name the four retired switch env vars."""
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    pattern = re.compile(
+        r"\b(K8S_NODE_LIST_RESOURCES|KEYCLOAK_ANSWER_REALM"
+        r"|FILE_REF_PARAMS|EMBEDDING_MODEL_HEALTH_CHECK)\b"
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file() or path.suffix not in {".py", ".txt", ".md", ".json", ".yaml"}:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for match in pattern.findall(text):
+            hits.append(f"{path.relative_to(src_root)}: {match}")
+    assert not hits, f"Retired switch names found in backend/src/: {hits}"

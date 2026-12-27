@@ -745,10 +745,6 @@ config:
   # a new knowledge entry is not written while similar entries exist; the
   # writer gets the list instead. See `docs/codebase/kb.md`.
   kbSimilarCheck: "false"
-  # -- `fileRefParams` is rendered into `FILE_REF_PARAMS`. When `"true"`,
-  # the operation parameters that wait behind this switch show to agents
-  # and people and are accepted. See `docs/codebase/mcp.md`.
-  fileRefParams: "false"
   # -- `mcpConnectorProfiles` is rendered into `MCP_CONNECTOR_PROFILES`: the
   # extra MCP tool profiles as one JSON object, for example
   # `{"k8s": {"tools": "investigate", "connectors": ["kubernetes"]}}`. A

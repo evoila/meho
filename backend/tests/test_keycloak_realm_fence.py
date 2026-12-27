@@ -530,16 +530,14 @@ async def test_each_read_answer_names_the_realm(operator: Operator, op_id: str) 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op_id", _READS)
-async def test_with_the_switch_off_each_read_answer_is_as_before(
+async def test_removed_env_false_still_includes_managed_realm_in_read_answers(
     operator: Operator, op_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with_field = await _read(operator, op_id)
-    monkeypatch.delenv("KEYCLOAK_ANSWER_REALM")
+    monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "false")
     get_settings.cache_clear()
-    assert get_settings().keycloak_answer_realm is False
-    without_field = await _read(operator, op_id)
-    assert REALM_FIELD not in without_field
-    assert {**without_field, REALM_FIELD: _REALM} == with_field
+    answer = await _read(operator, op_id)
+    assert answer[REALM_FIELD] == _REALM
+    assert next(iter(answer)) == REALM_FIELD
 
 
 #: A valid realm name whose field is longer than the size limit (512 bytes) of
@@ -549,14 +547,12 @@ _LONG_REALM = "é" * 100
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("switch_on", [True, False], ids=["switch-on", "switch-off"])
-async def test_a_reduced_list_keeps_the_realm_in_the_summary_only_with_the_switch_on(
-    operator: Operator, switch_on: bool, monkeypatch: pytest.MonkeyPatch
+async def test_a_reduced_list_always_keeps_the_realm_in_the_summary(
+    operator: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The production reducer, not the pass-through one: a long list becomes a summary."""
-    if not switch_on:
-        monkeypatch.delenv("KEYCLOAK_ANSWER_REALM")
-        get_settings.cache_clear()
+    """The production reducer keeps ``managed_realm`` even when removed env is false."""
+    monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "false")
+    get_settings.cache_clear()
     await _use_long_realm()
     users = [{"id": f"u-{i}", "username": f"user-{i}", "enabled": True} for i in range(80)]
     set_default_reducer(JsonFluxReducer(store=MemoryResultStore()))
@@ -572,11 +568,7 @@ async def test_a_reduced_list_keeps_the_realm_in_the_summary_only_with_the_switc
     assert users_route.called
     assert result.handle is not None
     assert result.result["row_count"] == 80
-    if switch_on:
-        assert result.result[REALM_FIELD] == _LONG_REALM
-    else:
-        assert REALM_FIELD not in result.result
-        assert "omitted_scalar_count" not in result.result
+    assert result.result[REALM_FIELD] == _LONG_REALM
 
 
 async def _use_long_realm() -> None:
@@ -589,14 +581,12 @@ async def _use_long_realm() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("switch_on", [True, False], ids=["switch-on", "switch-off"])
-async def test_a_large_realm_answer_keeps_the_realm_only_with_the_switch_on(
-    operator: Operator, switch_on: bool, monkeypatch: pytest.MonkeyPatch
+async def test_a_large_realm_answer_always_keeps_the_realm(
+    operator: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A large answer with no list is stored as a document; its summary keeps the field."""
-    if not switch_on:
-        monkeypatch.delenv("KEYCLOAK_ANSWER_REALM")
-        get_settings.cache_clear()
+    monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "false")
+    get_settings.cache_clear()
     await _use_long_realm()
     body = {"id": "r", "realm": _LONG_REALM, "attributes": {f"k{i}": "v" * 100 for i in range(80)}}
     set_default_reducer(JsonFluxReducer(store=MemoryResultStore()))
@@ -612,11 +602,8 @@ async def test_a_large_realm_answer_keeps_the_realm_only_with_the_switch_on(
     assert result.handle is not None
     assert result.result["result_record"] == "document"
     assert "omitted_scalar_count" not in result.result
-    if switch_on:
-        assert result.result[REALM_FIELD] == _LONG_REALM
-        assert next(iter(result.result)) == REALM_FIELD
-    else:
-        assert REALM_FIELD not in result.result
+    assert result.result[REALM_FIELD] == _LONG_REALM
+    assert next(iter(result.result)) == REALM_FIELD
 
 
 @pytest.mark.asyncio
@@ -742,7 +729,7 @@ async def test_with_the_switch_off_the_texts_an_agent_reads_give_no_new_advice(
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_a_write_answer_is_as_before(
+async def test_write_answer_always_includes_managed_realm_even_with_removed_env_false(
     operator: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "false")
@@ -751,7 +738,7 @@ async def test_with_the_switch_off_a_write_answer_is_as_before(
         mock.post("/admin/realms").respond(201)
         result = await _dispatch(operator, _CREATE, _fenced_params(_CREATE, _REALM), approved=True)
     assert result.status == "ok", result.error
-    assert REALM_FIELD not in result.result
+    assert result.result[REALM_FIELD] == _REALM
 
 
 # ---------------------------------------------------------------------------
@@ -774,12 +761,11 @@ async def test_the_approval_card_of_a_write_shows_the_realm(operator: Operator, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
-async def test_the_approval_tools_give_the_realm_only_with_the_switch_on(
-    operator: Operator, monkeypatch: pytest.MonkeyPatch, on: bool
+async def test_the_approval_tools_always_give_the_realm(
+    operator: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``meho_approvals_get`` and ``meho_approvals_list``; the stored card keeps the realm."""
-    monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "true" if on else "false")
+    """``meho_approvals_get`` and ``meho_approvals_list`` always expose ``target_realm``."""
+    monkeypatch.setenv("KEYCLOAK_ANSWER_REALM", "false")
     get_settings.cache_clear()
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         _mount_token(mock)
@@ -791,13 +777,11 @@ async def test_the_approval_tools_give_the_realm_only_with_the_switch_on(
     got = await _get_handler(operator, {"approval_request_id": str(row.id)})
     listed = await _list_handler(operator, {"status": "pending"})
     for effect in (got["proposed_effect"], listed["items"][0]["proposed_effect"]):
-        assert effect.get("target_realm") == (_REALM if on else None)
-        assert ("target_realm" in effect) is on
-        assert {**effect, "target_realm": _REALM} == {
+        assert effect.get("target_realm") == _REALM
+        assert effect == {
             **without_internal_effect_keys(row.proposed_effect),
             **({"preview": effect["preview"]} if "preview" in effect else {}),
         }
-    # A person reads it in both states; an agent login on REST as in the MCP tools.
     assert _proposed_effect_for(operator, row)["target_realm"] == _REALM
     agent = operator.model_copy(update={"principal_kind": PrincipalKind.AGENT})
-    assert ("target_realm" in _proposed_effect_for(agent, row)) is on
+    assert _proposed_effect_for(agent, row)["target_realm"] == _REALM

@@ -193,13 +193,12 @@ RESULT_QUERY_SHORT: Final = ShortText(
 PREVIEW_OPERATION_SHORT: Final = ShortText(
     description=(
         "Preview an operation WITHOUT running it. Same arguments as "
-        "`call_operation`. Returns the request it would send (`method`, "
-        "`resolved_path`, `query`, redacted body), the risk level "
-        "(`safety_level`, `requires_approval`) and `policy_verdict` for you and "
-        "this target (`auto-execute`, `needs-approval` or `deny`). Nothing is "
-        "sent or written.\n"
-        "Use it to see why a write failed, and to get the `preview_hash` a "
-        "destructive call needs. A typed operation gives "
+        "`call_operation`. Returns request (`method`, `resolved_path`, "
+        "`query`, redacted body), risk (`safety_level`, `requires_approval`) "
+        "and `policy_verdict` (`auto-execute`, `needs-approval`, `deny`). "
+        "Sends nothing.\n"
+        "Shows why a write failed and gives the `preview_hash` destructive "
+        "calls need. A typed operation gives "
         '`status="unavailable"`, except a write or an approval-gated one: '
         '`method="COMPOSITE"` with the redacted params and a `preview_hash`. A write '
         'marked `safe` that needs no approval stays `status="unavailable"`. An '

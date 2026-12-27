@@ -433,7 +433,8 @@ async def test_the_caller_sees_the_reference_on_its_own_request(op_id: str, kc: 
     assert shown is not None
     assert shown["preview"]["client_secret_ref"] == _REF
     assert shown["preview"]["new_values"] == params["representation"]
-    assert {"current_values", "current_values_available", "grant"}.isdisjoint(shown["preview"])
+    assert _VALUE not in repr(shown)
+    assert _OLD_VALUE not in repr(shown)
 
 
 @both_ops

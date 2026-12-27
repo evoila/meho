@@ -13,8 +13,8 @@
 * The sink drops an SSH login this process keeps for a target that another
   server changed, and dials the host the row holds now.
 * What a caller reads about a ``linux:`` side (``preview_operation`` and the
-  MCP approval tools) is behind ``SECRET_MOVE_LINUX_TARGET_CARD``, off by
-  default; the card a person reads always shows it.
+  MCP approval tools) always includes the Linux target card, matching the card
+  a person reads.
 
 The Vault source is faked at the ``_build_client`` seam and the SSH channel
 at ``run_capped``; the targets and the approval rows are real rows.
@@ -404,15 +404,7 @@ async def test_the_sink_drops_a_kept_login_of_a_target_changed_on_another_server
     assert len(wire.commands) == 2
 
 
-# -- what a caller reads (SECRET_MOVE_LINUX_TARGET_CARD) ------------------
-
-
-def _set_switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    if on:
-        monkeypatch.setenv("SECRET_MOVE_LINUX_TARGET_CARD", "true")
-    else:
-        monkeypatch.delenv("SECRET_MOVE_LINUX_TARGET_CARD", raising=False)
-    get_settings.cache_clear()
+# -- what a caller reads (linux: target card always on) ------------------
 
 
 async def _agent_preview() -> dict[str, Any] | None:
@@ -427,38 +419,28 @@ async def _agent_preview() -> dict[str, Any] | None:
     return await build_secret_move_preview(ctx)
 
 
-async def test_with_the_switch_off_the_agent_preview_shows_the_refs_only(
+async def test_the_agent_preview_always_names_the_linux_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _set_switch(monkeypatch, on=False)
-
-    preview = await _agent_preview()
-
-    assert preview is not None
-    assert preview["sink"] == {"kind": "linux", "ref": f"{_ALIAS}/home/app/.config/app/key#app"}
-    assert preview["source"]["target"] == "vault-src"
-
-
-async def test_with_the_switch_on_the_agent_preview_names_the_linux_target(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_switch(monkeypatch, on=True)
+    monkeypatch.setenv("SECRET_MOVE_LINUX_TARGET_CARD", "false")
+    get_settings.cache_clear()
 
     preview = await _agent_preview()
 
     assert preview is not None
     assert preview["sink"]["target"] == _ALIAS
     assert "target_id" not in preview["sink"]  # the agent preview makes no lookup
+    assert preview["source"]["target"] == "vault-src"
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
-async def test_the_approval_tools_show_the_linux_card_only_with_the_switch_on(
-    on: bool, monkeypatch: pytest.MonkeyPatch, ssh: _Ssh
+async def test_the_approval_tools_always_show_the_linux_card(
+    monkeypatch: pytest.MonkeyPatch, ssh: _Ssh
 ) -> None:
     install_fake_client(monkeypatch, secret={"password": _SECRET_VALUE})
     row = await _ask({"from": _SRC, "to": _DST})
     stored = dict(row.proposed_effect)
-    _set_switch(monkeypatch, on=on)
+    monkeypatch.setenv("SECRET_MOVE_LINUX_TARGET_CARD", "false")
+    get_settings.cache_clear()
 
     shown = proposed_effect_for_agent(
         "secret.move",
@@ -469,16 +451,7 @@ async def test_the_approval_tools_show_the_linux_card_only_with_the_switch_on(
     )
 
     assert shown is not None
-    sink = shown["preview"]["sink"]
-    if on:
-        assert shown == without_internal_effect_keys(stored)
-    else:
-        assert sink == {
-            "kind": "linux",
-            "ref": f"{_ALIAS}/home/app/.config/app/key#app",
-            "secret_exists": "not known",
-        }
-        assert shown["preview"]["source"] == stored["preview"]["source"]
+    assert shown == without_internal_effect_keys(stored)
     # The stored card a person reads keeps every field.
     assert stored["preview"]["sink"]["host"] == "host-a.test.invalid"
     assert _card(row)["sink"]["target_id"] == await _target_id("linux-a")

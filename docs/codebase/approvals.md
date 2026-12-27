@@ -67,9 +67,8 @@ Two layers, one source of truth:
   or runner login reads:
   - for `k8s.apply` and for each op that registered a text of what the call
     does (`has_effect_sentence` in `operations/effect_sentence.py`): what the
-    MCP read tools return (`proposed_effect_for_agent`). For an op with a
-    text this is the generic params echo while `PREVIEW_TYPED_WRITES` is
-    off, and the card with the text (`what_it_does`) while it is on;
+    MCP read tools return (`proposed_effect_for_agent`), which always shows
+    the card with the text (`what_it_does`);
   - for every other op: the stored `proposed_effect` without the
     person-only keys (for example `credential_wait`), the internal keys
     and each key whose switch is off (`without_person_only_effect_keys`).

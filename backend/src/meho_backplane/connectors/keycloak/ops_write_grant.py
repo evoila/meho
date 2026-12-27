@@ -37,11 +37,6 @@ When one of them waits for approval, :func:`with_grant_facts` adds a
   of the logins in the group (up to :data:`MEMBER_CAP`). ``None`` when
   they could not be read, or when there are more than the cap. The card
   shows it; an admin may approve a change of a group they are in.
-* ``agent_view``: only in ``master`` or the target's ``admin_realm`` when
-  that realm is not one of MEHO's own login. It holds the facts a caller
-  reads while ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` is off: the facts of a write
-  outside the login realm (:func:`_grant_as_agent_reads`).
-
 The same builder runs again right before the approved change runs, so
 the approval check can compare the ids with the live system. For
 ``keycloak.user.credential.delete`` it also compares the credentials the
@@ -53,7 +48,7 @@ rules that use these facts are in
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from meho_backplane.connectors.keycloak._paths import (
@@ -72,11 +67,9 @@ from meho_backplane.connectors.keycloak.ops_write_grant_platform import (
     group_gives_platform_admin,
 )
 from meho_backplane.connectors.keycloak.ops_write_platform_reach import (
-    REASON_KEYS,
     REASON_LOGIN,
     REASON_LOGIN_UNREAD,
     REASON_UNREAD,
-    agent_cards_on,
     login_has_platform_admin,
     platform_fields,
 )
@@ -86,9 +79,8 @@ from meho_backplane.core.keycloak import ADMIN_GROUPS
 from meho_backplane.operations._preview import (
     PreviewBuilder,
     PreviewContext,
-    register_agent_preview_filter,
 )
-from meho_backplane.operations.grant_approval import HARMLESS_KEYS_ONLY, register_grant_op
+from meho_backplane.operations.grant_approval import register_grant_op
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.keycloak_realm_warnings import (
     backplane_login_realms as _backplane_login_realms,
@@ -153,15 +145,6 @@ _LOGIN_OPS: Final[frozenset[str]] = frozenset(
     {"keycloak.user.update", "keycloak.user.credential.delete", "keycloak.user.reset_password"}
 )
 
-#: The ops whose preview a caller reads without a ``grant`` block while
-#: ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` is off.
-_AGENT_NO_GRANT: Final[frozenset[str]] = frozenset({"keycloak.user.reset_password"})
-
-#: The key of the ``grant`` block with the facts a caller reads while
-#: ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` is off, for a write in ``master`` or in the
-#: target's admin realm that is not one of MEHO's own login.
-_AGENT_VIEW: Final[str] = "agent_view"
-
 #: Why a group or role change needs a platform admin.
 REASON_GROUP_OR_ROLE: Final[str] = (
     "The group or role gives platform admin rights, or lets a login manage the realm."
@@ -178,63 +161,6 @@ def register_grant_ops() -> None:
             bound_ids=_BOUND_IDS.get(op_id),
             bound_ids_missing=ROLE_PARTS_NOT_READ if op_id in _ROLE_OPS else None,
         )
-        register_agent_preview_filter(op_id, _grant_as_agent_reads(op_id))
-
-
-def _agent_grant(grant: Any) -> Any:
-    """The ``grant`` block as a caller reads it while ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` is off.
-
-    No reason, no harmless keys fact, and the ``platform_admin`` fact of
-    the call only: not the one MEHO read from the login of a sign-in
-    change, and not the one of the harmless keys rule.
-    """
-    if not isinstance(grant, dict):
-        return grant
-    shown = dict(grant)
-    shown.pop(HARMLESS_KEYS_ONLY, None)
-    if shown.pop("platform_admin_reason", None) in {REASON_LOGIN, REASON_LOGIN_UNREAD, REASON_KEYS}:
-        shown["platform_admin"] = False
-    return shown
-
-
-def _outside_own_realm(preview: dict[str, Any], view: dict[str, Any]) -> None:
-    """Show *preview* as it is for a write outside the login realm (:data:`_AGENT_VIEW`)."""
-    grant = preview["grant"]
-    if isinstance(grant, dict):
-        grant.update(view, login_realm=False)
-        if "members" in grant:
-            grant["members"] = None
-    if "effective_roles" in preview:
-        preview["effective_roles"] = []
-
-
-def _grant_as_agent_reads(op_id: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """The stored preview of *op_id* as a caller reads it (:func:`_agent_grant`).
-
-    While ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` is off, a write in ``master`` or in
-    the target's admin realm reads as a write outside the login realm
-    (:data:`_AGENT_VIEW`).
-    """
-
-    def _filter(preview: dict[str, Any]) -> dict[str, Any]:
-        if "grant" not in preview:
-            return preview
-        shown = dict(preview)
-        grant = shown["grant"]
-        view = grant.get(_AGENT_VIEW) if isinstance(grant, dict) else None
-        if isinstance(grant, dict) and _AGENT_VIEW in grant:
-            shown["grant"] = {key: value for key, value in grant.items() if key != _AGENT_VIEW}
-        if agent_cards_on():
-            return shown
-        if op_id in _AGENT_NO_GRANT:
-            del shown["grant"]
-            return shown
-        shown["grant"] = _agent_grant(shown["grant"])
-        if isinstance(view, dict):
-            _outside_own_realm(shown, view)
-        return shown
-
-    return _filter
 
 
 def _text(value: Any) -> str | None:
@@ -518,17 +444,12 @@ def with_grant_facts(op_id: str, builder: PreviewBuilder) -> PreviewBuilder:
         preview = await builder(ctx)
         if preview is None:
             return None
-        agent_off = ctx.agent_preview and not agent_cards_on()
-        if agent_off and op_id in _AGENT_NO_GRANT:
-            return preview
-        protected, own = await login_realm_facts(ctx)
-        # The agent's own preview with the switch off: only MEHO's own login realm counts.
-        login_realm = own if agent_off else protected
+        protected, _own = await login_realm_facts(ctx)
+        login_realm = protected
         user_id = await _user_id(ctx, user_params)
         reason, unread = REASON_GROUP_OR_ROLE, REASON_UNREAD
         group_id, platform = await _platform_by_call(op_id, ctx)
-        outside = platform
-        if op_id in _LOGIN_OPS and platform is False and login_realm and not agent_off:
+        if op_id in _LOGIN_OPS and platform is False and login_realm:
             platform = await _login_platform(ctx, user_id)
             reason, unread = REASON_LOGIN, REASON_LOGIN_UNREAD
         if op_id in _ROLE_OPS:
@@ -539,18 +460,12 @@ def with_grant_facts(op_id: str, builder: PreviewBuilder) -> PreviewBuilder:
             "user_id": user_id,
             "group_id": group_id,
             "login_realm": login_realm,
-            **(
-                {"platform_admin": platform}
-                if agent_off
-                else platform_fields(platform, reason, unread)
-            ),
+            **platform_fields(platform, reason, unread),
         }
         if not user_params:
             grant["members"] = (
                 await _members(ctx, group_id) if login_realm and group_id is not None else None
             )
-        if login_realm and not own and not ctx.agent_preview:
-            grant[_AGENT_VIEW] = {"platform_admin": outside}
         preview["grant"] = grant
         return preview
 

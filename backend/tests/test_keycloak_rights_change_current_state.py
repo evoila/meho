@@ -486,13 +486,13 @@ async def test_no_live_connection_says_the_state_is_not_available() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The switch: what the caller sees
+# What the caller sees (always on)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op_id", sorted(current_state.PINNED_STATE_OPS))
-async def test_switch_off_the_agent_preview_has_no_state(
+async def test_the_agent_preview_always_includes_current_state(
     op_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch_off(monkeypatch)
@@ -500,14 +500,13 @@ async def test_switch_off_the_agent_preview_has_no_state(
 
     effect = await _effect(op_id, _connector(_state()), for_agent=True)
 
-    assert key not in effect["preview"]
-    assert f"{key}_available" not in effect["preview"]
-    assert f"{key}_note" not in effect["preview"]
+    assert effect["preview"][f"{key}_available"] is True
+    assert key in effect["preview"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op_id", sorted(current_state.PINNED_STATE_OPS))
-async def test_switch_off_the_person_still_sees_the_state_and_the_mcp_tools_do_not(
+async def test_the_person_and_mcp_tools_both_see_the_current_state(
     op_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch_off(monkeypatch)
@@ -520,8 +519,8 @@ async def test_switch_off_the_person_still_sees_the_state_and_the_mcp_tools_do_n
 
     assert effect["preview"][f"{key}_available"] is True
     assert shown is not None
-    assert key not in shown["preview"]
-    assert f"{key}_available" not in shown["preview"]
+    assert shown["preview"][f"{key}_available"] is True
+    assert shown["preview"][key] == effect["preview"][key]
 
 
 # ---------------------------------------------------------------------------

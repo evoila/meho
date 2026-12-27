@@ -68,6 +68,10 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations._search_call_hints import required_param_names
 from meho_backplane.operations._search_typed_first import TYPED_KINDS
+from meho_backplane.operations.capability_labels import (
+    labelled_operation_ids,
+    stored_capability_labels,
+)
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.operations.switch_params import visible_parameter_schema
 from meho_backplane.retrieval.embedding import get_embedding_service, query_text
@@ -82,6 +86,9 @@ __all__ = [
     "hybrid_search",
     "resolve_group_id",
 ]
+
+#: The score of a hit with a capability label of the query (:func:`_rrf_fuse`).
+_LABEL_SCORE = 3.0 / (RRF_K + 1)
 
 # Raw-SQL twin of :func:`~meho_backplane.operations._lookup.visible_scope_clause`
 # for the PostgreSQL candidate queries below: the tenant's own rows when it
@@ -354,7 +361,20 @@ async def hybrid_search(
 
     *typed_only* (#4712) keeps only typed and multi-step rows as candidates,
     so raw rows cannot push them out.
+
+    A *query* that names a capability label puts the operations with that
+    label first (:mod:`~meho_backplane.operations.capability_labels`).
     """
+    labelled = await labelled_operation_ids(
+        session,
+        tenant_id=tenant_id,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        group_id=group_id,
+        query=query,
+        typed_only=typed_only,
+    )
     conn = await session.connection()
     if conn.dialect.name == "postgresql":
         return await _hybrid_search_pg(
@@ -368,6 +388,7 @@ async def hybrid_search(
             limit=limit,
             keep_best_meaning=keep_best_meaning,
             typed_only=typed_only,
+            labelled=labelled,
         )
     return await _hybrid_search_fallback(
         session,
@@ -380,6 +401,7 @@ async def hybrid_search(
         limit=limit,
         keep_best_meaning=keep_best_meaning,
         typed_only=typed_only,
+        labelled=labelled,
     )
 
 
@@ -395,6 +417,7 @@ async def _hybrid_search_pg(
     limit: int,
     keep_best_meaning: bool,
     typed_only: bool,
+    labelled: Sequence[uuid.UUID],
 ) -> list[OperationSearchHit]:
     """PostgreSQL path -- FTS GIN + exact pgvector distance + RRF fusion.
 
@@ -440,7 +463,13 @@ async def _hybrid_search_pg(
     )
     cosine_rows = cosine_result.all()
 
-    fused = _rrf_fuse(bm25_rows, cosine_rows, limit=limit, keep_best_meaning=keep_best_meaning)
+    fused = _rrf_fuse(
+        bm25_rows,
+        cosine_rows,
+        limit=limit,
+        keep_best_meaning=keep_best_meaning,
+        labelled=labelled,
+    )
     if not fused:
         return []
     return await _hydrate_hits(session, fused, tenant_id=tenant_id)
@@ -458,6 +487,7 @@ async def _hybrid_search_fallback(
     limit: int,
     keep_best_meaning: bool,
     typed_only: bool,
+    labelled: Sequence[uuid.UUID],
 ) -> list[OperationSearchHit]:
     """SQLite (test-only) path -- substring + Python cosine ranking.
 
@@ -518,7 +548,13 @@ async def _hybrid_search_fallback(
             cosine_rows.append(_FallbackRow(row.id, cosine))
     bm25_rows.sort(key=lambda r: r.score, reverse=True)
     cosine_rows.sort(key=lambda r: r.score, reverse=True)
-    fused = _rrf_fuse(bm25_rows, cosine_rows, limit=limit, keep_best_meaning=keep_best_meaning)
+    fused = _rrf_fuse(
+        bm25_rows,
+        cosine_rows,
+        limit=limit,
+        keep_best_meaning=keep_best_meaning,
+        labelled=labelled,
+    )
     if not fused:
         return []
     return await _hydrate_hits(session, fused, tenant_id=tenant_id)
@@ -569,6 +605,7 @@ def _rrf_fuse(
     *,
     limit: int,
     keep_best_meaning: bool = False,
+    labelled: Sequence[uuid.UUID] = (),
 ) -> list[_FusedEntry]:
     """RRF fusion mirroring :func:`~meho_backplane.retrieval.retriever._rrf_fuse`.
 
@@ -580,6 +617,9 @@ def _rrf_fuse(
 
     *keep_best_meaning* appends the entry with the best cosine score when
     the cut to *limit* left it out (:func:`hybrid_search`).
+
+    Each id in *labelled* gets :data:`_LABEL_SCORE`, more than the two other
+    signals can give together, so these rows come first.
     """
     if limit <= 0:
         return []
@@ -596,6 +636,9 @@ def _rrf_fuse(
         entry = entries.setdefault(descriptor_id, _FusedEntry(descriptor_id))
         entry.cosine_score = float(row.score) if row.score is not None else None
         entry.fused_score += 1.0 / (RRF_K + rank)
+    for descriptor_id in labelled:
+        entry = entries.setdefault(descriptor_id, _FusedEntry(descriptor_id))
+        entry.fused_score += _LABEL_SCORE
     ranked = sorted(entries.values(), key=lambda e: e.fused_score, reverse=True)
     kept = ranked[:limit]
     if keep_best_meaning and len(ranked) > limit:
@@ -670,6 +713,7 @@ async def _hydrate_hits(
                     visible_parameter_schema(descriptor.parameter_schema)
                 ),
                 target_required=descriptor_requires_target(descriptor),
+                capability_labels=stored_capability_labels(descriptor.capability_labels),
                 fused_score=entry.fused_score,
                 bm25_score=entry.bm25_score,
                 cosine_score=entry.cosine_score,

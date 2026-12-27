@@ -238,6 +238,10 @@ func printExplain(w io.Writer, a api.PolicyExplainResponse) {
 	if a.Classification != nil {
 		printClassification(w, *a.Classification)
 	}
+	if a.CapabilityLabels != nil && len(*a.CapabilityLabels) > 0 {
+		fmt.Fprintf(w, "Capability labels (for search only, they grant no access): %s\n",
+			sanitize(strings.Join(*a.CapabilityLabels, ", ")))
+	}
 	if a.NotChecked != nil && len(*a.NotChecked) > 0 {
 		names := make([]string, len(*a.NotChecked))
 		for i, n := range *a.NotChecked {

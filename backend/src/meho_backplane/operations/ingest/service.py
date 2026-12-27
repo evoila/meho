@@ -87,6 +87,7 @@ from meho_backplane.db.connector_usage_lock import lock_connector_usage_exclusiv
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
 from meho_backplane.operations.caller_waits import token_call_waits
+from meho_backplane.operations.capability_labels import stored_capability_labels
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.ingest._internals import (
     _UNSET,
@@ -295,6 +296,7 @@ def _review_op(
         category=policy.category if policy else None,
         labels=dict(policy.labels) if policy else {},
         proposal=(proposals or {}).get(op.id),
+        capability_labels=stored_capability_labels(op.capability_labels),
     )
 
 

@@ -152,6 +152,9 @@ class ConnectorReviewOp(BaseModel):
     # The answers a setup file proposed for this operation, not confirmed by
     # anybody here. ``None``: there is no proposal.
     proposal: ConnectorReviewProposal | None = None
+    capability_labels: list[str] = Field(
+        default_factory=list, description="For search only. A label grants no access."
+    )
 
 
 class ConnectorReviewDeleteOp(BaseModel):

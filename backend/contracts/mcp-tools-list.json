@@ -5793,6 +5793,12 @@
                         "null"
                       ]
                     },
+                    "capability_labels": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "category": {
                       "type": [
                         "string",
@@ -5927,6 +5933,12 @@
               },
               "operation": {
                 "properties": {
+                  "capability_labels": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
                   "category": {
                     "type": [
                       "string",

@@ -135,7 +135,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -165,6 +165,7 @@ from meho_backplane.operations.caller_address import (
     has_caller_address,
     raise_for_caller_address,
 )
+from meho_backplane.operations.capability_labels import validate_capability_labels
 from meho_backplane.operations.catalog_release import record_catalog_release
 from meho_backplane.operations.composite_invariant import (
     assert_registered_composites_have_no_ingested_dispatch,
@@ -1701,6 +1702,7 @@ async def register_typed_operation(
     turns_off_safeguard: bool | None = None,
     interrupts_service: bool | None = None,
     level_reason: str | None = None,
+    capability_labels: Sequence[str] = (),
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -1863,6 +1865,11 @@ async def register_typed_operation(
         built-in operation above the table is left out without it
         (:data:`_MARK_FIT_CHECKS`); any other operation may leave it out.
         The warning for a level above the table carries it. Not stored.
+    capability_labels
+        Words that help to find the operation, such as ``infra.vm.list``.
+        For search and display only: they change no decision
+        (:mod:`meho_backplane.operations.capability_labels`). A malformed
+        label raises :class:`ValueError`.
     llm_instructions
         Optional structured agent guidance ("when to call",
         "parameter hints", "output format"). The agent prompt
@@ -1951,6 +1958,7 @@ async def register_typed_operation(
         interrupts_service=interrupts_service,
     )
     validate_level_reason(op_id, level_reason)
+    labels_list = validate_capability_labels(op_id, capability_labels)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     _reject_composite_handler(handler)
     handler_ref = derive_handler_ref(handler)
@@ -2031,6 +2039,7 @@ async def register_typed_operation(
             runs_caller_code=runs_caller_code,
             turns_off_safeguard=turns_off_safeguard,
             interrupts_service=interrupts_service,
+            labels_list=labels_list,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -2067,6 +2076,7 @@ async def register_typed_operation(
             runs_caller_code=runs_caller_code,
             turns_off_safeguard=turns_off_safeguard,
             interrupts_service=interrupts_service,
+            labels_list=labels_list,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -2105,6 +2115,7 @@ async def register_composite_operation(
     turns_off_safeguard: bool | None = None,
     interrupts_service: bool | None = None,
     level_reason: str | None = None,
+    capability_labels: Sequence[str] = (),
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -2169,7 +2180,7 @@ async def register_composite_operation(
         Identical to :func:`register_typed_operation`.
     cannot_be_undone, runs_caller_code, turns_off_safeguard, interrupts_service
         Identical to :func:`register_typed_operation`.
-    level_reason
+    level_reason, capability_labels
         Identical to :func:`register_typed_operation`.
     llm_instructions, custom_description, session, embedding_service
         Identical to :func:`register_typed_operation`.
@@ -2242,6 +2253,7 @@ async def register_composite_operation(
         interrupts_service=interrupts_service,
     )
     validate_level_reason(op_id, level_reason)
+    labels_list = validate_capability_labels(op_id, capability_labels)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     validate_composite_handler_signature(handler)
     handler_ref = derive_handler_ref(handler)
@@ -2322,6 +2334,7 @@ async def register_composite_operation(
             runs_caller_code=runs_caller_code,
             turns_off_safeguard=turns_off_safeguard,
             interrupts_service=interrupts_service,
+            labels_list=labels_list,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -2358,6 +2371,7 @@ async def register_composite_operation(
             runs_caller_code=runs_caller_code,
             turns_off_safeguard=turns_off_safeguard,
             interrupts_service=interrupts_service,
+            labels_list=labels_list,
             llm_instructions=llm_instructions,
             custom_description=custom_description,
             embedding_service=embedding_service,
@@ -2398,6 +2412,7 @@ async def _register_in_session(
     runs_caller_code: bool | None,
     turns_off_safeguard: bool | None,
     interrupts_service: bool | None,
+    labels_list: list[str],
     llm_instructions: dict[str, Any] | None,
     custom_description: str | None,
     embedding_service: EmbeddingService | None,
@@ -2549,6 +2564,8 @@ async def _register_in_session(
         existing.runs_caller_code = runs_caller_code
         existing.turns_off_safeguard = turns_off_safeguard
         existing.interrupts_service = interrupts_service
+        # The labels follow the code too. They are no fact: no rule reads them.
+        existing.capability_labels = labels_list
 
         existing_text = build_embedding_text(
             summary=existing.summary or "",
@@ -2661,6 +2678,7 @@ async def _register_in_session(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        capability_labels=labels_list,
         is_enabled=True,
         embedding=embedding,
         custom_description=custom_description,

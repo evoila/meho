@@ -260,10 +260,10 @@ SEARCH_OPERATIONS_SHORT: Final = ShortText(
     ),
     inputs={
         "connector_id": "`<impl_id>-<version>`.",
-        "query": "Free-form words.",
-        "group": "Optional group key.",
+        "query": "Words, or a label like `infra.vm.list`.",
+        "group": "Group key.",
         "limit": None,
-        "op_id": "Exact-op mode: the call contract of this one operation; other inputs ignored.",
+        "op_id": "Exact-op mode: this operation's call contract; other inputs ignored.",
         "include_scores": "Tenant admins only: add ranking scores.",
     },
 )

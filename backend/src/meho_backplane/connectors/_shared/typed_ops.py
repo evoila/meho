@@ -62,6 +62,8 @@ class TypedOpSpec:
     caller_address: bool | None = None
     #: Why the risk level differs from the one the facts give.
     level_reason: str | None = None
+    #: Words that help to find the operation. For search only: they grant nothing.
+    capability_labels: tuple[str, ...] = ()
 
 
 async def register_typed_op_specs(
@@ -115,6 +117,7 @@ async def register_typed_op_specs(
             credential=op.credential,
             caller_address=op.caller_address,
             level_reason=op.level_reason,
+            capability_labels=op.capability_labels,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

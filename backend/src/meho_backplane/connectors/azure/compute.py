@@ -288,6 +288,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         response_schema=VM_LIST_RESPONSE,
         group_key=GROUP_COMPUTE,
         tags=(*_READ_TAGS, "vm", "virtual-machine", "power-state"),
+        capability_labels=("infra.vm.list",),
         safety_level="safe",
         requires_approval=False,
         effect="read",

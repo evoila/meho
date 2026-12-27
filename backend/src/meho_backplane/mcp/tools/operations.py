@@ -98,6 +98,7 @@ from meho_backplane.mcp.tools._operation_recall import (
 from meho_backplane.mcp.tools._preview_typed_writes_text import preview_tool_for_settings
 from meho_backplane.mcp.tools._search_call_hints_schema import (
     CALL_HINT_PROPERTIES,
+    CAPABILITY_LABELS_PROPERTY,
     call_hints_schema_for_settings,
 )
 from meho_backplane.mcp.tools._search_classification import (
@@ -538,6 +539,7 @@ _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
                     "requires_approval": {"type": "boolean"},
                     **CLASSIFICATION_PROPERTIES,
                     **CALL_HINT_PROPERTIES,
+                    **CAPABILITY_LABELS_PROPERTY,
                     "fused_score": {"type": "number"},
                     "bm25_score": {"type": ["number", "null"]},
                     "cosine_score": {"type": ["number", "null"]},
@@ -606,6 +608,7 @@ _SEARCH_EXACT_OP_OUTPUT_SCHEMA: dict[str, Any] = {
                 "safety_level": _SAFETY_LEVEL_SCHEMA,
                 "requires_approval": {"type": "boolean"},
                 **CLASSIFICATION_PROPERTIES,
+                **CAPABILITY_LABELS_PROPERTY,
                 "parameter_schema": {"type": "object"},
                 "examples": {
                     "type": "array",
@@ -713,7 +716,10 @@ register_mcp_tool(
                 },
                 "query": {
                     "type": "string",
-                    "description": "Free-form BM25 + semantic query.",
+                    "description": (
+                        "Free-form BM25 + semantic query, or a capability label "
+                        "such as `infra.vm.list`."
+                    ),
                     "minLength": 1,
                 },
                 "group": {

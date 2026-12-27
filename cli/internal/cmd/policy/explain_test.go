@@ -248,3 +248,16 @@ func TestExplainRefusesBadFlagsBeforeCalling(t *testing.T) {
 		}
 	}
 }
+
+func TestExplainPrintsTheCapabilityLabelsAndThatTheyGrantNothing(t *testing.T) {
+	answer := `{"status":"ok","answer":"run","capability_labels":["infra.vm.list"]}`
+	srv := server(t, 200, answer, &seen{})
+	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("explain: %v; stderr=%s", err, stderr)
+	}
+	want := "Capability labels (for search only, they grant no access): infra.vm.list"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+}

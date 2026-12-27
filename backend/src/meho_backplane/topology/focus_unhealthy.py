@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Only the nodes with a failure, and what each of them is on.
+"""Only the nodes that need a look, and what each of them is on.
 
-A node is listed when its own sensors say ``critical`` or ``warning`` (a check
-calls this ``degraded``), or when such a failure reaches it from something it
-depends on. The rules are those of
+A node is listed when
+
+* its own sensors say ``critical`` or ``warning`` (a check calls this
+  ``degraded``);
+* such a failure reaches it from something it depends on;
+* it has a sensor, but none with an answer that still counts: late, paused,
+  skipped or without a result. Its ``status`` is ``unknown``.
+
+The rules are those of
 :func:`~meho_backplane.topology.health.load_estate_health`, so every view says
 the same.
 
@@ -15,12 +21,12 @@ runs on or depends on, one hop far, and the nodes at the end of them.
 from without the rest of the graph.
 
 **"Nothing is wrong" and "nobody can tell"** are two answers. ``sensor_health``
-says which one it is: an empty list with ``unavailable`` means that no sensor
-gave an answer.
+says which one it is: an empty list with ``unavailable`` means that no node
+has a sensor.
 
 **Limits.** The counts are always exact. At most
 :data:`MAX_UNHEALTHY_NODES` nodes are listed: own failures first, then the
-worst, then by name.
+worst, then by name. The nodes without an answer come after all failures.
 
 **Left out:** what :mod:`~meho_backplane.topology.focus` leaves out. A failure
 of a node that the caller may not see is not counted, also not where it would
@@ -74,7 +80,7 @@ __all__ = [
     "read_unhealthy",
 ]
 
-#: Most nodes with a failure in one answer, without the context nodes.
+#: Most listed nodes in one answer, without the context nodes.
 MAX_UNHEALTHY_NODES: Final[int] = 250
 
 #: Whether the sensors can say what is wrong:
@@ -87,7 +93,7 @@ SensorHealth = Literal["available", "partial", "unavailable"]
 
 #: Why ``complete`` is false:
 #:
-#: * ``node_limit`` -- more than :data:`MAX_UNHEALTHY_NODES` nodes have a failure.
+#: * ``node_limit`` -- more than :data:`MAX_UNHEALTHY_NODES` nodes need a look.
 #: * ``edge_limit`` -- the listed nodes have more edges than one answer holds.
 #: * ``time_limit`` -- the database took too long to read the edges.
 UnhealthyLimit = Literal["node_limit", "edge_limit", "time_limit"]
@@ -100,7 +106,7 @@ class TopologyHealthUnavailableError(RuntimeError):
 
 
 class UnhealthyCounts(_Answer):
-    """All nodes with a failure, also those that are not listed. Each counts once."""
+    """All nodes that need a look, also those that are not listed."""
 
     critical: int = Field(description="Nodes whose own sensors say critical.")
     warning: int = Field(description="Nodes whose own sensors say warning.")
@@ -115,7 +121,7 @@ class UnhealthyCounts(_Answer):
 
 
 class UnhealthyNode(_Answer):
-    """A node with a failure, or one that such a node is on."""
+    """A node that needs a look, or one that such a node is on."""
 
     id: uuid.UUID
     kind: str
@@ -126,9 +132,12 @@ class UnhealthyNode(_Answer):
     impact: Literal["critical", "warning"] | None = Field(
         description="The worst failure that reaches the node from what it depends on."
     )
+    impact_from: list[str] = Field(
+        description="Names of the failing nodes that reach it, at most five."
+    )
     context: bool = Field(
         description="True when the node is here only because a listed node is on it. Its "
-        "`status` can still be a failure when `limit_reason` is `node_limit`."
+        "`status` can still need a look when `limit_reason` is `node_limit`."
     )
 
 
@@ -138,13 +147,14 @@ class FocusUnhealthy(_Answer):
     mode: Literal["unhealthy"]
     sensor_health: SensorHealth = Field(
         description="Whether the sensors can tell. With `unavailable` an empty list does "
-        "not mean that all is well."
+        "not mean that all is well: no node has a sensor."
     )
     counts: UnhealthyCounts
     complete: bool = Field(description="True when nothing is left out of the lists.")
     limit_reason: UnhealthyLimit | None = Field(description="Why `complete` is false.")
     nodes: list[UnhealthyNode] = Field(
-        description="Own failures first, then the worst, then by name. Context nodes last."
+        description="Own failures first, then nodes that a failure reaches, then nodes "
+        "whose sensors give no answer. Critical before warning, then by name. Context nodes last."
     )
     edges: list[FocusEdge] = Field(
         description="What each listed node is in, runs on or depends on. `from` depends on `to`."
@@ -160,7 +170,7 @@ class _Found:
 
 
 async def read_unhealthy(operator: Operator, *, now: datetime | None = None) -> FocusUnhealthy:
-    """The nodes of the tenant with a failure that *operator* may see.
+    """The nodes of the tenant that need a look and that *operator* may see.
 
     Raises :class:`TopologyHealthUnavailableError` when the sensor health cannot
     be read, and :class:`~meho_backplane.targets.caller_view.NoTargetViewError`
@@ -196,6 +206,7 @@ async def read_unhealthy(operator: Operator, *, now: datetime | None = None) -> 
             target_name=labels.get(node.target_id) if node.target_id else None,
             status=own.status,
             impact=_impact(own),
+            impact_from=own.propagated_from if _impact(own) else [],
             context=node.id not in listed,
         )
 
@@ -234,18 +245,20 @@ def _impact(health: NodeHealth) -> Literal["critical", "warning"] | None:
     return "warning" if health.propagated_state == "warning" else None
 
 
-def _rank(health: NodeHealth) -> tuple[bool, bool]:
-    """Own failures first, then critical before warning."""
-    own = health.status in _FAILING
-    return not own, (health.status if own else _impact(health)) != "critical"
+def _rank(health: NodeHealth) -> tuple[int, bool]:
+    """Own failures first, no answer last; critical before warning."""
+    if health.status in _FAILING:
+        return 0, health.status != "critical"
+    impact = _impact(health)
+    return (1, impact != "critical") if impact else (2, False)
 
 
 async def _load_failing(read: FocusRead, health: EstateHealth) -> list[_Found]:
-    """Every node with a failure, the most important first."""
+    """Every node that needs a look, the most important first."""
     ids = {
         node_id
         for node_id, node in health.by_node.items()
-        if node.status in _FAILING or _impact(node)
+        if node.status in (*_FAILING, "unknown") or _impact(node)
     }
     found: list[_Found] = []
     for chunk in chunked(ids):

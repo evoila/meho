@@ -27,6 +27,8 @@ from meho_backplane.db.models import GraphNode, ServicePrincipalReadScope, Targe
 from meho_backplane.topology import overview as overview_module
 from meho_backplane.topology.drift import DriftReport, NodeDrift
 from meho_backplane.topology.estate_status import DiscoveryStatus, HealthCounts
+from meho_backplane.topology.focus import MAX_FOCUS_HOPS
+from meho_backplane.topology.focus_path import MAX_PATH_HOPS
 from meho_backplane.ui.routes.topology import estate as estate_route
 from tests import test_ui_topology_overview as overview_tests
 from tests.test_ui_operator_read_floor import _client
@@ -85,6 +87,23 @@ def test_nothing_but_names_and_counts_leaves_meho(two_tenants: None) -> None:
     html = _get(_TENANT_A).text
     assert _SECRET not in html
     assert "example.test" not in html
+
+
+def test_the_focused_views_start_hidden_and_offer_only_steps_the_server_takes(
+    two_tenants: None,
+) -> None:
+    html = _get(_TENANT_A).text
+    modes = re.findall(r'data-mode="(.*?)"', html)
+    assert modes == ["impact", "root-cause", "path", "unhealthy"]
+    # Without the script the buttons and the second map would do nothing.
+    for name in ("estate-modes", "estate-focus"):
+        (tag,) = re.findall(rf'<\w+[^>]* id="{name}"[^>]*>|<\w+ id="{name}"[^>]*>', html)
+        assert " hidden" in tag
+    for name, most in (("hops", MAX_FOCUS_HOPS), ("path", MAX_PATH_HOPS)):
+        choices = html.split(f'id="estate-focus-{name}"')[1].split("</select>")[0]
+        values = [int(value) for value in re.findall(r'<option value="(\d+)"', choices)]
+        assert (min(values) >= 1, max(values)) == (True, most)
+        assert choices.count("selected") == 1
 
 
 def test_a_card_names_the_own_node_of_its_target(two_tenants: None) -> None:
@@ -266,9 +285,14 @@ def test_a_failed_read_is_503_without_any_number(
 
 def test_nothing_on_the_map_changes_data(two_tenants: None) -> None:
     html = _get(_TENANT_A).text
-    canvas = html.split('id="estate-view"')[1].split('id="node-drawer"')[0]
-    for word in ("<form", "<input", "contenteditable", "draggable", "hx-", "onclick"):
-        assert word not in canvas
+    maps = html.split('id="estate-view"')[1].split('id="node-drawer"')[0]
+    whole, focused = maps.split('id="estate-focus"')
+    for word in ("<form", "contenteditable", "draggable", "hx-", "onclick"):
+        assert word not in maps
+    assert "<input" not in whole
+    # The focused views have the two fields that find an asset, and no other.
+    assert re.findall(r'<input\s+type="(.*?)"', focused) == ["search", "search"]
+    assert focused.count("<input") == 2
 
 
 # ---- the words on a card ---------------------------------------------------

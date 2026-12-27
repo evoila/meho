@@ -576,6 +576,14 @@ const (
 	FocusPathStatusNoPath       FocusPathStatus = "no_path"
 )
 
+// Defines values for FocusPathEdgeRelationClass.
+const (
+	FocusPathEdgeRelationClassContainment FocusPathEdgeRelationClass = "containment"
+	FocusPathEdgeRelationClassDependency  FocusPathEdgeRelationClass = "dependency"
+	FocusPathEdgeRelationClassPlacement   FocusPathEdgeRelationClass = "placement"
+	FocusPathEdgeRelationClassUnknown     FocusPathEdgeRelationClass = "unknown"
+)
+
 // Defines values for FocusSideLimitReason.
 const (
 	FocusSideLimitReasonEdgeLimit FocusSideLimitReason = "edge_limit"
@@ -7783,8 +7791,10 @@ type FocusNode struct {
 // FocusPath The shortest connection between two nodes, or why there is none to show.
 type FocusPath struct {
 	// Edges In the order of the path. `from` depends on `to`, so an edge can point against the direction of the path.
-	Edges      []FocusEdge        `json:"edges"`
-	FromNodeId openapi_types.UUID `json:"from_node_id"`
+	Edges []FocusPathEdge `json:"edges"`
+
+	// FromNode One node on the path.
+	FromNode FocusPathNode `json:"from_node"`
 
 	// LimitReason Which limit stopped the search. Set only with `limit_reached`.
 	LimitReason *FocusPathLimitReason `json:"limit_reason"`
@@ -7798,8 +7808,10 @@ type FocusPath struct {
 	Relations *[]string `json:"relations"`
 
 	// Status `no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell.
-	Status   FocusPathStatus    `json:"status"`
-	ToNodeId openapi_types.UUID `json:"to_node_id"`
+	Status FocusPathStatus `json:"status"`
+
+	// ToNode One node on the path.
+	ToNode FocusPathNode `json:"to_node"`
 
 	// TotalHops Edges on the path. Set only with `found`.
 	TotalHops *int `json:"total_hops"`
@@ -7810,6 +7822,20 @@ type FocusPathLimitReason string
 
 // FocusPathStatus `no_path` means that no connection exists in the live graph that the caller may see. `limit_reached` means that the search stopped before it could tell.
 type FocusPathStatus string
+
+// FocusPathEdge One step of the path.
+type FocusPathEdge struct {
+	// Explanation The edge as a sentence. It starts with the node that depends on the other one, so it can go against the direction of the path.
+	Explanation   string                     `json:"explanation"`
+	FromNodeId    openapi_types.UUID         `json:"from_node_id"`
+	Id            openapi_types.UUID         `json:"id"`
+	Kind          string                     `json:"kind"`
+	RelationClass FocusPathEdgeRelationClass `json:"relation_class"`
+	ToNodeId      openapi_types.UUID         `json:"to_node_id"`
+}
+
+// FocusPathEdgeRelationClass defines model for FocusPathEdge.RelationClass.
+type FocusPathEdgeRelationClass string
 
 // FocusPathNode One node on the path.
 type FocusPathNode struct {
@@ -7855,7 +7881,7 @@ type FocusUnhealthy struct {
 	// Complete True when nothing is left out of the lists.
 	Complete bool `json:"complete"`
 
-	// Counts All nodes with a failure, also those that are not listed. Each counts once.
+	// Counts All nodes that need a look, also those that are not listed.
 	Counts UnhealthyCounts `json:"counts"`
 
 	// Edges What each listed node is in, runs on or depends on. `from` depends on `to`.
@@ -7865,17 +7891,17 @@ type FocusUnhealthy struct {
 	LimitReason *FocusUnhealthyLimitReason `json:"limit_reason"`
 	Mode        string                     `json:"mode"`
 
-	// Nodes Own failures first, then the worst, then by name. Context nodes last.
+	// Nodes Own failures first, then nodes that a failure reaches, then nodes whose sensors give no answer. Critical before warning, then by name. Context nodes last.
 	Nodes []UnhealthyNode `json:"nodes"`
 
-	// SensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well.
+	// SensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well: no node has a sensor.
 	SensorHealth FocusUnhealthySensorHealth `json:"sensor_health"`
 }
 
 // FocusUnhealthyLimitReason Why `complete` is false.
 type FocusUnhealthyLimitReason string
 
-// FocusUnhealthySensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well.
+// FocusUnhealthySensorHealth Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well: no node has a sensor.
 type FocusUnhealthySensorHealth string
 
 // ForkInfo Surfaced by “meho_runbook_edit_template“ when editing a published template forks.
@@ -14922,7 +14948,7 @@ type UnblockResponse struct {
 	Sub     string `json:"sub"`
 }
 
-// UnhealthyCounts All nodes with a failure, also those that are not listed. Each counts once.
+// UnhealthyCounts All nodes that need a look, also those that are not listed.
 type UnhealthyCounts struct {
 	// Critical Nodes whose own sensors say critical.
 	Critical int `json:"critical"`
@@ -14943,16 +14969,19 @@ type UnhealthyCounts struct {
 	Warning int `json:"warning"`
 }
 
-// UnhealthyNode A node with a failure, or one that such a node is on.
+// UnhealthyNode A node that needs a look, or one that such a node is on.
 type UnhealthyNode struct {
-	// Context True when the node is here only because a listed node is on it. Its `status` can still be a failure when `limit_reason` is `node_limit`.
+	// Context True when the node is here only because a listed node is on it. Its `status` can still need a look when `limit_reason` is `node_limit`.
 	Context bool               `json:"context"`
 	Id      openapi_types.UUID `json:"id"`
 
 	// Impact The worst failure that reaches the node from what it depends on.
 	Impact *UnhealthyNodeImpact `json:"impact"`
-	Kind   string               `json:"kind"`
-	Name   string               `json:"name"`
+
+	// ImpactFrom Names of the failing nodes that reach it, at most five.
+	ImpactFrom []string `json:"impact_from"`
+	Kind       string   `json:"kind"`
+	Name       string   `json:"name"`
 
 	// Status What the node's own sensors say.
 	Status UnhealthyNodeStatus `json:"status"`

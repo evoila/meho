@@ -13,6 +13,8 @@
 //     the links behind a line. topology-estate-details.js fills the panel;
 //   * opens the branch down to a node that the person searched, or that the
 //     address names (?selected=). Back and Forward follow the address;
+//   * changes to a focused view of one part of the estate and back
+//     (topology-estate-focus.js). The map stays as it was meanwhile;
 //   * keeps the health on the cards up to date (topology-estate-live.js), and
 //     draws the map again when the person presses "Apply changes";
 //   * zooms. Moving around is the browser's own scrolling, so the keyboard
@@ -22,8 +24,18 @@
 // as text (textContent), never as HTML.
 
 import { closeDetails, loadDetails, sayInDetails } from "./topology-estate-details.js";
+import {
+  button,
+  cardSize,
+  drawLines,
+  LAYERED,
+  markLines,
+  putAt,
+  setUpZoom,
+} from "./topology-estate-draw.js";
 import { setUpFind } from "./topology-estate-find.js";
-import { LIVE_ROOM, startLive } from "./topology-estate-live.js";
+import { readFocus, setUpFocus, writeFocus } from "./topology-estate-focus.js";
+import { startLive } from "./topology-estate-live.js";
 import { NotFound, readJson } from "./topology-estate-read.js";
 import { askWorker, stopWorker } from "./topology-estate-worker.js";
 
@@ -34,8 +46,7 @@ const MAX_NODES = 500;
 const MAX_LINES = 500;
 // Most links that one request for details names.
 const MAX_NAMED_LINKS = 100;
-const ZOOM = { min: 0.25, max: 2, step: 1.25, firstMin: 0.8 };
-const SVG = "http://www.w3.org/2000/svg";
+const FIRST_ZOOM = 0.8; // the smallest one the map starts with
 const UNASSIGNED = "unassigned"; // the group of the nodes without a target
 
 // Why a node is not inside its parent. MEHO shows it one level up instead.
@@ -45,14 +56,6 @@ const PARENT_NOTES = {
   many: "Is inside more than one node",
   loop: "Its parents form a loop",
   missing: "Its parent is not known",
-};
-
-// The same input always gives the same places.
-const LAYERED = {
-  "elk.algorithm": "layered",
-  "elk.direction": "RIGHT",
-  "elk.edgeRouting": "ORTHOGONAL",
-  "elk.randomSeed": "1",
 };
 
 const canvas = document.getElementById("estate-canvas");
@@ -75,7 +78,7 @@ function start() {
   // Fixed now: the details panel makes the map narrower later, and that must
   // not move the cards.
   const mapRatio = view.clientWidth / Math.max(window.innerHeight * 0.7, 1);
-  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const zoom = setUpZoom(canvas, view, zoomButtons);
 
   // What the details panel shows: the id of a node or of a target without a
   // node, or the query for the links of a line.
@@ -176,15 +179,6 @@ function start() {
   function line(text) {
     const element = document.createElement("p");
     element.textContent = text;
-    return element;
-  }
-
-  // `content` is a text, or elements that are on the page already.
-  function button(content, onClick) {
-    const element = document.createElement("button");
-    element.type = "button";
-    element.append(...[content].flat());
-    element.addEventListener("click", onClick);
     return element;
   }
 
@@ -430,19 +424,8 @@ function start() {
   }
 
   function toElk(box, inner) {
-    const { element, head } = box;
-    // The head has a fixed width, so its size does not depend on what is
-    // inside the card or on what was open before.
-    box.border = { x: element.clientLeft, y: element.clientTop };
-    const width = head.offsetWidth + element.offsetWidth - element.clientWidth;
-    // The health changes later and can then need more lines. The room for them
-    // is there from the start, so no card moves or covers another one.
-    const longest = LIVE_ROOM[box.parent ? "node" : "target"] * rem;
-    const height =
-      head.offsetHeight +
-      Math.max(0, longest - box.live.offsetHeight) +
-      element.offsetHeight -
-      element.clientHeight;
+    box.border = { x: box.element.clientLeft, y: box.element.clientTop };
+    const { width, height } = cardSize(box, box.parent ? "node" : "target");
     const node = { id: box.id, width, height };
     if (!box.children.size) return node;
     return {
@@ -501,51 +484,6 @@ function start() {
     return graph;
   }
 
-  function putAt(element, place, border = { x: 0, y: 0 }) {
-    if (!Number.isFinite(place?.x) || !Number.isFinite(place.y)) {
-      throw new Error("the layout has no place");
-    }
-    element.style.left = `${place.x - border.x}px`;
-    element.style.top = `${place.y - border.y}px`;
-  }
-
-  function markLine(element) {
-    element.toggleAttribute("data-picked", element.dataset.links === pickedLinks);
-  }
-
-  // `lines` says for each of `edges` what its line stands for.
-  function drawLines(drawing, edges, lines, border = { x: 0, y: 0 }) {
-    const drawn = edges.map((edge, i) => {
-      const parts = edge.sections.map((section) => {
-        const points = [section.startPoint, ...(section.bendPoints || []), section.endPoint];
-        return "M" + points.map(({ x, y }) => `${x - border.x},${y - border.y}`).join("L");
-      });
-      const { query, label } = lines[i];
-      const element = document.createElementNS(SVG, "g");
-      element.setAttribute("class", "estate-line");
-      element.setAttribute("role", "button");
-      element.setAttribute("tabindex", "0");
-      element.setAttribute("aria-label", label);
-      element.dataset.links = query;
-      // The line a person sees, and a wide one that is easy to hit.
-      for (const part of ["ink", "hit"]) {
-        const path = document.createElementNS(SVG, "path");
-        path.setAttribute("class", `estate-line__${part}`);
-        path.setAttribute("d", parts.join(""));
-        element.append(path);
-      }
-      element.addEventListener("click", () => pickLinks(query));
-      element.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault(); // Space would scroll the map
-        pickLinks(query);
-      });
-      markLine(element);
-      return element;
-    });
-    drawing.replaceChildren(...drawn);
-  }
-
   function drawBoxes(boxes, laidOut, border) {
     const places = new Map(laidOut.children.map((child) => [child.id, child]));
     for (const box of boxes) {
@@ -557,36 +495,24 @@ function start() {
       box.element.style.height = `${place.height}px`;
       if (!full) continue;
       drawBoxes(box.children.values(), place, box.border);
-      drawLines(box.lines, place.edges || [], box.drawn.map(lineBetweenCards), box.border);
+      drawLines(box.lines, place.edges || [], box.drawn.map(lineBetweenCards), pickLinks, box.border);
     }
   }
 
   function draw(laidOut) {
     drawBoxes(targets, laidOut);
     links.forEach((link, i) => putAt(link, laidOut.edges[i].labels[0]));
-    drawLines(lines, laidOut.edges, links.map(lineBetweenTargets));
+    drawLines(lines, laidOut.edges, links.map(lineBetweenTargets), pickLinks);
+    markLines(canvas, pickedLinks);
     canvas.style.width = `${laidOut.width}px`;
     canvas.style.height = `${laidOut.height}px`;
   }
 
-  let zoom = 1;
   let newest = 0;
   let failed = false;
-
-  function setZoom(value) {
-    zoom = Math.min(ZOOM.max, Math.max(ZOOM.min, value));
-    // Not the CSS "zoom": with that a text can wrap differently at each zoom,
-    // so the places would change, and every change costs a whole new page layout.
-    canvas.style.transform = `scale(${zoom})`;
-    // The room it takes when it scrolls. A transform does not change that.
-    canvas.style.marginBottom = `${parseFloat(canvas.style.height) * (zoom - 1)}px`;
-    canvas.style.marginRight = `${parseFloat(canvas.style.width) * (zoom - 1)}px`;
-  }
-
-  function fit(least) {
-    const width = parseFloat(canvas.style.width);
-    setZoom(Math.max(least, Math.min(1, (view.clientWidth - 2) / width)));
-  }
+  // The map is hidden while a focused view is open, and hidden cards have no
+  // size. So a layout waits until the map is there again.
+  let late = true;
 
   // Scrolls no further than needed to show the end of a card, and never its
   // start out of view.
@@ -603,6 +529,8 @@ function start() {
   // on the screen when its inside fits there, and the others move around it.
   async function layOut(kept) {
     if (failed) return;
+    late = view.hidden;
+    if (late) return;
     const mine = ++newest;
     const first = !canvas.classList.contains("estate-canvas--map");
     canvas.dataset.layout = "working";
@@ -611,12 +539,14 @@ function start() {
       if (mine !== newest) return;
       const laidOut = await askWorker(toGraph());
       if (mine !== newest) return; // a card changed since; the next answer counts
+      late = view.hidden;
+      if (late) return;
       const before = kept && kept.getBoundingClientRect();
       draw(laidOut);
       showAsMap(true);
-      setZoom(zoom);
+      zoom.set(zoom.value);
       if (first) {
-        fit(ZOOM.firstMin);
+        zoom.fit(FIRST_ZOOM);
         // Start in the middle: the corners of a layout are often empty.
         view.scrollLeft = (view.scrollWidth - view.clientWidth) / 2;
         view.scrollTop = (view.scrollHeight - view.clientHeight) / 2;
@@ -631,6 +561,8 @@ function start() {
       canvas.dataset.layout = "done";
     } catch {
       if (failed) return;
+      late = view.hidden;
+      if (late) return;
       failed = true;
       stopWorker(new Error("stopped"));
       showAsMap(false);
@@ -648,13 +580,6 @@ function start() {
     await layOut();
     // The button went away, so the focus moves on.
     (failed ? again : view).focus({ preventScroll: true });
-  });
-
-  zoomButtons.addEventListener("click", (event) => {
-    const pressed = event.target.closest("[data-zoom]");
-    if (!pressed) return;
-    if (pressed.dataset.zoom === "fit") fit(ZOOM.min);
-    else setZoom(pressed.dataset.zoom === "in" ? zoom * ZOOM.step : zoom / ZOOM.step);
   });
 
   // ---- what is picked: a card, or the links of a line --------------------
@@ -682,13 +607,16 @@ function start() {
     picked = id;
     pickedLinks = query;
     mark(element);
-    canvas.querySelectorAll(".estate-line").forEach(markLine);
+    markLines(canvas, query);
+    focus.mark(id, query);
   }
 
   // The address has the picked card, so it can be shared. The links of a line
   // can be a hundred ids, so they are only in the history of this browser.
-  function setAddress(id, query) {
+  // `want` changes the view too: a focused one, or null for the map.
+  function setAddress(id, query, want) {
     const url = new URL(window.location.href);
+    if (want !== undefined) writeFocus(url, want);
     if (id) url.searchParams.set("selected", id);
     else url.searchParams.delete("selected");
     if (url.href !== window.location.href || (window.history.state?.links ?? null) !== query) {
@@ -719,6 +647,15 @@ function start() {
       );
     }
     showNextToDetails(box.head);
+  }
+
+  // A node of a focused view.
+  async function showNode(id) {
+    if (!window.mehoTopology.NODE_ID.test(id)) return sayNotFound();
+    setPicked(id, null, null);
+    if (await loadDetails("/ui/topology/node/" + encodeURIComponent(id))) {
+      document.getElementById("node-drawer").scrollIntoView({ block: "nearest" });
+    }
   }
 
   // The details take room from the map, or stand under it on a small screen.
@@ -851,9 +788,18 @@ function start() {
     find.setText(searchParams.get("q") || "");
     const selected = searchParams.get("selected");
     const query = window.history.state?.links;
+    const focused = focus.follow(searchParams);
+    if (!focused) {
+      const mine = turn;
+      await ready;
+      if (turn !== mine) return;
+    }
     if (query) {
       pickNothing();
       await showLinks(query);
+    } else if (selected && focused) {
+      stopLooking();
+      await showNode(selected.toLowerCase());
     } else if (selected) {
       await reveal(selected.toLowerCase());
     } else {
@@ -877,9 +823,67 @@ function start() {
   });
 
   function goTo(id) {
-    setAddress(id, null);
-    reveal(id);
+    if (focus.has(id)) {
+      stopLooking();
+      setAddress(id, null);
+      showNode(id);
+    } else if (focus.current) {
+      setAddress(id, null, null); // the map has it
+      followAddress();
+    } else {
+      setAddress(id, null);
+      reveal(id);
+    }
   }
+
+  // ---- a focused view instead of the map ---------------------------------
+
+  let place = { left: 0, top: 0 }; // where the map was scrolled to
+
+  function showMap(on, takeFocus) {
+    if (on === !view.hidden) return;
+    if (!on) place = { left: view.scrollLeft, top: view.scrollTop };
+    view.hidden = !on;
+    for (const element of [zoomButtons, message, again]) element.classList.toggle("hidden", !on);
+    if (!on) return;
+    view.scrollTo(place.left, place.top);
+    if (takeFocus) view.focus({ preventScroll: true });
+    if (late) ready = drawMap();
+  }
+
+  function goFocus(want) {
+    stopLooking();
+    setAddress(picked, pickedLinks, want);
+    followAddress();
+  }
+
+  const focus = setUpFocus({
+    go: goFocus,
+    showMap,
+    // A target without a node has details, but no place in the graph.
+    selected: () => (targets.some(({ id }) => id === picked) ? null : picked),
+    pick(id) {
+      stopLooking();
+      setAddress(id, null);
+      showNode(id);
+    },
+    pickLinks,
+    lookAtNew: () => live.lookAtNew(),
+  });
+
+  // The details of a node have links to the focused views that start there.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest?.("#node-drawer a[data-estate-focus]");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    const want = readFocus(new URL(link.href).searchParams);
+    // "Path from here" and "Path to here" keep the other end.
+    if (want.mode === "path" && focus.current?.mode === "path") {
+      want.focus ||= focus.current.focus;
+      want.to ||= focus.current.to;
+    }
+    goFocus(want);
+  });
 
   // The name filter of the table and the graph is this text too.
   const find = setUpFind(goTo, (text) => {
@@ -902,7 +906,8 @@ function start() {
       box.children.forEach(visit);
     };
     targets.forEach(visit);
-    const map = { open, zoom, left: view.scrollLeft, top: view.scrollTop };
+    const { left, top } = view.hidden ? place : { left: view.scrollLeft, top: view.scrollTop };
+    const map = { open, zoom: zoom.value, left, top };
     window.history.replaceState({ ...window.history.state, map }, "");
     window.location.reload();
   });
@@ -916,35 +921,55 @@ function start() {
 
   // Opens the cards that were open, with as many nodes as they had. A card
   // that is gone is left out. Stops when the person does something else.
-  async function reopen({ open: wasOpen, zoom: before, left, top }) {
-    setZoom(before);
+  async function reopen({ open: wasOpen, zoom: before, left, top }, mine) {
+    zoom.set(before);
     for (const [id, count] of wasOpen) {
       const box = targets.find((target) => target.id === id) || shown.get(id);
       if (!box?.toggle || box.visit) continue;
       open(box);
       const { visit } = box;
       await box.reading;
-      while (turn === 0 && box.visit === visit && box.children.size < count && !box.failure) {
+      while (turn === mine && box.visit === visit && box.children.size < count && !box.failure) {
         if (!box.page?.next_cursor) break;
         box.reading = addPage(box, box.page.next_cursor);
         await box.reading;
       }
-      if (turn !== 0) return;
+      if (turn !== mine) return;
     }
     await layOut();
-    if (turn !== 0) return;
+    if (turn !== mine) return;
     view.scrollTo(left, top);
     view.focus({ preventScroll: true });
   }
 
-  const live = startLive({ canvas, targets, shown, view });
-  const kept = takeKept();
-  find.setText(new URL(window.location.href).searchParams.get("q") || "");
-  layOut().then(async () => {
-    if (kept && !failed) await reopen(kept);
-    const { searchParams } = new URL(window.location.href);
-    if (turn === 0 && (searchParams.has("selected") || window.history.state?.links)) {
-      followAddress();
-    }
+  // Draws the map for the first time, or again when it could not be drawn while a
+  // focused view was open. The first time the cards from before come back.
+  async function drawMap() {
+    const mine = turn;
+    await layOut();
+    if (!kept || failed || late || turn !== mine) return;
+    const before = kept;
+    kept = null;
+    await reopen(before, mine);
+  }
+
+  const live = startLive({
+    canvas,
+    targets,
+    boxes: () => [...shown.values(), ...focus.boxes()],
+    view,
   });
+  let kept = takeKept();
+  let ready = Promise.resolve(); // ends when the map is drawn
+  const { searchParams } = new URL(window.location.href);
+  find.setText(searchParams.get("q") || "");
+  if (readFocus(searchParams)) {
+    followAddress();
+  } else {
+    ready = drawMap();
+    ready.then(() => {
+      const { searchParams: now } = new URL(window.location.href);
+      if (turn === 0 && (now.has("selected") || window.history.state?.links)) followAddress();
+    });
+  }
 }

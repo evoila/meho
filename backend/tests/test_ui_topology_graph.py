@@ -922,6 +922,23 @@ def test_drawer_route_still_serves_node_detail_for_graph_tap() -> None:
     assert "self-start" in body
 
 
+def test_drawer_links_to_the_focused_views_by_node_id() -> None:
+    """Every link names the node by its id: two targets can have the same names."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    node_id = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-drawer-test")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        body = _authenticated_client(session_id).get(f"/ui/topology/node/{node_id}").text
+    links = body.split('data-test="focus-links"')[1].split("</nav>")[0]
+    for mode, end in (
+        ("impact", "focus"),
+        ("root-cause", "focus"),
+        ("path", "focus"),
+        ("path", "to"),
+    ):
+        assert f"/ui/topology/estate?mode={mode}&amp;{end}={node_id}" in links
+
+
 # ---------------------------------------------------------------------------
 # OpenAPI schema -- the view enum surfaces on the table route's schema
 # ---------------------------------------------------------------------------

@@ -18,7 +18,9 @@
        confirm-gated Remove control (Task #1953).
     4. Recent operations -- the last few audit_log rows on this
        node's target (empty when target_id is null).
-    5. "Show dependents" link -- hands off to the T3 graph view.
+    5. "Impact", "Root cause" and the two "Path" links -- open the focused
+       views of the estate page at this node.
+    6. "Show dependents" link -- hands off to the T3 graph view.
 
   Curated-edge writes (Task #1953):
     * The "Annotate edge" button (header, ``tenant_admin``-only soft-hide)
@@ -144,6 +146,15 @@
     {% if node.kind == "target" %}
       <div id="topology-refresh-result" data-test="refresh-result-slot" class="empty:hidden"></div>
     {% endif %}
+
+    {# ---------- Views of the estate that start at this node ----------
+       Links, so they work from the table and the graph too. On the estate
+       page topology-estate.js opens the view without a new page. #}
+    <nav aria-label="Investigate {{ node.name }}" class="flex flex-wrap gap-2" data-test="focus-links">
+      {% for label, href in focus_links %}
+        <a class="btn btn-outline btn-xs" data-estate-focus href="{{ href }}">{{ label }}</a>
+      {% endfor %}
+    </nav>
 
     {# ---------- Live Sensor Health & Propagated Impact ---------- #}
     {% set _nh = node_health | default(none) %}

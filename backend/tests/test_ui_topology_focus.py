@@ -278,11 +278,15 @@ def test_a_path_goes_between_two_node_ids(graph: dict[str, uuid.UUID]) -> None:
     assert _names(found) == ["app-1", "host-1", "rack-1"]
     body = found.json()
     assert (body["mode"], body["status"], body["total_hops"]) == ("path", "found", 2)
+    assert (body["from_node"]["name"], body["to_node"]["name"]) == ("app-1", "rack-1")
+    assert all(edge["explanation"] for edge in body["edges"])
 
     near = _get(_TENANT_A, **ends, max_hops=1).json()
     assert (near["status"], near["limit_reason"]) == ("limit_reached", "hop_limit")
     none = _get(_TENANT_A, **ends, relation="mounts").json()
     assert (none["status"], none["limit_reason"], none["nodes"]) == ("no_path", None, [])
+    # The page names both assets, also when nothing connects them.
+    assert (none["from_node"]["name"], none["to_node"]["name"]) == ("app-1", "rack-1")
 
     # Either end of another tenant looks like one that never existed.
     for tenant_id, node, to in (
@@ -334,6 +338,7 @@ def test_unhealthy_lists_failures_and_says_when_no_sensor_can_tell(
         True,
     )
     assert [node["context"] for node in body["nodes"]] == [False, False, False, True, True]
+    assert [node["impact_from"] for node in body["nodes"][:3]] == [[], ["host-1"], ["host-1"]]
     other = _get(_TENANT_B, mode="unhealthy")
     assert (_names(other), other.json()["counts"]["critical"]) == ([], 0)
 

@@ -11,7 +11,9 @@ holds the cards of what is inside it, at any depth, and the same cards always
 get the same places. A click on a card or a line shows its details, a search
 opens the way to the node it found, and the address keeps what is selected.
 The health on the cards follows the server without moving anything, and "Apply
-changes" draws the map again when something came or went.
+changes" draws the map again when something came or went. A focused view shows
+one part of the estate instead of the map: what an asset can affect and what it
+depends on, the path between two assets, or only what needs a look.
 """
 
 from __future__ import annotations
@@ -375,8 +377,9 @@ def test_a_name_with_code_in_it_is_only_text(console: Console, tmp_path: Path) -
     page = _open_map(console)
     card = page.locator(".estate-card").filter(has_text="onerror")
     expect(card.locator("h2")).to_have_text(_HOSTILE)
-    for toggle in page.locator(".estate-expand").all():
-        toggle.click()
+    # By card: an open card brings more buttons, so the place of a button changes.
+    for name in page.locator(".estate-card h2").all_text_contents():
+        _toggle(_card(page, name)).click()
     _settle(page)
     inside = page.locator(".estate-node").filter(has_text="onerror")
     while not inside.count():
@@ -1165,7 +1168,10 @@ def test_a_search_that_fails_never_looks_like_no_match(
             }"""
         )
         page.route("**/ui/topology/api/search?**", lambda route: route.fulfill(**faults[0]))
-        field, status = page.locator("#estate-find-text"), page.locator(".estate-found__status")
+        field, status = (
+            page.locator("#estate-find-text"),
+            page.locator("#estate-find .estate-found__status"),
+        )
         while faults:
             page.keyboard.press("/")
             field.fill("")
@@ -1966,3 +1972,793 @@ def test_a_branch_that_opens_asks_for_each_new_card_once(
     nodes = [node for url in asked for node in parse_qs(urlsplit(url).query)["node"]]
     assert len(nodes) == len(set(nodes)) == page.locator(".estate-node").count()
     assert not [url for url in asked if "structure" in url or "group" in url]
+
+
+# ---- focused views: one part of the estate instead of the map ----------------
+
+_FOCUS = "**/ui/topology/api/focus?**"
+
+
+def _wait_for_focus(page: Page) -> None:
+    """Wait until the view is read, and drawn when it has something to draw."""
+    page.wait_for_function(
+        """() => {
+          const layout = document.getElementById("estate-focus-canvas").dataset.layout;
+          const said = document.getElementById("estate-focus-message").textContent.trim();
+          return !document.getElementById("estate-focus").hidden && layout !== "working"
+            && (layout || !said.startsWith("Reading")) && (layout || said !== ""
+              || !document.getElementById("estate-focus-missing").hidden);
+        }"""
+    )
+
+
+def _open_focus(console: Console, query: str) -> Page:
+    console.open(f"{_ESTATE}?{query}")
+    _wait_for_focus(console.page)
+    return console.page
+
+
+def _said(page: Page) -> str:
+    """What the view says: the answer, and what is missing."""
+    parts = (page.locator("#estate-focus-message"), page.locator("#estate-focus-missing"))
+    return " ".join(" ".join(part.inner_text().split()) for part in parts).strip()
+
+
+def _column(page: Page, name: str) -> list[str]:
+    found: list[str] = page.locator(f'[data-column="{name}"] .estate-node__name').all_inner_texts()
+    return found
+
+
+def _in_focus(page: Page, name: str) -> Any:
+    return page.locator("#estate-focus-canvas .estate-node").filter(
+        has=page.locator(f".estate-node__name:text-is('{name}')")
+    )
+
+
+def _query(page: Page) -> dict[str, str]:
+    return {name: values[0] for name, values in parse_qs(urlsplit(page.url).query).items()}
+
+
+#: Lines of the view: name -> the card at the tip of the arrow, or none.
+_ARROWS = """() => {
+  const cards = [...document.querySelectorAll("#estate-focus-canvas .estate-node")];
+  return Object.fromEntries(
+    [...document.querySelectorAll("#estate-focus-canvas .estate-line")].map(line => {
+      const tip = line.querySelector(".estate-line__tip");
+      if (!tip) return [line.getAttribute("aria-label"), null];
+      const {x, y} = tip.getPointAtLength(0).matrixTransform(tip.getScreenCTM());
+      const at = cards.find(card => {
+        const r = card.getBoundingClientRect();
+        return x > r.left - 3 && x < r.right + 3 && y > r.top - 3 && y < r.bottom + 3;
+      });
+      return [line.getAttribute("aria-label"),
+        at ? at.querySelector(".estate-node__name").textContent : "nothing"];
+    }));
+}"""
+
+
+def test_impact_shows_three_columns_from_cause_to_effect(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    """From the details of a node, with the directions that are stored."""
+    _change(tmp_path, _FEW_NODES)
+    host = _id(estates, "host-01-0")
+    page = _open_with(console, f"kind=host&selected={host}")
+    expect(_drawer(page)).to_contain_text("host-01-0")
+    _settle(page)
+    with page.expect_response(_FOCUS) as answer:
+        _drawer(page).get_by_role("link", name="Impact").click()
+    assert answer.value.request.headers["meho-tenant"] == str(_TENANT)
+    assert answer.value.request.headers["hx-request"] == "true"
+    _wait_for_focus(page)
+
+    named = {row["id"]: row["name"] for row in estates[_TENANT].nodes}
+    affected = {
+        named[edge["from_node_id"]]
+        for edge in estates[_TENANT].edges
+        if str(edge["to_node_id"]) == host and not named[edge["from_node_id"]].startswith("vm-01-")
+    }
+    assert affected and set(_column(page, "downstream")) == affected
+    assert _column(page, "root") == ["host-01-0"]
+    assert _column(page, "upstream") == ["cluster-01", "site-01"]
+    titles = page.locator("#estate-focus h3").all_inner_texts()
+    assert titles == ["Dependencies (2)", "Selected asset", f"Affected systems ({len(affected)})"]
+    assert _said(page) == f"If host-01-0 fails, {len(affected)} assets can be affected."
+    assert not page.locator("#estate-view").is_visible()
+
+    # Causes on the left, effects on the right; an arrow points to the cause.
+    boxes = {box["name"].split("\n")[0]: box for box in _boxes(page, "#estate-focus .estate-node")}
+    root = boxes["host-01-0"]
+    assert boxes["site-01"]["right"] < boxes["cluster-01"]["left"]
+    assert boxes["cluster-01"]["right"] < root["left"]
+    assert all(root["right"] < boxes[name]["left"] for name in affected)
+    placed = list(boxes.values())
+    assert not [
+        (one["name"], two["name"])
+        for i, one in enumerate(placed)
+        for two in placed[i + 1 :]
+        if _overlaps(one, two)
+    ]
+    arrows = page.evaluate(_ARROWS)
+    assert arrows["host-01-0 belongs to cluster-01"] == "cluster-01"
+    assert arrows["cluster-01 belongs to site-01"] == "site-01"
+    assert {arrows[f"{name} depends on host-01-0"] for name in affected} == {"host-01-0"}
+
+    # The reasons are sentences, the side that was asked for first.
+    reasons = page.locator("#estate-focus-reasons")
+    assert reasons.locator("h4").all_inner_texts() == ["Affected systems", "Dependencies"]
+    expect(reasons).to_contain_text(
+        'host "host-01-0" (site-01) belongs to cluster "cluster-01" (site-01), '
+        'which belongs to target "site-01".'
+    )
+    # The address has the view, the node and the filters.
+    assert _query(page) == {"mode": "impact", "focus": host, "selected": host, "kind": "host"}
+
+    # The same columns, asked the other way round.
+    page.get_by_role("button", name="Root cause").click()
+    expect(page.locator("#estate-focus-title")).to_contain_text("Root cause: what host-01-0")
+    _wait_for_focus(page)
+    assert _said(page) == (
+        "When host-01-0 has a problem, the cause can be in 2 assets that it depends on."
+    )
+    assert reasons.locator("h4").all_inner_texts() == ["Dependencies", "Affected systems"]
+    assert _query(page)["mode"] == "root-cause"
+
+
+def test_steps_are_limited_and_a_cut_off_view_says_so(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    host = _id(estates, "host-02-3")
+    asked: list[dict[str, list[str]]] = []
+    console.page.on(
+        "request",
+        lambda r: asked.append(parse_qs(urlsplit(r.url).query)) if "api/focus" in r.url else None,
+    )
+    # A number that the list does not have counts as the normal one.
+    page = _open_focus(console, f"mode=impact&focus={host}&hops=99")
+    steps = page.get_by_label("Steps away")
+    assert steps.locator("option").all_inner_texts() == ["1", "2", "3"]
+    expect(steps).to_have_value("2")
+    assert "at least" in _said(page)
+    assert "more affected systems than the ones up to 2 steps away. Choose more steps" in _said(
+        page
+    )
+    steps.select_option("1")
+    page.wait_for_url("**hops=1**")
+    _wait_for_focus(page)
+    notes = page.locator('[data-column="downstream"] .estate-node__note').all_inner_texts()
+    # The machine that is the same thing as the host stands on both sides.
+    assert set(notes) == {"1 step away", "1 step away, on both sides"}
+    steps.select_option("3")
+    page.wait_for_url("**hops=3**")
+    _wait_for_focus(page)
+    assert "too many affected systems for one view. Only the nearest are here." in _said(page)
+    assert [one["hops"] for one in asked] == [["2"], ["1"], ["3"]]
+    # The server refuses more, whatever a page asks for.
+    url = f"{console.base_url}/ui/topology/api/focus?mode=blast_radius&node={host}&hops=4"
+    assert page.request.get(url).status == 422
+
+
+def _focus_answer(**changes: Any) -> dict[str, Any]:
+    """An answer about one made-up asset that 400 others depend on."""
+    root, others = str(uuid.UUID(int=1)), [str(uuid.UUID(int=i + 2)) for i in range(400)]
+    reach = {"hops": 1, "via_node_id": root, "explanation": "It depends on it."}
+    body = {
+        "root_id": root,
+        "mode": "blast_radius",
+        "root_in_loop": True,
+        "upstream": {"returned_count": 0, "complete": False, "limit_reason": "time_limit"},
+        "downstream": {"returned_count": 400, "complete": False, "limit_reason": "edge_limit"},
+        "nodes": [
+            {"id": root, "kind": "host", "name": "made-up-root", "target_name": None}
+            | {"upstream": None, "downstream": None},
+            *(
+                {"id": one, "kind": "vm", "name": f"made-up-{i}", "target_name": None}
+                | {"upstream": None, "downstream": reach | {"via_edge_id": f"e{i}"}}
+                for i, one in enumerate(others)
+            ),
+        ],
+        "edges": [
+            {"id": f"e{i}", "from_node_id": one, "to_node_id": root, "kind": "runs-on"}
+            for i, one in enumerate(others)
+        ],
+    }
+    return body | changes
+
+
+def test_the_page_draws_a_limited_number_of_assets_and_names_every_limit(console: Console) -> None:
+    console.page.route(_FOCUS, lambda route: route.fulfill(json=_focus_answer()))
+    page = _open_focus(console, f"mode=impact&focus={uuid.UUID(int=1)}")
+    assert page.locator("#estate-focus-canvas .estate-node").count() == 300
+    assert page.locator("#estate-focus-reasons li").count() == 400
+    for words in (
+        "at least 400 assets",
+        "The affected systems have too many links for one view. Some of them are missing.",
+        "Reading the dependencies took too long. Some of them are missing.",
+        "made-up-root is part of a loop: it depends on itself.",
+        "The map draws 300 assets. 101 more assets are only in the list under it.",
+        "101 more links are not drawn.",
+    ):
+        assert words in _said(page), words
+    # Not known is not the same as nothing.
+    expect(page.locator('[data-column="upstream"]')).to_contain_text(
+        "The dependencies are not known."
+    )
+
+
+def test_a_side_without_assets_says_that_there_is_nothing(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    page = _open_focus(console, f"mode=impact&focus={_id(estates, 'curated-001')}")
+    assert _said(page).startswith("MEHO knows nothing that depends on curated-001.")
+    empty = page.locator('[data-column="downstream"] .estate-focus__empty')
+    expect(empty).to_have_text("MEHO knows nothing that depends on it.")
+    root = _in_focus(page, "curated-001").bounding_box()
+    place = empty.bounding_box()
+    assert root and place and place["x"] > root["x"] + root["width"]
+
+
+def test_a_path_goes_from_one_picked_asset_to_another(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    page = _open_map(console)
+    page.get_by_role("button", name="Path", exact=True).click()
+    expect(page.locator("#estate-focus-message")).to_contain_text("Pick both assets")
+
+    def choose(end: str, name: str) -> None:
+        page.get_by_label(end, exact=True).fill(name)
+        option = page.get_by_role("option").filter(has_text=name)
+        expect(option).to_have_count(1)
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        expect(page.get_by_label(end, exact=True)).to_have_value(name)
+
+    choose("From", "vm-01-0000")
+    expect(page.locator("#estate-focus-message")).to_contain_text("Pick both assets")
+    choose("To", "curated-001")
+    page.wait_for_selector("#estate-focus-canvas[data-layout=done]")
+    start, end = _id(estates, "vm-01-0000"), _id(estates, "curated-001")
+    assert _query(page) == {"mode": "path", "focus": start, "to": end}
+    assert _said(page) == "vm-01-0000 and curated-001 are connected in 2 steps."
+    names = page.locator("#estate-focus-canvas .estate-node__name").all_inner_texts()
+    assert names == ["vm-01-0000", "host-02-0", "curated-001"]
+    lefts = [box["left"] for box in _boxes(page, "#estate-focus .estate-node")]
+    assert lefts == sorted(lefts) and len(set(lefts)) == 3
+    # Each arrow has the stored direction, also when that is against the path.
+    assert page.evaluate(_ARROWS) == {
+        "vm-01-0000 is the same thing as host-02-0": None,
+        "curated-001 depends on host-02-0": "host-02-0",
+    }
+    steps = page.locator("#estate-focus-reasons li")
+    expect(steps.nth(1)).to_contain_text(
+        'principal "curated-001" depends on host "host-02-0" (site-02).'
+    )
+
+    # The evidence of a step: from its line and from the list.
+    edge = next(
+        str(row["id"])
+        for row in estates[_TENANT].edges
+        if (str(row["from_node_id"]), row["kind"]) == (end, "depends-on")
+    )
+    line = page.get_by_role("button", name="curated-001 depends on host-02-0")
+    _pick(page, line, key="Enter")
+    assert _shown_links(page) == [edge]
+    expect(line).to_have_attribute("data-picked", "")
+    _pick(page, steps.nth(0).get_by_role("button", name="Show the evidence"))
+    _until(page, lambda: _shown_links(page) not in ([edge], []))
+    expect(_drawer(page)).to_contain_text("same-as")
+    # An end of the link that is on the path is picked there.
+    _drawer(page).locator("a[data-select-node]").filter(has_text="host-02-0").click()
+    expect(_in_focus(page, "host-02-0")).to_have_attribute("aria-current", "true")
+    expect(page.locator("#estate-focus-title")).to_have_text("Path from vm-01-0000 to curated-001")
+
+    # The details of a node on the path can become an end of it.
+    _drawer(page).get_by_role("link", name="Path to here").click()
+    expect(page.locator("#estate-focus-title")).to_have_text("Path from vm-01-0000 to host-02-0")
+    # A text that nobody picked does not stay in the field.
+    page.get_by_label("To", exact=True).fill("something else")
+    page.keyboard.press("Tab")
+    expect(page.get_by_label("To", exact=True)).to_have_value("host-02-0")
+
+
+def test_no_path_and_a_search_that_stopped_are_different_answers(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    dense, curated = _id(estates, "dense-01-05"), _id(estates, "curated-001")
+    page = _open_focus(console, f"mode=path&focus={dense}&to={curated}")
+    assert _said(page).startswith("No path found between dense-01-05 and curated-001.")
+    expect(page.locator("#estate-focus-view")).to_be_hidden()
+
+    # Both names are there, so the limit does not look like "no path".
+    def stopped(route: Route) -> None:
+        answer = route.fetch()
+        reason = "hop_limit" if "max_hops=8" in route.request.url else "frontier_limit"
+        route.fulfill(
+            response=answer,
+            json=answer.json() | {"status": "limit_reached", "limit_reason": reason},
+        )
+
+    page.route(_FOCUS, stopped)
+    page.get_by_role("button", name="Read again").click()
+    more = page.get_by_role("button", name="Look up to 16 steps far")
+    expect(more).to_be_visible()
+    assert "MEHO found no path of up to 8 steps. There may be a longer one." in _said(page)
+    more.click()
+    page.wait_for_url("**hops=16**")
+    expect(page.locator("#estate-focus-missing")).to_contain_text("There may be a path.")
+    assert "No path found" not in _said(page)
+    page.unroute(_FOCUS)
+
+    _open_focus(console, f"mode=path&focus={dense}&to={dense}")
+    assert _said(page) == "Both ends are the same asset. Pick another one."
+
+
+_FOCUS_FAULTS: list[tuple[dict[str, Any], str, str]] = [
+    ({"status": 503, "json": {}}, "MEHO cannot read this now.", "Try again"),
+    ({"status": 200, "json": {}}, "MEHO cannot read this now.", "Try again"),
+    (
+        {"status": 200, "json": {"nodes": [], "edges": []}},
+        "MEHO cannot read this now.",
+        "Try again",
+    ),
+    ({"status": 403, "json": {}}, "You may not read this.", "Sign in again"),
+    ({"status": 401, "json": {}}, "You are signed out, so nothing is shown.", "Sign in again"),
+    ({"status": 200, **_SIGN_IN}, "You are signed out, so nothing is shown.", "Sign in again"),
+    (
+        {"status": 409, "headers": {"x-meho-tenant-changed": "true"}},
+        "The tenant changed, so nothing is shown.",
+        "Reload the page",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("mode", "never"),
+    [
+        ("impact", "nothing that depends"),
+        ("root-cause", "nothing that"),
+        ("path", "No path"),
+        ("unhealthy", "Everything is healthy"),
+    ],
+)
+def test_an_error_never_looks_like_nothing(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    estates: dict[uuid.UUID, fixture.Estate],
+    mode: str,
+    never: str,
+) -> None:
+    ends = {"focus": _id(estates, "curated-001"), "to": _id(estates, "host-02-0")}
+    query = f"mode={mode}" + {"path": f"&focus={ends['focus']}&to={ends['to']}"}.get(
+        mode, "" if mode == "unhealthy" else f"&focus={ends['focus']}"
+    )
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = _open_focus(console, query)
+        address = page.url
+        page.evaluate(
+            """() => {
+              window.__probes = 0;
+              window.mehoPageTenant.probeTenantChanged = () => { window.__probes += 1; };
+            }"""
+        )
+        for fault, says, action in _FOCUS_FAULTS:
+            page.wait_for_selector("#estate-focus-canvas[data-layout=done]")
+            foreign = {} if "json" in fault else {"body": json.dumps(_focus_answer())}
+            page.route(_FOCUS, lambda route, _r=None, f=({**foreign, **fault}): route.fulfill(**f))
+            page.get_by_role("button", name="Read again").click()
+            message = page.locator("#estate-focus-message")
+            expect(message).to_contain_text(says)
+            expect(message.get_by_text(action)).to_be_visible()
+            # What was there before is gone, and nothing of a refusal is shown.
+            assert page.locator("#estate-focus :is(.estate-node, .estate-line)").count() == 0
+            expect(page.locator("#estate-focus-reasons")).to_be_empty()
+            assert "made-up" not in page.locator("#estate-focus").inner_text()
+            assert never not in _said(page) and page.url == address
+            page.unroute(_FOCUS)
+            _open_focus(console, query)
+            page.evaluate(
+                """() => {
+                  window.mehoPageTenant.probeTenantChanged = () => { window.__probes = 1; };
+                }"""
+            )
+        page.route(_FOCUS, lambda route: route.fulfill(status=503, json={}))
+        page.get_by_role("button", name="Read again").click()
+        page.get_by_role("button", name="Try again").wait_for()
+        page.unroute(_FOCUS)
+        page.get_by_role("button", name="Try again").click()
+        page.wait_for_selector("#estate-focus-canvas[data-layout=done]")
+        expect(page.locator("#estate-focus-title")).to_be_focused()
+
+
+def test_a_changed_tenant_asks_the_page_to_show_its_banner(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID]
+) -> None:
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = _open_map(console)
+        page.evaluate(
+            """() => {
+              window.__probes = 0;
+              window.mehoPageTenant.probeTenantChanged = () => { window.__probes += 1; };
+            }"""
+        )
+        page.route(
+            _FOCUS,
+            lambda route: route.fulfill(
+                status=409,
+                headers={"x-meho-tenant-changed": "true"},
+                body=json.dumps(_focus_answer()),
+            ),
+        )
+        page.get_by_role("button", name="Only unhealthy").click()
+        expect(page.locator("#estate-focus-message")).to_contain_text("The tenant changed")
+        assert page.evaluate("window.__probes") == 1
+
+
+def test_only_unhealthy_is_one_click_there_and_back(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    host = uuid.UUID(_id(estates, "host-01-3")).hex
+    silent = uuid.UUID(_id(estates, "web-01")).hex
+    _change(
+        tmp_path,
+        _FEW_NODES,
+        "UPDATE sensor SET last_state = 'ok'",
+        f"UPDATE sensor SET last_state = 'critical', graph_node_id = '{host}'"
+        " WHERE name = 'sensor-000'",
+        f"UPDATE sensor SET last_state = 'unknown', graph_node_id = '{silent}'"
+        " WHERE name = 'sensor-001'",
+    )
+    page = _open_map(console)
+    _press(page, _toggle(_card(page, "site-01")))
+    page.locator("#estate-zoom [data-zoom=out]").click()
+    held = page.evaluate(_HELD)
+
+    toggle = page.get_by_role("button", name="Only unhealthy")
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    toggle.click()
+    _wait_for_focus(page)
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    assert _query(page) == {"mode": "unhealthy"}
+    affected = {
+        named["name"]
+        for named in estates[_TENANT].nodes
+        for edge in estates[_TENANT].edges
+        if edge["from_node_id"] == named["id"]
+        and edge["to_node_id"] == uuid.UUID(host)
+        and edge["kind"] in ("depends-on", "runs-on", "same-as")
+        and not named["name"].startswith("vm-01-")
+    }
+    assert set(_column(page, "listed")) >= {"host-01-3", "web-01"} | affected
+    assert "cluster-01" in _column(page, "context")
+    assert "1 critical" in _said(page) and "1 without an answer from a sensor" in _said(page)
+    expect(_in_focus(page, "host-01-3").locator(".estate-node__health")).to_have_text("Critical")
+    reasons = page.locator("#estate-focus-reasons li")
+    assert reasons.first.inner_text().split("\n")[0].startswith("host-01-3")
+    expect(reasons.filter(has_text="web-01")).to_contain_text("its health is not known")
+    assert page.evaluate(_ARROWS)["host-01-3 belongs to cluster-01"] == "cluster-01"
+
+    # The same button brings the map back as it was.
+    toggle.click()
+    expect(page.locator("#estate-view")).to_be_visible()
+    expect(page.locator("#estate-focus")).to_be_hidden()
+    now = page.evaluate(_HELD)
+    for part in ("places", "lines", "map", "address"):
+        assert now[part] == held[part], part
+    assert now["scroll"][:2] == held["scroll"][:2]
+
+
+def test_nothing_unhealthy_and_nobody_can_tell_are_different_answers(
+    console: Console, tmp_path: Path
+) -> None:
+    _change(tmp_path, "UPDATE sensor SET last_state = 'ok'")
+    page = _open_focus(console, "mode=unhealthy")
+    assert _said(page) == (
+        "Everything is healthy. All 399 assets with a sensor gave a good answer."
+    )
+    expect(page.locator("#estate-focus-view")).to_be_hidden()
+
+    _change(tmp_path, "UPDATE sensor SET last_state = 'unknown'")
+    page.get_by_role("button", name="Read again").click()
+    expect(page.locator("#estate-focus-missing")).to_contain_text(
+        "No sensor gives an answer now, so MEHO cannot tell what is healthy."
+    )
+    assert "More than 250 assets need a look." in _said(page)
+
+    _change(tmp_path, "DELETE FROM sensor")
+    page.get_by_role("button", name="Read again").click()
+    expect(page.locator("#estate-focus-missing")).to_contain_text("No asset has a sensor")
+    expect(page.get_by_role("link", name="Add a sensor")).to_be_visible()
+    assert "Everything is healthy" not in _said(page)
+
+
+def test_the_address_brings_a_focused_view_back(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    """After a reload, with Back and Forward, and with one click back to the map."""
+    pod, vm = _id(estates, "dense-01-05"), _id(estates, "web-01")
+    page = _open_focus(console, f"mode=impact&focus={pod}&hops=1&q=dense")
+    title = page.locator("#estate-focus-title")
+    expect(title).to_have_text("Impact of dense-01-05")
+    expect(page.get_by_label("Steps away")).to_have_value("1")
+    page.reload()
+    _wait_for_focus(page)
+    expect(title).to_have_text("Impact of dense-01-05")
+
+    _pick(page, _in_focus(page, "dense-01-04"))
+    selected = _id(estates, "dense-01-04")
+    assert _query(page) == {
+        "mode": "impact",
+        "focus": pod,
+        "hops": "1",
+        "q": "dense",
+        "selected": selected,
+    }
+    page.reload()
+    _wait_for_focus(page)
+    expect(_in_focus(page, "dense-01-04")).to_have_attribute("data-picked", "")
+    expect(_drawer(page)).to_contain_text("dense-01-04")
+
+    page.get_by_role("button", name="Root cause").click()
+    expect(title).to_contain_text("Root cause: what dense-01-05")
+    page.get_by_label("Asset", exact=True).fill(vm)
+    page.locator("#estate-focus-focus .estate-found__row").click()
+    expect(title).to_contain_text("Root cause: what web-01")
+    page.go_back()
+    expect(title).to_contain_text("Root cause: what dense-01-05")
+    page.go_back()
+    expect(title).to_have_text("Impact of dense-01-05")
+    page.go_forward()
+    expect(title).to_contain_text("Root cause: what dense-01-05")
+
+    # The map was never drawn before. It opens at the selected node.
+    page.get_by_role("button", name="Back to estate map").click()
+    page.wait_for_selector("#estate-canvas[data-layout=done]")
+    expect(page.locator("#estate-focus")).to_be_hidden()
+    assert _query(page) == {"q": "dense", "selected": selected}
+    expect(page.locator("#estate-canvas .estate-node[data-picked]")).to_contain_text("dense-01-04")
+    _settle(page)
+    cards = _boxes(page, ".estate-card")
+    assert len(cards) == fixture.TARGET_COUNT + 1
+    assert not [1 for i, one in enumerate(cards) for two in cards[i + 1 :] if _overlaps(one, two)]
+    page.go_back()
+    expect(title).to_contain_text("Root cause: what dense-01-05")
+    expect(page.locator("#estate-view")).to_be_hidden()
+
+
+def test_a_search_leaves_a_focused_view_for_the_map(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    page = _open_focus(console, f"mode=impact&focus={_id(estates, 'curated-001')}")
+    _search(page, "host-01-3")
+    page.keyboard.press("Enter")
+    expect(page.locator("#estate-canvas .estate-node[data-picked]").first).to_contain_text(
+        "host-01-3"
+    )
+    expect(page.locator("#estate-focus")).to_be_hidden()
+    assert _selected(page) == _id(estates, "host-01-3") and "mode" not in _query(page)
+
+
+def test_a_focused_view_of_another_tenant_looks_like_one_that_never_existed(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    estates: dict[uuid.UUID, fixture.Estate],
+) -> None:
+    foreign, own = _id(estates, "host-01-3", _OTHER), _id(estates, "host-01-3")
+    never = str(uuid.uuid4())
+    said: dict[str, set[str]] = {"one": set(), "two": set()}
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        for bad in (foreign, never, "../../x", "%3Cimg%20src=x%3E"):
+            for which, query in (
+                ("one", f"mode=impact&focus={bad}"),
+                ("one", f"mode=root-cause&focus={bad}"),
+                ("two", f"mode=path&focus={bad}&to={own}"),
+                ("two", f"mode=path&focus={own}&to={bad}"),
+            ):
+                page = _open_focus(console, query)
+                said[which].add(_said(page))
+                assert page.locator("#estate-focus :is(.estate-node, .estate-line)").count() == 0
+        assert said == {
+            "one": {"The asset was not found. It may be gone, or you may not see it."},
+            "two": {"One of the two assets was not found. It may be gone, or you may not see it."},
+        }
+        answers = {
+            page.request.get(f"{base_url}/ui/topology/api/focus?{query}").text()
+            for one in (foreign, never)
+            for query in (
+                f"mode=blast_radius&node={one}",
+                f"mode=path&node={one}&to={own}",
+                f"mode=path&node={own}&to={one}",
+            )
+        }
+        assert answers == {'{"detail":"topology_node_not_found"}'}
+        assert console.problems and all("HTTP 404" in problem for problem in console.problems)
+
+
+def test_a_name_with_code_in_it_is_only_text_in_a_focused_view(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    ids = {name: _id(estates, name) for name in ("host-01-0", "curated-000", "cluster-01")}
+    with closing(sqlite3.connect(tmp_path / "default.db")) as database, database:
+        for node in ids.values():
+            values = (_HOSTILE + node, uuid.UUID(node).hex)
+            done = database.execute("UPDATE graph_node SET name = ? WHERE id = ?", values)
+            assert done.rowcount == 1
+        assert database.execute(
+            "UPDATE targets SET name = ? WHERE name = 'site-01'", (_HOSTILE,)
+        ).rowcount
+        assert database.execute(
+            "UPDATE sensor SET last_state = 'critical', graph_node_id = ?"
+            " WHERE name = 'sensor-000'",
+            (uuid.UUID(ids["host-01-0"]).hex,),
+        ).rowcount
+    host, curated = ids["host-01-0"], ids["curated-000"]
+    page = console.page
+    for query in (
+        f"mode=impact&focus={host}&hops=1",
+        f"mode=path&focus={curated}&to={ids['cluster-01']}",
+        "mode=unhealthy",
+    ):
+        _open_focus(console, query)
+        expect(page.locator("#estate-focus-reasons")).to_contain_text(_HOSTILE)
+        assert _HOSTILE + host in page.locator(".estate-node__name").all_text_contents()
+        if "unhealthy" not in query:
+            expect(page.locator("#estate-focus-title")).to_contain_text(_HOSTILE)
+        assert page.locator("#estate-focus :is(img, script, [onerror])").count() == 0
+        assert page.evaluate("window.__ran") is None
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_a_focused_view_is_readable_in_every_theme(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    estates: dict[uuid.UUID, fixture.Estate],
+    tmp_path: Path,
+    theme: str,
+) -> None:
+    host = _id(estates, "host-01-0")
+    _change(tmp_path, _FEW_NODES)
+
+    def low(page: Page) -> list[str]:
+        page.evaluate("Promise.all(document.getAnimations().map(a => a.finished))")
+        return too_low(page_text(page))
+
+    with open_console(browser, base_url, sessions[_TENANT], theme) as console:
+        page = console.page
+        for query in (
+            f"mode=impact&focus={host}",
+            f"mode=path&focus={_id(estates, 'curated-000')}&to={_id(estates, 'cluster-01')}",
+            f"mode=impact&focus={_id(estates, 'curated-001')}",
+            "mode=unhealthy",
+        ):
+            page.set_viewport_size({"width": 2600, "height": 1800})
+            _open_focus(console, query)
+            assert page.locator("html").get_attribute("data-theme") == THEMES[theme][1]
+            expect(page.locator("#estate-focus").get_by_text("Health not read yet")).to_have_count(
+                0
+            )
+            assert not low(page), query
+            shapes = page.evaluate(
+                _COLOUR
+                + """
+                  const under = rgba(getComputedStyle(document.getElementById("estate-focus-view"))
+                    .backgroundColor);
+                  const seen = [
+                    ...[...document.querySelectorAll("#estate-focus .estate-line__ink")]
+                      .map(e => ["line", getComputedStyle(e).stroke]),
+                    ...[...document.querySelectorAll("#estate-focus .estate-line__tip")]
+                      .map(e => ["arrow", getComputedStyle(e).fill]),
+                  ];
+                  return seen.map(([where, colour]) => {
+                    const [r, g, b, a] = rgba(colour);
+                    return {text: colour, where,
+                            ratio: contrast(over([r, g, b], a, under), under)};
+                  });
+                }"""
+            )
+            assert {one["where"] for one in shapes} == {"line", "arrow"}
+            assert not [one for one in shapes if one["ratio"] < _LINE_AA]
+        page.route(_FOCUS, lambda route: route.fulfill(status=503, json={}))
+        page.get_by_role("button", name="Read again").click()
+        expect(page.locator("#estate-focus-message")).to_contain_text("cannot read this now")
+        assert not low(page)
+        page.unroute(_FOCUS)
+        _change(tmp_path, "UPDATE sensor SET last_state = 'ok'")
+        page.get_by_role("button", name="Try again").click()
+        expect(page.locator("#estate-focus-message")).to_contain_text("Everything is healthy")
+        assert not low(page)
+
+
+def test_a_focused_view_without_a_layout_keeps_its_columns_and_reasons(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    estates: dict[uuid.UUID, fixture.Estate],
+    tmp_path: Path,
+) -> None:
+    _change(tmp_path, _FEW_NODES)
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = console.page
+        page.context.route("**/elk-worker.min.js", lambda route: route.abort())
+        _open_focus(console, f"mode=impact&focus={_id(estates, 'host-01-0')}")
+        assert page.locator("#estate-focus-canvas").get_attribute("data-layout") == "failed"
+        problem = page.locator("#estate-focus-lines-problem")
+        expect(problem).to_contain_text("The lines cannot be drawn.")
+        columns = [box["left"] for box in _boxes(page, ".estate-focus__column")]
+        assert len(columns) == 3 and columns == sorted(set(columns))
+        expect(_in_focus(page, "cluster-01")).to_be_visible()
+        expect(page.locator("#estate-focus-reasons")).to_contain_text("which belongs to")
+        page.context.unroute("**/elk-worker.min.js")
+        problem.get_by_role("button", name="Draw the map again").click()
+        page.wait_for_selector("#estate-focus-canvas[data-layout=done]")
+        expect(problem).to_be_empty()
+        assert page.locator("#estate-focus-canvas .estate-line").count() > 0
+
+
+def test_an_answer_for_an_older_view_is_thrown_away(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    page = _open_map(console)
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        if "mode=unhealthy" in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(_FOCUS, hold)
+    page.get_by_role("button", name="Only unhealthy").click()
+    _until(page, lambda: len(held) == 1)
+    page.get_by_role("button", name="Impact").click()
+    expect(page.locator("#estate-focus-message")).to_contain_text("Pick an asset to start.")
+    held[0].fulfill(json=_focus_answer())
+    page.wait_for_timeout(100)
+    expect(page.locator("#estate-focus-title")).to_have_text("Impact of an asset")
+    assert page.locator("#estate-focus .estate-node").count() == 0
+
+
+def test_an_answer_does_not_replace_what_a_person_types(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    held: list[Route] = []
+    console.page.route(_FOCUS, held.append)
+    console.open(f"{_ESTATE}?mode=impact&focus={_id(estates, 'curated-001')}")
+    page = console.page
+    _until(page, lambda: len(held) == 1)
+    field = page.get_by_label("Asset", exact=True)
+    field.fill("host-01")
+    held[0].continue_()
+    expect(page.locator("#estate-focus-title")).to_have_text("Impact of curated-001")
+    expect(field).to_have_value("host-01")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Tab")
+    expect(field).to_have_value("curated-001")
+
+
+def test_the_health_in_a_focused_view_follows_the_server(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], often: None, tmp_path: Path
+) -> None:
+    """Also for a node that has a card on the map too, and nothing moves."""
+    _change(tmp_path, _FEW_NODES)
+    host = _id(estates, "host-01-0")
+    page = _open_with(console, f"selected={host}")
+    expect(page.locator("#estate-canvas .estate-node[data-picked]")).to_have_count(1)
+    _drawer(page).get_by_role("link", name="Impact").click()
+    _wait_for_focus(page)
+    health = _in_focus(page, "host-01-0").locator(".estate-node__health")
+    expect(health).to_have_text("No sensor")
+    places = _boxes(page, "#estate-focus .estate-node")
+    _change(
+        tmp_path,
+        "UPDATE sensor SET last_state = 'critical', graph_node_id = "
+        f"'{uuid.UUID(host).hex}' WHERE name = 'sensor-000'",
+    )
+    expect(health).to_have_text("Critical")
+    now = _boxes(page, "#estate-focus .estate-node")
+    corners = ("left", "top", "right", "bottom")
+    assert [[box[c] for c in corners] for box in now] == [
+        [box[c] for c in corners] for box in places
+    ]

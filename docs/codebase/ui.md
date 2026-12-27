@@ -3158,7 +3158,11 @@ worker for their places and draws the lines as SVG. There is no other library
 and no build step. `topology-estate-worker.js` holds the messages to the
 worker. `topology-estate-read.js` reads JSON, `topology-estate-details.js`
 fills the details panel, `topology-estate-find.js` is the search box and
-`topology-estate-live.js` keeps the health up to date. All are JavaScript
+`topology-estate-live.js` keeps the health up to date. `topology-estate-draw.js`
+has what both maps need: buttons, sizes, lines and zoom. The focused views are in
+`topology-estate-focus.js` (controls, reading, errors),
+`topology-estate-focus-views.js` (checks an answer and says it in words) and
+`topology-estate-focus-map.js` (cards, places and lines). All are JavaScript
 modules.
 
 **What a card shows.**
@@ -3251,8 +3255,43 @@ match opens its branch (`/ui/topology/api/branch`): the script opens the cards
 from the target down and adds the node by itself when it is not on the first
 page of a card. An answer to an older text is thrown away.
 
+**Focused views.** The toolbar above the map opens a second map that answers one
+question. The estate map is hidden meanwhile and keeps its open cards and zoom.
+**Back to estate map** shows it again. All four views read
+`/ui/topology/api/focus` (see [topology.md](topology.md)).
+
+| View | What it shows |
+|---|---|
+| Impact | Columns: dependencies, the selected asset, affected systems. The affected side has the focus. |
+| Root cause | The same columns. The dependencies have the focus: a cause can be there. |
+| Path | A shortest connection between two assets, from left to right. |
+| Only unhealthy | The assets that fail, that a failure reaches, or whose sensors give no answer, and what each is on. |
+
+- The node drawer has a link to each view for its node
+  (`a[data-estate-focus]` in `_drawer.html`). Impact, Root cause and Path also
+  have search fields, which are the search box of the estate map used again.
+- The tip of an arrow is at the node that the other one depends on, as stored.
+  `same-as` has no tip. A click on a line shows the evidence of its links
+  (`/ui/topology/links`).
+- A list under the map gives the reason for each node or link as a sentence.
+- Steps are limited in the page (`_FOCUS_STEPS`: 1 to 3 around an asset, 4 to 16
+  for a path) and again in the service. The map draws at most 300 cards and 500
+  lines. Whenever something is missing, the page says what and why, and a number
+  that is not complete says "at least".
+- "No path found" appears only for `no_path`. `limit_reached` says that there
+  may be a path. A refused, failed or odd answer is an error with **Try again**,
+  never an empty map.
+- Only unhealthy says that nothing fails only when the sensors can tell. No
+  sensor answer, or health that cannot be read, is not "healthy".
+- The health on these cards is from the moment the view was read. The page says
+  when that was.
+
 **The address.**
 
+- `?mode=` is `impact`, `root-cause`, `path` or `unhealthy`, with `focus=<id>`,
+  `to=<id>` (path only) and `hops=<n>`. Each change is a step in the browser
+  history. A reload, a shared link, Back and Forward open the same view. A value
+  that is not allowed is not sent to the server.
 - `?selected=` holds the id of the selected node, or of a target without a node.
   A reload, a shared link, Back and Forward select it again.
 - The links of a line can be a hundred ids. They are in the state of the

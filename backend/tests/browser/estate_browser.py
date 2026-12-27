@@ -262,7 +262,8 @@ def test_every_target_is_a_card_with_its_own_place(console: Console) -> None:
     assert not crossing
     # The only library that works on the map is the one for its layout.
     loaded = page.evaluate("performance.getEntriesByType('resource').map(e => e.name)")
-    assert not [url for url in loaded if "react" in url or "xyflow" in url]
+    others = ("react", "xyflow", "cytoscape")
+    assert not [url for url in loaded if any(name in url for name in others)]
 
 
 @pytest.mark.parametrize("theme", THEMES)

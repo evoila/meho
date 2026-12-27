@@ -17868,10 +17868,10 @@
             }
           },
           "303": {
-            "description": "``view=graph``, the address of the old graph: leads to the same thing on ``/ui/topology/estate``, or to the table when a name in ``from`` or ``to`` is not the name of exactly one node."
+            "description": "``view=graph``, the address of the old graph: leads to the same thing on ``/ui/topology/estate``, or to the table when a name in ``from`` or ``to`` is not the name of exactly one node that the caller may see."
           },
           "503": {
-            "description": "The nodes, or what the caller may see, cannot be read. No node is shown.",
+            "description": "The nodes, or what the caller may see, cannot be read. No node is shown, and a name in ``from`` or ``to`` leads nowhere.",
             "content": {
               "text/html": {}
             }

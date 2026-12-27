@@ -19,8 +19,12 @@ Old address                        Estate page
 ``kind``, ``q``, ``drift`` and ``selected`` go along.
 
 The old address names a node by name, the estate page by id. When a name fits no
-live node of the tenant, or more than one, the person gets the table with that
-name in its filter: it lists the nodes to choose from, or says that there is none.
+live node that the caller may see, or more than one, they get the table with that
+name in its filter. The read scope of a service login and the bound target view
+count: a node that they hide looks like one that never existed. An id in the old
+address goes along unread, and the estate page checks it.
+
+When the names cannot be looked up, the answer is 503 and leads nowhere.
 """
 
 from __future__ import annotations
@@ -32,17 +36,23 @@ from typing import Final
 from urllib.parse import urlencode
 
 import sqlalchemy as sa
-from fastapi import Request, Response, status
+import structlog
+from fastapi import HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.db.models import GraphNode
-from meho_backplane.no_store import set_no_store
-from meho_backplane.topology.focus import MAX_FOCUS_HOPS
+from meho_backplane.no_store import NO_STORE_HEADERS, set_no_store
+from meho_backplane.targets.caller_view import NoTargetViewError
+from meho_backplane.topology.focus import MAX_FOCUS_HOPS, FocusRead, open_focus_read
 from meho_backplane.topology.focus_path import MAX_PATH_HOPS
 from meho_backplane.topology.grouping import live_node_conditions
+from meho_backplane.ui.auth.middleware import UISessionContext
+from meho_backplane.ui.roles import lift_ui_operator
 
 __all__ = ["OldGraphAddress", "leave_old_graph"]
+
+_log = structlog.get_logger(__name__)
 
 _ESTATE: Final = "/ui/topology/estate"
 _TABLE: Final = "/ui/topology"
@@ -69,15 +79,37 @@ class OldGraphAddress:
     max_hops: int | None = None
 
 
-async def _find_node(
-    db_session: AsyncSession, tenant_id: uuid.UUID, name: str, kind: str | None
-) -> uuid.UUID | None:
-    """The one live node with this name, or ``None`` when there is none or more than one."""
-    query = sa.select(GraphNode.id).where(*live_node_conditions(tenant_id), GraphNode.name == name)
+async def _find_node(read: FocusRead, name: str, kind: str | None) -> uuid.UUID | None:
+    """The one live node with this name that the caller may see.
+
+    ``None`` when there is none or more than one. Hidden nodes do not count.
+    """
+    query = sa.select(GraphNode.id).where(
+        *live_node_conditions(read.tenant_id), GraphNode.name == name
+    )
+    visible = read.visibility.node_condition()
+    if visible is not None:
+        query = query.where(visible)
     if kind:
         query = query.where(GraphNode.kind == kind)
-    found = (await db_session.scalars(query.limit(2))).all()
+    found = (await read.session.scalars(query.limit(2))).all()
     return found[0] if len(found) == 1 else None
+
+
+async def _find_ends(
+    session_ctx: UISessionContext, old: OldGraphAddress
+) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """The ids of the ``from`` node and the ``to`` node. A failed read raises."""
+    start, end = old.from_id, None
+    if not old.from_name or (start and not old.to_name):
+        return start, end
+    # The full login: a service login may have a read scope.
+    operator = await lift_ui_operator(session_ctx)
+    async with open_focus_read(operator) as read:
+        start = start or await _find_node(read, old.from_name, old.from_kind)
+        if start is not None and old.to_name:
+            end = await _find_node(read, old.to_name, old.to_kind)
+    return start, end
 
 
 def _address(path: str, wanted: Mapping[str, object]) -> str:
@@ -91,18 +123,17 @@ def _look_up(name: str, kind: str | None) -> str:
     return _address(_TABLE, {"view": "table", "q": name, "kind": kind})
 
 
-async def _new_address(db_session: AsyncSession, tenant_id: uuid.UUID, old: OldGraphAddress) -> str:
+async def _new_address(session_ctx: UISessionContext, old: OldGraphAddress) -> str:
     kept = {"kind": old.kind, "q": old.q, "drift": old.drift, "selected": old.selected}
     if not old.from_name:
         return _address(_ESTATE, kept)
-    start = old.from_id or await _find_node(db_session, tenant_id, old.from_name, old.from_kind)
+    start, end = await _find_ends(session_ctx, old)
     if start is None:
         return _look_up(old.from_name, old.from_kind)
     if not old.to_name:
         mode = "root-cause" if old.dependencies else "impact"
         hops = old.depth and min(old.depth, MAX_FOCUS_HOPS)
         return _address(_ESTATE, {"mode": mode, "focus": start, "hops": hops, **kept})
-    end = await _find_node(db_session, tenant_id, old.to_name, old.to_kind)
     if end is None:
         return _look_up(old.to_name, old.to_kind)
     longest = old.max_hops and next(steps for steps in _PATH_STEPS if steps >= old.max_hops)
@@ -110,15 +141,31 @@ async def _new_address(db_session: AsyncSession, tenant_id: uuid.UUID, old: OldG
 
 
 async def leave_old_graph(
-    request: Request, db_session: AsyncSession, tenant_id: uuid.UUID, old: OldGraphAddress
+    request: Request, session_ctx: UISessionContext, old: OldGraphAddress
 ) -> Response:
     """Send the person from the old graph to the same thing on the estate page.
 
     A page of the old graph that is still open in a browser asks for itself every
     30 seconds with htmx. htmx would put the whole estate page into a part of that
     page, so it gets ``HX-Redirect`` and opens the estate page instead.
+
+    Answers 503 when a name cannot be looked up. The table would then say that
+    there is no such node, and nobody knows that.
     """
-    address = await _new_address(db_session, tenant_id, old)
+    try:
+        address = await _new_address(session_ctx, old)
+    except (NoTargetViewError, SQLAlchemyError, OSError) as exc:
+        # The error text can hold the name, so only its class is logged.
+        _log.warning(
+            "ui_topology_old_graph_unavailable",
+            tenant_id=str(session_ctx.tenant_id),
+            error_class=type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="topology_old_graph_unavailable",
+            headers=NO_STORE_HEADERS,
+        ) from exc
     response: Response
     if request.headers.get("hx-request", "").lower() == "true":
         response = Response(

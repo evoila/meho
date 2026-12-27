@@ -14,18 +14,32 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+import respx
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
-from meho_backplane.db.models import GraphEdge, GraphNode, Sensor, Tenant
+from meho_backplane.db.models import (
+    GraphEdge,
+    GraphNode,
+    Sensor,
+    ServicePrincipalReadScope,
+    Target,
+    Tenant,
+)
+from meho_backplane.operations import _target_connector_limit
+from meho_backplane.operations._target_connector_limit import connector_limit
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.ui.auth import (
     SESSION_COOKIE_NAME,
     UISessionMiddleware,
@@ -42,8 +56,15 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRFMiddleware
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.topology import old_graph as old_graph_route
 from meho_backplane.ui.routes.topology.estate import _FOCUS_STEPS
 from meho_backplane.ui.templating import reset_templating_for_testing
+from tests._oidc_jwt_helpers import (
+    make_rsa_keypair,
+    mint_token,
+    mock_discovery_and_jwks,
+    public_jwks,
+)
 from tests._ui_role_helpers import allow_ui_operator_role
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 from tests.fixtures.topology_estate_10k import use_scoped_identity
@@ -243,6 +264,7 @@ def _seed_session_sync(
     *,
     tenant_id: uuid.UUID,
     operator_sub: str = "op-42",
+    access_token: str = "access-token-plaintext",
     lifetime: timedelta = timedelta(hours=1),
 ) -> uuid.UUID:
     """Create a ``web_session`` row directly and return its UUID."""
@@ -254,7 +276,7 @@ def _seed_session_sync(
                 session,
                 operator_sub=operator_sub,
                 tenant_id=tenant_id,
-                access_token="access-token-plaintext",
+                access_token=access_token,
                 refresh_token="refresh-token-plaintext",
                 lifetime=lifetime,
             )
@@ -274,13 +296,36 @@ _ESTATE = "/ui/topology/estate"
 _TABLE = "/ui/topology"
 
 
+_KEY = make_rsa_keypair("kid-old-graph")
+_SERVICE_SUB = "login-of-a-service"
+_SECRET = "made-up-password-4791"
+
+
+def _signed_in(
+    tenant_id: uuid.UUID, *, sub: str = "op-42", principal_kind: str | None = None
+) -> TestClient:
+    """A client whose session holds a real signed token. The caller mocks the key server."""
+    token = mint_token(
+        _KEY,
+        sub=sub,
+        tenant_id=str(tenant_id),
+        principal_kind=principal_kind,
+        extra_claims={"azp": f"{sub}-client"} if principal_kind else None,
+    )
+    return _authenticated_client(
+        _seed_session_sync(tenant_id=tenant_id, operator_sub=sub, access_token=token)
+    )
+
+
 @pytest.fixture
-def client(_bff_env: None) -> TestClient:
+def client(_bff_env: None) -> Iterator[TestClient]:
     """A person of tenant A. Tenant B has a node with a name that A does not have."""
     _seed_tenant_row(_TENANT_A, "tenant-a")
     _seed_tenant_row(_TENANT_B, "tenant-b")
     _seed_node(tenant_id=_TENANT_B, kind="vm", name="only-in-b")
-    return _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    with respx.mock(assert_all_called=False) as mock:
+        mock_discovery_and_jwks(mock, public_jwks(_KEY))
+        yield _signed_in(_TENANT_A)
 
 
 def _leads_to(client: TestClient, **query: object) -> tuple[str, dict[str, str]]:
@@ -423,3 +468,209 @@ def test_no_page_links_to_the_old_address(client: TestClient) -> None:
         page = client.get(path)
         assert page.status_code == 200, path
         assert "view=graph" not in page.text, path
+
+
+# --- Text from outside in the address -----------------------------------------
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "//evil.example",
+        "https://evil.example",
+        "\\\\evil.example",
+        "a\r\nSet-Cookie: stolen=1",
+        "\r\nLocation: https://evil.example",
+    ],
+)
+def test_text_in_the_address_stays_a_value(client: TestClient, text: str, htmx: bool) -> None:
+    """It never becomes the host, a second header or a parameter of its own."""
+    headers = {"HX-Request": "true"} if htmx else {}
+    for query, path, expected in (
+        ({"from": text}, _TABLE, {"view": "table", "q": text}),
+        ({"q": text}, _ESTATE, {"q": text}),
+    ):
+        response = client.get(_TABLE, params={"view": "graph", **query}, headers=headers)
+        assert response.status_code == (204 if htmx else 303)
+        raw = response.headers["hx-redirect" if htmx else "location"]
+        assert raw.startswith(f"{path}?") and "\r" not in raw and "\n" not in raw
+        address = urlsplit(raw)
+        assert (address.scheme, address.netloc, address.path) == ("", "", path)
+        assert dict(parse_qsl(address.query)) == expected
+        assert "set-cookie" not in response.headers
+
+
+def test_an_id_of_another_tenant_tells_nothing(client: TestClient) -> None:
+    """The id goes along as it came, whether it is a node or not. The estate page checks it."""
+    theirs = _seed_node(tenant_id=_TENANT_B, kind="vm", name="secret-in-b")
+    for node in (theirs, uuid.uuid4()):
+        assert _leads_to(client, **{"from": "any-name"}, from_id=node) == (
+            _ESTATE,
+            {"mode": "impact", "focus": str(node)},
+        )
+        # The name of the other end is looked up in the person's own tenant.
+        ends = {"from": "any-name", "from_id": node, "to": "secret-in-b"}
+        assert _leads_to(client, **ends) == (_TABLE, {"view": "table", "q": "secret-in-b"})
+
+
+# --- What the caller may see ---------------------------------------------------
+
+
+@pytest.fixture
+def scoped(client: TestClient) -> dict[str, uuid.UUID]:
+    """Tenant A: a target that the caller may see, one that they may not, and no target.
+
+    ``shared`` is a node of all three, ``pair`` only of the two that are hidden.
+    """
+    targets = {name: uuid.uuid4() for name in ("vc-visible", "vc-hidden")}
+
+    async def _seed() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            await use_scoped_identity(session)
+            session.add_all(
+                Target(
+                    id=target_id,
+                    tenant_id=_TENANT_A,
+                    name=name,
+                    product="vmware",
+                    host=f"{name}.example.test",
+                    port=443,
+                    auth_model="shared_service_account",
+                )
+                for name, target_id in targets.items()
+            )
+
+    asyncio.run(_seed())
+
+    def _node(name: str, target: str | None) -> uuid.UUID:
+        target_id = targets[target] if target else None
+        return _seed_node(
+            tenant_id=_TENANT_A,
+            kind="host",
+            name=name,
+            target_id=target_id,
+            source="auto" if target else "curated",
+            source_scope=f"target:{target_id}" if target else None,
+        )
+
+    return {
+        "app": _node("app", "vc-visible"),
+        "esxi": _node("esxi", "vc-visible"),
+        "shared": _node("shared", "vc-visible"),
+        "hidden-shared": _node("shared", "vc-hidden"),
+        "unassigned-shared": _node("shared", None),
+        "secret-host": _node("secret-host", "vc-hidden"),
+        "rack": _node("rack", None),
+        "hidden-pair": _node("pair", "vc-hidden"),
+        "unassigned-pair": _node("pair", None),
+    }
+
+
+def _check_only_visible_names_are_found(caller: TestClient, nodes: dict[str, uuid.UUID]) -> None:
+    app, esxi, shared = (str(nodes[name]) for name in ("app", "esxi", "shared"))
+    assert _leads_to(caller, **{"from": "app"}) == (_ESTATE, {"mode": "impact", "focus": app})
+    path = {"mode": "path", "focus": app}
+    assert _leads_to(caller, **{"from": "app", "to": "esxi"}) == (_ESTATE, {**path, "to": esxi})
+
+    # A hidden node, and a name of several hidden nodes, look like a name of no node.
+    for name in ("never-there", "secret-host", "rack", "pair"):
+        table = (_TABLE, {"view": "table", "q": name})
+        for query in (
+            {"from": name},
+            {"from": name, "to": "app"},
+            {"from": "app", "to": name},
+            {"from": "app", "from_id": app, "to": name},
+        ):
+            assert _leads_to(caller, **query) == table, query
+        kind = {"from": name, "from_kind": "host"}
+        assert _leads_to(caller, **kind) == (_TABLE, {**table[1], "kind": "host"})
+        polled = caller.get(
+            _TABLE, params={"view": "graph", "from": name}, headers={"HX-Request": "true"}
+        )
+        assert polled.headers["hx-redirect"] == f"{_TABLE}?view=table&q={name}"
+
+    # Hidden nodes with the same name do not make a visible one ambiguous.
+    assert _leads_to(caller, **{"from": "shared"})[1] == {"mode": "impact", "focus": shared}
+    assert _leads_to(caller, **{"from": "app", "to": "shared"})[1] == {**path, "to": shared}
+
+
+def test_a_service_login_finds_only_names_in_its_read_scope(scoped: dict[str, uuid.UUID]) -> None:
+    async def _scope() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                ServicePrincipalReadScope(
+                    tenant_id=_TENANT_A,
+                    principal_sub=_SERVICE_SUB,
+                    entries=[{"target_name_pattern": "vc-visible"}],
+                    set_by_sub="person-admin",
+                    set_at=datetime.now(UTC),
+                )
+            )
+
+    asyncio.run(_scope())
+    service = _signed_in(_TENANT_A, sub=_SERVICE_SUB, principal_kind="service")
+    _check_only_visible_names_are_found(service, scoped)
+
+
+def test_a_restricted_target_view_finds_only_names_in_it(
+    client: TestClient, scoped: dict[str, uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Allowed:
+        impl_id, version, product = "allowed", "1.0", "allowed"
+
+    async def _pick(target: Any, *, ingested: bool) -> Any:
+        return _Allowed if target.name == "vc-visible" else None
+
+    # With the whole tenant in view, the same person does find them.
+    found = _leads_to(client, **{"from": "secret-host"})[1]
+    assert found["focus"] == str(scoped["secret-host"])
+    monkeypatch.setattr(_target_connector_limit, "_picked_connector_class", _pick)
+    with connector_limit(frozenset({"allowed-1.0"})):
+        _check_only_visible_names_are_found(client, scoped)
+
+
+@pytest.mark.parametrize("query", [{"from": "app"}, {"from": "app", "to": "secret-host"}])
+@pytest.mark.parametrize("htmx", [False, True])
+@pytest.mark.parametrize(
+    ("error", "error_class"),
+    [
+        (NoTargetViewError(), "NoTargetViewError"),
+        (
+            OperationalError("SELECT 1", {"password": _SECRET}, Exception(_SECRET)),
+            "OperationalError",
+        ),
+        (ConnectionRefusedError(_SECRET), "ConnectionRefusedError"),
+    ],
+)
+def test_a_failed_look_up_is_503_and_leads_nowhere(
+    client: TestClient,
+    scoped: dict[str, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    error_class: str,
+    htmx: bool,
+    query: dict[str, str],
+) -> None:
+    def _fail(*_args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(old_graph_route, "open_focus_read", _fail)
+    with capture_logs() as logs:
+        response = client.get(
+            _TABLE,
+            params={"view": "graph", **query},
+            headers={"HX-Request": "true"} if htmx else {},
+        )
+    assert response.status_code == 503
+    assert response.json() == {"detail": "topology_old_graph_unavailable"}
+    assert response.headers["cache-control"] == "no-store"
+    assert "location" not in response.headers and "hx-redirect" not in response.headers
+    (entry,) = [e for e in logs if e["event"] == "ui_topology_old_graph_unavailable"]
+    assert entry == {
+        "event": "ui_topology_old_graph_unavailable",
+        "log_level": "warning",
+        "tenant_id": str(_TENANT_A),
+        "error_class": error_class,
+    }
+    assert _SECRET not in str(logs) and _SECRET not in response.text

@@ -184,7 +184,9 @@ def test_every_script_and_style_that_a_template_names_is_there() -> None:
     named = {
         name: path.name
         for path in templates_dir().rglob("*.html")
-        for name in re.findall(r'"/ui/static/src/([^"{}?]+)"', path.read_text(encoding="utf-8"))
+        for name in re.findall(
+            r"""['"]/ui/static/src/([^'"{}?]+)['"]""", path.read_text(encoding="utf-8")
+        )
     }
     assert {"app/topology-estate.js", "vendor/htmx.min.js"} <= named.keys()
     missing = {

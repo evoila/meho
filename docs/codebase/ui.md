@@ -3465,13 +3465,18 @@ page. No page of MEHO links to it.
 | `from=<name>`, also with `from_kind` or `from_id` | `mode=impact&focus=<id>` |
 | the same with `direction=dependencies` | `mode=root-cause&focus=<id>` |
 | `from=<name>&to=<name>`, also with `to_kind` | `mode=path&focus=<id>&to=<id>` |
-| a name that no live node has, or that more than one has | The table, searching for that name |
+| a name that no live node the caller may see has, or that more than one has | The table, searching for that name |
 
 - The answer is 303 with `Cache-Control: no-store`. An old page that is still
   open asks with htmx every 30 seconds. It gets 204 with `HX-Redirect`, so the
   browser opens the new page.
-- The names are looked up in the person's tenant only. A node of another tenant
-  leads to the table like a name that never existed.
+- The names are looked up in the person's tenant only, within the read scope of
+  a service login and the bound target view (`open_focus_read`). A node of
+  another tenant, or a hidden one, leads to the table like a name that never
+  existed. It does not make the name of a visible node ambiguous either.
+- `from_id` goes along unread. The estate page checks it.
+- When a name cannot be looked up, the answer is 503 with
+  `Cache-Control: no-store`, never the table.
 - `depth` becomes `hops`, at most 3, because the estate page looks no further.
   `max_hops` becomes the next step the page offers: 4, 8, 12 or 16.
 - A value that is not allowed gets 422, as before.

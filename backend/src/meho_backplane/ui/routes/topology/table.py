@@ -409,7 +409,7 @@ def build_table_router() -> APIRouter:
                 depth=depth,
                 max_hops=max_hops,
             )
-            return await leave_old_graph(request, db_session, session_ctx.tenant_id, old)
+            return await leave_old_graph(request, session_ctx, old)
         return await _render_table(
             request,
             sort=sort,
@@ -433,12 +433,14 @@ def build_table_router() -> APIRouter:
                 "description": (
                     "``view=graph``, the address of the old graph: leads to the same "
                     "thing on ``/ui/topology/estate``, or to the table when a name in "
-                    "``from`` or ``to`` is not the name of exactly one node."
+                    "``from`` or ``to`` is not the name of exactly one node that the "
+                    "caller may see."
                 ),
             },
             503: {
                 "description": (
-                    "The nodes, or what the caller may see, cannot be read. No node is shown."
+                    "The nodes, or what the caller may see, cannot be read. No node is "
+                    "shown, and a name in ``from`` or ``to`` leads nowhere."
                 ),
                 "content": {"text/html": {}},
             },

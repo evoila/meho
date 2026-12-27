@@ -2811,6 +2811,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Rules for agents">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#change-one-rule-on-the-policy-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Change one rule on the Policy page
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3697,6 +3714,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Rules for agents">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#change-one-rule-on-the-policy-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Change one rule on the Policy page
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -4185,6 +4219,20 @@ service agent is an agent login, a service login or a hosted agent run.</p>
 </ul>
 <p>The <code>agents</code> part is accepted, shown in the plan with the list of what
 runs at once, and exported on every install.</p>
+<h3 id="change-one-rule-on-the-policy-page">Change one rule on the Policy page<a class="headerlink" href="#change-one-rule-on-the-policy-page" title="Permanent link">&para;</a></h3>
+<p>An Admin can add, change or remove one rule on the Policy page of the web
+console, with no file:</p>
+<ol>
+<li>Under "Rules for agents", click "Add a rule", or "Change or remove" next
+   to a rule.</li>
+<li>Fill in the form. Choose "Every connector", or pick connectors from the
+   list of your tenant.</li>
+<li>Click "Show what changes". MEHO shows first what the change loosens.</li>
+<li>Click "Ask to apply". The change waits until an Admin approves it.</li>
+</ol>
+<p>MEHO keeps every other part of the policy. If somebody changed the policy
+after you opened the page, MEHO asks for nothing and tells you to load the
+page again. The new file in the history has no comments.</p>
 <h2 id="stricter-approvals">Stricter approvals<a class="headerlink" href="#stricter-approvals" title="Permanent link">&para;</a></h2>
 <p>The install's file and a tenant's file can make approval stricter, by
 risk level or for one operation:</p>
@@ -4215,6 +4263,9 @@ risk level or for one operation:</p>
   refused, and the message names it.</li>
 <li>A tenant's entry can only be stricter than the install's entry: a lower
   role, or no preview where the install asks for one, is refused.</li>
+<li>An Admin can also set the part of the tenant on the Policy page of the web
+  console, under "Stricter approvals of this tenant", in the same steps as
+  for one agent rule.</li>
 <li><code>meho policy diff</code> prints each entry the file adds, changes or removes,
   and <code>meho policy export</code> writes the part.</li>
 <li>The part is accepted on every install.</li>

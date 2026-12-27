@@ -260,6 +260,14 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   tenant. They approve and reject, also their own change and a step out of
   order, and a forced click is refused. It also fails on a line in the
   browser's error log. No operation runs: a stand-in stores the result.
+- **Console roles.** `console_roles_browser.py` signs in a Reader, an Operator,
+  an Admin and a Platform Admin to the production app. Its table `PAGES` names
+  the lowest role that opens each page and sees each button. For every role it
+  checks both halves: the page opens with these buttons, or its address is
+  refused with a page that says so. A second tenant gets no record of the
+  first, and no page shows a secret that MEHO keeps. A new page in the menu
+  needs a line in `PAGES`. A page with a known script fault is a strict
+  expected failure, so the test fails when the fault is gone and the mark can go.
 
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.

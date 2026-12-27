@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Only the nodes with a failure (``topology/focus_unhealthy.py``)."""
+"""Only the nodes that need a look (``topology/focus_unhealthy.py``)."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ async def _read(kind: PrincipalKind = PrincipalKind.USER) -> FocusUnhealthy:
 
 
 def _states(answer: FocusUnhealthy) -> dict[str, tuple[str, str | None]]:
-    """Own status and impact of the nodes with a failure, in the order of the answer."""
+    """Own status and impact of the nodes that need a look, in the order of the answer."""
     return {node.name: (node.status, node.impact) for node in answer.nodes if not node.context}
 
 
@@ -111,7 +111,7 @@ async def test_only_failures_are_listed_with_what_they_are_on() -> None:
         (["ok", "ok"], "available", _counts(monitored=2)),
     ],
 )
-async def test_an_empty_list_says_whether_the_sensors_can_tell(
+async def test_a_list_without_failures_says_whether_the_sensors_can_tell(
     states: list[str], said: str, counts: UnhealthyCounts
 ) -> None:
     graph = _Graph()
@@ -121,7 +121,9 @@ async def test_an_empty_list_says_whether_the_sensors_can_tell(
     await graph.save()
 
     answer = await _read()
-    assert (answer.nodes, answer.edges, answer.complete) == ([], [], True)
+    # A node that nobody can judge is listed. A healthy one and a bare one are not.
+    silent = {f"n-{i}": ("unknown", None) for i, state in enumerate(states) if state != "ok"}
+    assert (_states(answer), answer.edges, answer.complete) == (silent, [], True)
     assert (answer.sensor_health, answer.counts) == (said, counts)
 
 
@@ -135,8 +137,38 @@ async def test_late_and_paused_sensors_do_not_prove_that_all_is_well() -> None:
     await graph.save()
 
     answer = await _read()
-    assert (answer.sensor_health, answer.nodes) == ("unavailable", [])
+    assert answer.sensor_health == "unavailable"
+    assert _states(answer) == {"late": ("unknown", None), "paused": ("unknown", None)}
     assert answer.counts == _counts(monitored=2, no_answer=2)
+
+
+async def test_the_worst_comes_first_and_a_reached_node_names_the_cause() -> None:
+    graph = _Graph()
+    ids = {name: graph.node(name) for name in ("a-silent", "vm", "app", "host", "store", "rack")}
+    graph.edge(ids["vm"], ids["host"])
+    graph.edge(ids["app"], ids["store"], "mounts")
+    graph.edge(ids["host"], ids["rack"], "belongs-to")
+    for name, state in (("host", "critical"), ("store", "degraded"), ("a-silent", "unknown")):
+        graph.sensor(ids[name], state)
+    graph.sensor(ids["vm"], "unknown")  # silent itself, and a failure reaches it
+    await graph.save()
+
+    answer = await _read()
+    assert list(_states(answer).items()) == [
+        ("host", ("critical", None)),
+        ("store", ("warning", None)),
+        ("vm", ("unknown", "critical")),
+        ("app", ("unmonitored", "warning")),
+        ("a-silent", ("unknown", None)),
+    ]
+    assert {node.name: node.impact_from for node in answer.nodes} == {
+        "host": [],
+        "store": [],
+        "vm": ["host"],
+        "app": ["store"],
+        "a-silent": [],
+        "rack": [],
+    }
 
 
 async def test_a_health_read_that_fails_is_never_an_empty_list() -> None:

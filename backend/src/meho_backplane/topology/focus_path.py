@@ -51,6 +51,8 @@ from meho_backplane.topology.focus import (
     _live_node,
     _load_root,
     _read,
+    _relation_words,
+    _title,
     open_focus_read,
 )
 
@@ -59,6 +61,7 @@ __all__ = [
     "MAX_FRONTIER_NODES",
     "MAX_PATH_HOPS",
     "FocusPath",
+    "FocusPathEdge",
     "FocusPathNode",
     "PathEdge",
     "PathLimit",
@@ -267,12 +270,21 @@ class FocusPathNode(_Answer):
     target_name: str | None
 
 
+class FocusPathEdge(FocusEdge):
+    """One step of the path."""
+
+    explanation: str = Field(
+        description="The edge as a sentence. It starts with the node that depends on the "
+        "other one, so it can go against the direction of the path."
+    )
+
+
 class FocusPath(_Answer):
     """The shortest connection between two nodes, or why there is none to show."""
 
     mode: Literal["path"]
-    from_node_id: uuid.UUID
-    to_node_id: uuid.UUID
+    from_node: FocusPathNode = Field(description="The first node, also when no path was found.")
+    to_node: FocusPathNode = Field(description="The second node, also when no path was found.")
     max_hops: int
     relations: list[str] | None = Field(
         description="Only edges of these kinds were followed. Null is every kind."
@@ -288,7 +300,7 @@ class FocusPath(_Answer):
     nodes: list[FocusPathNode] = Field(
         description="From the first node to the second one. Empty when no path was found."
     )
-    edges: list[FocusEdge] = Field(
+    edges: list[FocusPathEdge] = Field(
         description="In the order of the path. `from` depends on `to`, so an edge can point "
         "against the direction of the path."
     )
@@ -318,16 +330,17 @@ async def read_path(
 
     async with open_focus_read(operator) as read:
         start, goal = [
-            await _load_root(read.session, read.tenant_id, node_id, read.visibility)
+            PathNode(root.id, root.kind, root.name, root.target_id)
             for node_id in (from_id, to_id)
+            for root in [await _load_root(read.session, read.tenant_id, node_id, read.visibility)]
         ]
         edge_conditions = _live_edge(read.tenant_id)
         if kinds is not None:
             edge_conditions.append(GraphEdge.kind.in_(kinds))
         search = await find_shortest_path(
             read.session,
-            PathNode(start.id, start.kind, start.name, start.target_id),
-            PathNode(goal.id, goal.kind, goal.name, goal.target_id),
+            start,
+            goal,
             max_hops=max_hops,
             node_conditions=_live_node(read.tenant_id, read.visibility),
             edge_conditions=edge_conditions,
@@ -335,32 +348,36 @@ async def read_path(
         )
 
     labels = read.visibility.labels
+
+    def answer(node: PathNode) -> FocusPathNode:
+        return FocusPathNode(
+            id=node.id,
+            kind=node.kind,
+            name=node.name,
+            target_id=node.target_id if node.target_id in labels else None,
+            target_name=labels.get(node.target_id) if node.target_id else None,
+        )
+
+    on_path = {node.id: node for node in search.nodes}
     return FocusPath(
         mode="path",
-        from_node_id=from_id,
-        to_node_id=to_id,
+        from_node=answer(start),
+        to_node=answer(goal),
         max_hops=max_hops,
         relations=kinds,
         status=search.status,
         limit_reason=search.limit_reason,
         total_hops=len(search.edges) if search.status == "found" else None,
-        nodes=[
-            FocusPathNode(
-                id=node.id,
-                kind=node.kind,
-                name=node.name,
-                target_id=node.target_id if node.target_id in labels else None,
-                target_name=labels.get(node.target_id) if node.target_id else None,
-            )
-            for node in search.nodes
-        ],
+        nodes=[answer(node) for node in search.nodes],
         edges=[
-            FocusEdge(
+            FocusPathEdge(
                 id=edge.id,
                 from_node_id=edge.from_node_id,
                 to_node_id=edge.to_node_id,
                 kind=edge.kind,
                 relation_class=relation_class_for(edge.kind) or "unknown",
+                explanation=f"{_title(on_path[edge.from_node_id], labels)} "
+                f"{_relation_words(edge.kind)} {_title(on_path[edge.to_node_id], labels)}.",
             )
             for edge in search.edges
         ],

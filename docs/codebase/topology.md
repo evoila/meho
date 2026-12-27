@@ -1460,7 +1460,8 @@ the full rows, snapshots included, are read through `result_query`.
 
 `GET /ui/topology/api/focus?node=<node id>&mode=...` (console sign-in, role
 `operator`) answers two questions about one node. It is JSON for the console,
-not a public API, and the console does not call it yet. `mode=path` and
+not a public API. The focused views of the estate map show it (see
+"Focused views" in [ui.md](ui.md)). `mode=path` and
 `mode=unhealthy` are in the two sections below. A parameter that the mode does
 not use gets 422.
 
@@ -1530,6 +1531,10 @@ shortest connection. An edge counts in both directions, whatever it means.
 graph behind `max_hops`), `frontier_limit` (see below) or `time_limit`
 (3 seconds).
 
+`from_node` and `to_node` are the two nodes that were asked for, with name and
+target, also when there is no connection. Each edge has an `explanation`: the
+relation as a sentence, in its stored direction.
+
 - **Search:** from both ends, one statement for each step, always at the end
   with fewer nodes to go on from.
 - **Limit per step:** one step gives at most 1000 new nodes. An end that would
@@ -1547,20 +1552,26 @@ graph behind `max_hops`), `frontier_limit` (see below) or `time_limit`
 ### Only what fails (`topology/focus_unhealthy.py`)
 
 `GET /ui/topology/api/focus?mode=unhealthy` takes no other parameter. It lists
-the nodes with a failure and what each of them is on.
+the nodes with a failure, the nodes whose sensors give no answer, and what each
+of them is on.
 
 - **Which nodes:** `status` is `critical` or `warning` (a check calls this
   `degraded`) from the node's own sensors, or `impact` is set because such a
-  failure reaches it from something it depends on. The rules are those of
-  `load_estate_health`.
+  failure reaches it from something it depends on. A node with `status`
+  `unknown` is listed too: it has sensors, but none gives a current answer (late,
+  paused, skipped or no result yet). The rules are those of
+  `load_estate_health`. A node without a sensor is not listed, and a node that
+  MEHO has not seen lately is not listed for that reason alone.
+- **Where from:** `impact_from` names up to five failing nodes behind `impact`.
 - **Context:** the edges from each listed node to what it is in, runs on or
   depends on, one hop far. A node that is there only for this has
   `context: true`.
 - **Can the sensors tell?** `sensor_health` is `available`, `partial` (some
   nodes with a sensor have no answer) or `unavailable` (no sensor gives an
   answer). An empty list with `unavailable` does not mean that all is well.
-- **Is it all?** `counts` is always exact. At most 250 nodes with a failure are
-  listed, own failures first, then the worst, then by name. `limit_reason` is
+- **Is it all?** `counts` is always exact. At most 250 nodes are
+  listed: own failures first, then nodes that a failure reaches, then those
+  without an answer; the worst first, then by name. `limit_reason` is
   `node_limit`, `edge_limit` (1000) or `time_limit`.
 - **Who sees what:** a failure of a node that the caller may not see is not
   counted, also not as `impact` on a node that the caller sees.

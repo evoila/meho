@@ -53,9 +53,9 @@ export async function askServer(path, query, signal) {
 
 // For something the person asked for. Gives null when the session ended: the
 // browser goes to the sign-in page.
-export async function readJson(path, query) {
+export async function readJson(path, query, signal) {
   try {
-    return await askServer(path, query);
+    return await askServer(path, query, signal);
   } catch (error) {
     if (!(error instanceof SignedOut) || !error.signIn) throw error;
     window.location.assign(error.signIn);

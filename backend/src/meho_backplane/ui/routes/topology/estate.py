@@ -54,6 +54,8 @@ from meho_backplane.topology.estate_status import (
     read_topology_status,
 )
 from meho_backplane.topology.expand import GroupId
+from meho_backplane.topology.focus import DEFAULT_FOCUS_HOPS, MAX_FOCUS_HOPS
+from meho_backplane.topology.focus_path import DEFAULT_PATH_HOPS, MAX_PATH_HOPS
 from meho_backplane.topology.grouping import live_node_conditions
 from meho_backplane.topology.overview import (
     GROUPS_CURSOR_PATTERN,
@@ -77,6 +79,13 @@ _DRIFT_WINDOW: Final = timedelta(hours=24)
 
 #: The page asks for the health of what it shows this often.
 _CHECK_SECONDS: Final = 30
+
+#: The lists of steps on the page: id, words, choices and the normal choice. The
+#: focus route refuses more steps than these.
+_FOCUS_STEPS: Final = (
+    ("hops", "Steps away", tuple(range(1, MAX_FOCUS_HOPS + 1)), DEFAULT_FOCUS_HOPS),
+    ("path", "Longest path", tuple(range(4, MAX_PATH_HOPS + 1, 4)), DEFAULT_PATH_HOPS),
+)
 
 #: Icon per product. Any other product gets the plug. The product name is
 #: always on the card too, so the icon carries no meaning of its own.
@@ -406,6 +415,7 @@ def build_estate_router() -> APIRouter:
                 "csrf_token": csrf_token,
                 "page": page,
                 "check_seconds": _CHECK_SECONDS,
+                "focus_steps": _FOCUS_STEPS,
             },
             status_code=200 if page is not None else 503,
         )

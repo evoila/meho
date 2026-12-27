@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 evoila Group
 //
-// The search box of the estate map. "/" puts the cursor in it. It searches the
-// whole estate on the server, also what no open card shows. The arrow keys
-// and Enter pick a match, Escape closes the list.
+// The search boxes of the estate page. Each searches the whole estate on the
+// server, also what no open card shows. The arrow keys and Enter pick a match,
+// Escape closes the list. "/" puts the cursor in the one above the map. The
+// other ones pick an asset for a focused view (topology-estate-focus.js).
 //
 // Names come from outside systems, so they go into the page as text only.
 
@@ -12,10 +13,9 @@ import { readJson } from "./topology-estate-read.js";
 const MATCHES = 10;
 const WAIT_MS = 200;
 
-// Calls `pick(id)` for the match a person picks, and `searched(text)` for each
+// Calls `pick(match)` for the match a person picks, and `searched(text)` for each
 // text that was searched.
-export function setUpFind(pick, searched) {
-  const box = document.getElementById("estate-find");
+function setUpSearch(box, pick, searched) {
   const input = box.querySelector("input");
   const panel = box.querySelector(".estate-found");
   const list = panel.querySelector("ul");
@@ -26,7 +26,6 @@ export function setUpFind(pick, searched) {
   let active = -1;
   let timer = 0;
   let newest = 0; // an answer to an older text is thrown away
-  box.hidden = false;
 
   function show(text) {
     status.textContent = text;
@@ -63,12 +62,12 @@ export function setUpFind(pick, searched) {
 
   function choose(match) {
     close();
-    pick(match.id);
+    pick(match);
   }
 
   function makeRow(match, index) {
     const row = template.content.firstElementChild.cloneNode(true);
-    row.id = `estate-found-${index}`;
+    row.id = `${list.id}-${index}`;
     row.querySelector(".estate-found__name").textContent = match.name;
     const inside = [match.group_label, ...match.ancestors.map(({ name }) => name)];
     row.querySelector(".estate-found__place").textContent =
@@ -140,6 +139,15 @@ export function setUpFind(pick, searched) {
     if (!box.contains(event.relatedTarget)) close();
   });
 
+  return input;
+}
+
+// The search box above the map: `pick(id)` gets the node a person picks.
+export function setUpFind(pick, searched) {
+  const box = document.getElementById("estate-find");
+  const input = setUpSearch(box, ({ id }) => pick(id), searched);
+  box.hidden = false;
+
   document.addEventListener("keydown", (event) => {
     if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
@@ -152,6 +160,34 @@ export function setUpFind(pick, searched) {
   return {
     setText(text) {
       input.value = text;
+    },
+  };
+}
+
+// A field that holds one asset: `pick(match)` gets the one a person picks. A text
+// that nobody picked a match for goes away again, so the field never names
+// another asset than the view shows.
+export function setUpPicker(box, pick) {
+  let kept = "";
+  const input = setUpSearch(
+    box,
+    (match) => {
+      kept = match.name;
+      input.value = kept;
+      pick(match);
+    },
+    () => {},
+  );
+  input.addEventListener("focus", () => input.select());
+  box.addEventListener("focusout", (event) => {
+    if (!box.contains(event.relatedTarget)) input.value = kept;
+  });
+  return {
+    // Not while a person types: an answer may arrive in the middle of a word.
+    setText(text) {
+      const typing = document.activeElement === input && input.value !== kept;
+      kept = text;
+      if (!typing) input.value = text;
     },
   };
 }

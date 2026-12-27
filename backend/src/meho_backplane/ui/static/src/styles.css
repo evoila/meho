@@ -785,7 +785,7 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
    that may be over; the words and the message above the map stay. */
 .estate-canvas[data-health="old"] .estate-card { border-inline-start-color: var(--meho-text-subtle); }
 
-.estate-canvas[data-health="old"] :is(.estate-pill, .estate-live p) {
+.estate-split:has(> #estate-view > .estate-canvas[data-health="old"]) :is(.estate-pill, .estate-live p) {
   color: var(--meho-text-muted);
 }
 
@@ -943,6 +943,160 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   cursor: pointer;
 }
 
+/* ---- a focused view: one part of the estate instead of the map ---- */
+
+.estate-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.estate-modes[hidden] {
+  display: none;
+}
+
+/* Not the colour alone: a person sees the pressed one in every theme. */
+.estate-modes [aria-pressed="true"] {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  text-decoration: underline;
+}
+
+.estate-focus {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.estate-focus[hidden] {
+  display: none;
+}
+
+.estate-focus__title {
+  min-width: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.estate-focus__ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+}
+
+.estate-focus__end,
+.estate-focus__steps {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.estate-focus__end {
+  flex: 0 1 22rem;
+}
+
+.estate-focus__end .estate-find__field {
+  flex: 1 1 auto;
+}
+
+.estate-focus__steps .select {
+  width: 5rem;
+}
+
+.estate-focus__end[hidden],
+.estate-focus__steps[hidden] {
+  display: none;
+}
+
+.estate-focus__message {
+  overflow-wrap: anywhere;
+}
+
+.estate-focus__message[data-state="problem"],
+.estate-focus__missing {
+  color: var(--meho-warning-text);
+}
+
+.estate-focus__message[data-state="healthy"] {
+  color: var(--meho-success-text);
+}
+
+.estate-focus__message :is(a, button),
+.estate-focus__reasons button {
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.estate-focus__missing {
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.estate-focus__columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  align-items: start;
+  gap: 1rem;
+}
+
+.estate-focus__column-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.estate-focus__column[data-main] .estate-focus__column-title {
+  text-decoration: underline;
+}
+
+.estate-focus__empty {
+  width: 11rem;
+  border: 1px dashed var(--meho-text-subtle);
+  border-radius: var(--radius-field);
+  padding: 0.5rem 0.625rem;
+  font-size: 0.8125rem;
+  color: var(--meho-text-muted);
+  background: var(--color-base-100);
+}
+
+/* The asset the view is about, or an end of a path. */
+.estate-node--root {
+  border: 3px solid var(--color-base-content);
+}
+
+.estate-focus__reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.estate-focus__reasons h4 {
+  font-weight: 600;
+}
+
+.estate-focus__reasons ol {
+  list-style: decimal;
+  padding-inline-start: 1.5rem;
+}
+
+.estate-focus__reasons li {
+  padding-block: 0.125rem;
+}
+
+.estate-focus__reasons li > button {
+  text-align: start;
+  font-weight: 500;
+}
+
+.estate-focus__reasons li > :first-child {
+  margin-inline-end: 0.5rem;
+}
+
 /* ---- the map: the script knows a place for every card and label ---- */
 
 .estate-view--map {
@@ -951,6 +1105,12 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   border: 1px solid var(--color-base-300);
   border-radius: var(--radius-box);
   background: var(--color-base-200);
+}
+
+/* A small part of the estate needs less room than the whole. */
+.estate-focus .estate-view--map {
+  height: auto;
+  max-height: max(24rem, 70dvh);
 }
 
 .estate-canvas--map {
@@ -963,8 +1123,33 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   display: contents;
 }
 
+.estate-canvas--map :is(.estate-focus__columns, .estate-focus__column) {
+  display: contents;
+}
+
+/* Stays at the top when a person scrolls down a long column. */
+.estate-canvas--map .estate-focus__column-title {
+  position: sticky;
+  top: 0.75rem;
+  z-index: 2;
+  width: max-content;
+  height: 1.5rem;
+  margin-bottom: -1.5rem;
+  border-radius: var(--radius-field);
+  padding-inline: 0.25rem;
+  background: var(--color-base-200);
+  white-space: nowrap;
+}
+
+/* The titles of groups that are no columns are for a screen reader. */
+
+.estate-canvas--map .estate-focus__columns:not([data-placed]) .estate-focus__column-title {
+  clip-path: inset(50%);
+}
+
 .estate-canvas--map .estate-card,
 .estate-canvas--map .estate-node,
+.estate-canvas--map .estate-focus__empty,
 .estate-canvas--map .estate-link {
   position: absolute;
   z-index: 1; /* above the lines, which come later in the page */
@@ -1011,6 +1196,15 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
 
 .estate-line path {
   fill: none;
+}
+
+/* The arrow at the end of a line in a focused view. */
+.estate-line .estate-line__tip {
+  fill: var(--meho-text-subtle);
+}
+
+.estate-line:is(:hover, :focus-visible, [data-picked]) .estate-line__tip {
+  fill: var(--color-primary);
 }
 
 .estate-line__ink {

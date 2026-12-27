@@ -344,6 +344,15 @@ def _page_filters(request: Request) -> dict[str, str]:
     }
 
 
+#: Views of the estate page that start at the node: words, ``mode`` and which end it is.
+_FOCUS_LINKS: Final = (
+    ("Impact", "impact", "focus"),
+    ("Root cause", "root-cause", "focus"),
+    ("Path from here", "path", "focus"),
+    ("Path to here", "path", "to"),
+)
+
+
 def _build_drawer_context(
     *,
     node: GraphNode,
@@ -366,6 +375,14 @@ def _build_drawer_context(
     # In the history address ``kind`` is the kind of the node.
     for_history = {"filter_kind" if name == "kind" else name: filters[name] for name in filters}
     return {
+        "focus_links": [
+            (
+                label,
+                f"/ui/topology/estate?"
+                f"{urlencode({'mode': mode, end: str(node.id), **selection, **filters})}",
+            )
+            for label, mode, end in _FOCUS_LINKS
+        ],
         "node": node,
         "outgoing_edges": outgoing,
         "incoming_edges": incoming,

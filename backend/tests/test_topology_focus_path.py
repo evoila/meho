@@ -59,6 +59,9 @@ async def test_the_path_goes_from_the_first_node_to_the_second_whatever_way_the_
     assert _names(across) == ["store", "vm", "host"]
     assert {edge.from_node_id for edge in across.edges} == {ids["vm"]}
     assert (there.nodes[0].target_name, there.nodes[-1].target_name) == ("vc-a", None)
+    assert (there.from_node, there.to_node) == (there.nodes[0], there.nodes[-1])
+    # Each step says who depends on whom, also when the path goes the other way.
+    assert there.edges[1].explanation == 'vm "vm" (vc-a) runs on host "host" (vc-a).'
 
 
 async def test_a_node_is_connected_to_itself_without_an_edge() -> None:
@@ -137,6 +140,7 @@ async def test_no_path_and_each_limit_are_different_answers(
 
     nothing = await read_path(op, ids["left"], ids["alone"], max_hops=1)
     assert _said(nothing) == ("no_path", None, None)
+    assert (nothing.from_node.name, nothing.to_node.name) == ("left", "alone")
     assert (nothing.nodes, nothing.edges) == ([], [])
 
     near = await read_path(op, ids["left"], ids["right"], max_hops=1)

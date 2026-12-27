@@ -233,8 +233,20 @@ close a card to make room. Nothing on the map can be moved or deleted.
 - **Apply changes:** when targets, nodes or links came or went, MEHO tells you
   above the map. The map stays as it is until you press **Apply changes**. Your
   open cards, your selection and the zoom stay.
-- **Share:** the address of the page has the selected node. Send it to a
-  colleague, and the same node opens for them, if they may see it. **Back** and
+- **Impact:** what a failure of one asset can reach. The map shows three
+  columns: what the asset depends on, the asset, and the systems it affects.
+- **Root cause:** the same columns, for the other question: which of the things
+  that the asset depends on can be the cause of its trouble?
+- **Path:** a shortest connection between two assets. The arrows show which
+  asset depends on which. Click a line to see the evidence. "No path found"
+  means that MEHO looked everywhere you may look. When it had to stop early, it
+  says so.
+- **Only unhealthy:** the assets that fail, that a failure reaches, or whose
+  sensors give no answer, and what they run on.
+- **Back to estate map** closes these views. You can also open them from the
+  details of an asset. MEHO tells you when a view does not show everything.
+- **Share:** the address of the page has the selected node or the open view. Send it to a
+  colleague, and they see the same, if they may see it. **Back** and
   **Forward** in the browser work too.
 
 **Table** and **Graph** at the top open the other two views. The selected node

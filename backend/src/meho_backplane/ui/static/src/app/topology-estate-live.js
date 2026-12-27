@@ -169,7 +169,8 @@ function showOnTarget(card, group, now) {
   }
 }
 
-function showOnNode(card, node) {
+// `node` has what the server says about it, or is missing when it is gone.
+export function showOnNode(card, node) {
   const find = (part) => card.querySelector(`:scope > .estate-head .estate-node__${part}`);
   const [health, impact, seen] = ["health", "impact", "seen"].map(find);
   health.dataset.state = node ? node.status : "unknown";
@@ -182,8 +183,9 @@ function showOnNode(card, node) {
 
 // ---- the checks ----------------------------------------------------------
 
-// `targets` are the boxes of the targets; `shown` holds the node boxes by id.
-export function startLive({ canvas, targets, shown, view }) {
+// `targets` are the boxes of the targets, `boxes()` gives those of all nodes. A
+// node can have two: one on the map and one in a focused view.
+export function startLive({ canvas, targets, boxes, view }) {
   const NODE_ID = window.mehoTopology.NODE_ID;
   const every = Number(canvas.dataset.checkSeconds) * 1000;
   const cursor = new URL(window.location.href).searchParams.get("cursor");
@@ -207,12 +209,12 @@ export function startLive({ canvas, targets, shown, view }) {
 
   async function ask(whole, signal) {
     const groups = whole ? targets.map((box) => box.id) : [];
-    const nodes = whole ? [...shown.values()].filter((box) => NODE_ID.test(box.id)) : newBoxes();
+    const nodes = whole ? nodeIds(boxes()) : newNodes();
     const answers = [];
     let from = 0;
     do {
       const someGroups = groups.slice(from * MAX_GROUPS, (from + 1) * MAX_GROUPS);
-      const someNodes = nodes.slice(from * MAX_NODES, (from + 1) * MAX_NODES).map(({ id }) => id);
+      const someNodes = nodes.slice(from * MAX_NODES, (from + 1) * MAX_NODES);
       const query = [
         ...someGroups.map((id) => ["group", id]),
         ...someNodes.map((id) => ["node", id]),
@@ -234,7 +236,7 @@ export function startLive({ canvas, targets, shown, view }) {
       if (running !== mine) return; // the tab was hidden; a new check follows
       showNodes(answers);
       if (whole) showRest(answers);
-      newDueAt = newBoxes().length ? Date.now() : Infinity;
+      newDueAt = newNodes().length ? Date.now() : Infinity;
     } catch (error) {
       if (running !== mine) return;
       fail(error);
@@ -246,7 +248,7 @@ export function startLive({ canvas, targets, shown, view }) {
   function showNodes(answers) {
     const nodes = new Map(answers.flatMap((one) => one.nodes).map((one) => [one.id, one]));
     const gone = new Set(answers.flatMap((one) => one.missing_nodes));
-    for (const box of shown.values()) {
+    for (const box of boxes()) {
       // Neither: the card was opened after the request.
       if (!nodes.has(box.id) && !gone.has(box.id)) continue;
       showOnNode(box.element, nodes.get(box.id));
@@ -274,7 +276,10 @@ export function startLive({ canvas, targets, shown, view }) {
     canvas.dataset.health = "live";
   }
 
-  const newBoxes = () => [...shown.values()].filter((box) => !box.checked && NODE_ID.test(box.id));
+  const nodeIds = (some) => [
+    ...new Set(some.map(({ id }) => id).filter((id) => NODE_ID.test(id))),
+  ];
+  const newNodes = () => nodeIds(boxes().filter((box) => !box.checked));
 
   function sayTime(now) {
     time.dateTime = now.toISOString();
@@ -346,7 +351,7 @@ export function startLive({ canvas, targets, shown, view }) {
     // New cards are on the map: they want their health now, not at the next
     // check. After an error the next try is early enough.
     lookAtNew() {
-      if (failures || !newBoxes().length) return;
+      if (failures || !newNodes().length) return;
       newDueAt = Date.now() + NEW_WAIT_MS;
       plan();
     },

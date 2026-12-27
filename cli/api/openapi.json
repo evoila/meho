@@ -42448,15 +42448,13 @@
             "const": "path",
             "title": "Mode"
           },
-          "from_node_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "From Node Id"
+          "from_node": {
+            "$ref": "#/components/schemas/FocusPathNode",
+            "description": "The first node, also when no path was found."
           },
-          "to_node_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "To Node Id"
+          "to_node": {
+            "$ref": "#/components/schemas/FocusPathNode",
+            "description": "The second node, also when no path was found."
           },
           "max_hops": {
             "type": "integer",
@@ -42508,7 +42506,7 @@
           },
           "edges": {
             "items": {
-              "$ref": "#/components/schemas/FocusEdge"
+              "$ref": "#/components/schemas/FocusPathEdge"
             },
             "type": "array",
             "title": "Edges",
@@ -42519,8 +42517,8 @@
         "type": "object",
         "required": [
           "mode",
-          "from_node_id",
-          "to_node_id",
+          "from_node",
+          "to_node",
           "max_hops",
           "relations",
           "status",
@@ -42531,6 +42529,56 @@
         ],
         "title": "FocusPath",
         "description": "The shortest connection between two nodes, or why there is none to show."
+      },
+      "FocusPathEdge": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          },
+          "explanation": {
+            "type": "string",
+            "title": "Explanation",
+            "description": "The edge as a sentence. It starts with the node that depends on the other one, so it can go against the direction of the path."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "from_node_id",
+          "to_node_id",
+          "kind",
+          "relation_class",
+          "explanation"
+        ],
+        "title": "FocusPathEdge",
+        "description": "One step of the path."
       },
       "FocusPathNode": {
         "properties": {
@@ -42657,7 +42705,7 @@
               "unavailable"
             ],
             "title": "Sensor Health",
-            "description": "Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well."
+            "description": "Whether the sensors can tell. With `unavailable` an empty list does not mean that all is well: no node has a sensor."
           },
           "counts": {
             "$ref": "#/components/schemas/UnhealthyCounts"
@@ -42684,7 +42732,7 @@
             },
             "type": "array",
             "title": "Nodes",
-            "description": "Own failures first, then the worst, then by name. Context nodes last."
+            "description": "Own failures first, then nodes that a failure reaches, then nodes whose sensors give no answer. Critical before warning, then by name. Context nodes last."
           },
           "edges": {
             "items": {
@@ -55828,7 +55876,7 @@
           "no_answer"
         ],
         "title": "UnhealthyCounts",
-        "description": "All nodes with a failure, also those that are not listed. Each counts once."
+        "description": "All nodes that need a look, also those that are not listed."
       },
       "UnhealthyNode": {
         "properties": {
@@ -55879,10 +55927,18 @@
             "title": "Impact",
             "description": "The worst failure that reaches the node from what it depends on."
           },
+          "impact_from": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Impact From",
+            "description": "Names of the failing nodes that reach it, at most five."
+          },
           "context": {
             "type": "boolean",
             "title": "Context",
-            "description": "True when the node is here only because a listed node is on it. Its `status` can still be a failure when `limit_reason` is `node_limit`."
+            "description": "True when the node is here only because a listed node is on it. Its `status` can still need a look when `limit_reason` is `node_limit`."
           }
         },
         "additionalProperties": false,
@@ -55895,10 +55951,11 @@
           "target_name",
           "status",
           "impact",
+          "impact_from",
           "context"
         ],
         "title": "UnhealthyNode",
-        "description": "A node with a failure, or one that such a node is on."
+        "description": "A node that needs a look, or one that such a node is on."
       },
       "UsageReport": {
         "properties": {

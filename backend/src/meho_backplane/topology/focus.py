@@ -51,7 +51,7 @@ import uuid
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, Protocol
 
 import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict, Field
@@ -219,6 +219,17 @@ class _Found:
     hops: int = 0
     via: FocusEdge | None = None
     via_node_id: uuid.UUID | None = None
+
+
+class _Named(Protocol):
+    """What :func:`_title` needs of a node."""
+
+    @property
+    def kind(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def target_id(self) -> uuid.UUID | None: ...
 
 
 @dataclass(slots=True)
@@ -606,6 +617,11 @@ def _nodes(
     ]
 
 
+def _relation_words(kind: str) -> str:
+    """An edge kind as words that stand between the names of its two nodes."""
+    return _KIND_WORDS.get(kind) or kind.translate(_TO_SPACES)
+
+
 def _explain(
     nodes: Mapping[uuid.UUID, _Found],
     node: _Found,
@@ -618,7 +634,7 @@ def _explain(
     """
     chain = [_title(node, labels)]
     while node.via is not None and node.via_node_id is not None:
-        words = _KIND_WORDS.get(node.via.kind) or node.via.kind.translate(_TO_SPACES)
+        words = _relation_words(node.via.kind)
         node = nodes[node.via_node_id]
         chain += [words, _title(node, labels)]
     if side == "upstream":
@@ -628,7 +644,7 @@ def _explain(
     return f"{first} {', which '.join(links)}."
 
 
-def _title(node: _Found, labels: Mapping[uuid.UUID, str]) -> str:
+def _title(node: _Named, labels: Mapping[uuid.UUID, str]) -> str:
     """Kind, name and target: many targets have a node with the same name."""
     target = labels.get(node.target_id) if node.target_id and node.kind != "target" else None
     return f'{node.kind} "{node.name}"' + (f" ({target})" if target else "")

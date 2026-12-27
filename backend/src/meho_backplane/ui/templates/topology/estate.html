@@ -12,6 +12,8 @@
   #estate-node-template for each node and fills in text only. The names of
   the cards and the links become buttons that show details in #node-drawer.
   topology-estate-live.js keeps .estate-live of each card up to date.
+  topology-estate-focus.js shows one part of the estate in #estate-focus, in
+  the place of the map.
 
   Nothing here changes data: no form, no drag, no delete.
 -#}
@@ -36,6 +38,38 @@
     <p class="estate-inside__links" hidden></p>
     <ul class="estate-nodes" aria-label="Inside {{ name }}"></ul>
     <svg class="estate-lines" role="group" aria-label="Links inside {{ name }}"></svg>
+  </div>
+{%- endmacro %}
+
+{# A field that searches the whole estate. topology-estate-find.js fills it. #}
+{% macro search_field(id, shortcut="") -%}
+  <div class="estate-find__field">
+    <input
+      type="search"
+      id="{{ id }}-text"
+      class="input input-sm w-full"
+      placeholder="Name, IP, MAC or id"
+      maxlength="255"
+      autocomplete="off"
+      spellcheck="false"
+      role="combobox"
+      aria-autocomplete="list"
+      aria-expanded="false"
+      aria-controls="{{ id }}-list"
+      {%- if shortcut %} aria-keyshortcuts="{{ shortcut }}"{% endif %}
+    />
+    <div class="estate-found" hidden>
+      <ul id="{{ id }}-list" role="listbox" aria-label="Nodes found"></ul>
+      <p class="estate-found__status" role="status"></p>
+    </div>
+  </div>
+{%- endmacro %}
+
+{% macro zoom_buttons(id, label) -%}
+  <div id="{{ id }}" class="join" role="group" aria-label="{{ label }}" hidden>
+    <button type="button" class="btn btn-sm join-item" data-zoom="out" aria-label="Zoom out">&minus;</button>
+    <button type="button" class="btn btn-sm join-item" data-zoom="fit">Fit</button>
+    <button type="button" class="btn btn-sm join-item" data-zoom="in" aria-label="Zoom in">+</button>
   </div>
 {%- endmacro %}
 
@@ -97,26 +131,7 @@
       {# Works with the script only, so the script shows it. #}
       <div id="estate-find" class="estate-find" role="search" hidden>
         <label class="text-sm font-medium" for="estate-find-text">Find a node</label>
-        <div class="estate-find__field">
-          <input
-            type="search"
-            id="estate-find-text"
-            class="input input-sm w-full"
-            placeholder="Name, IP, MAC or id"
-            maxlength="255"
-            autocomplete="off"
-            spellcheck="false"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded="false"
-            aria-controls="estate-found-list"
-            aria-keyshortcuts="/"
-          />
-          <div class="estate-found" hidden>
-            <ul id="estate-found-list" role="listbox" aria-label="Nodes found"></ul>
-            <p class="estate-found__status" role="status"></p>
-          </div>
-        </div>
+        {{ search_field("estate-find", shortcut="/") }}
         <span class="text-xs text-muted">Press <kbd class="kbd kbd-xs">/</kbd> to search.</span>
       </div>
       {# The map never adds, moves or removes a card by itself. #}
@@ -135,6 +150,21 @@
     </template>
     <p id="estate-pick-message" class="estate-pick-message" role="status"></p>
 
+    {# The views of one part of the estate. The script shows them. #}
+    <div id="estate-modes" class="estate-modes" role="group" aria-label="Investigate" hidden>
+      <span class="text-sm font-medium" aria-hidden="true">Investigate</span>
+      <div class="join">
+        {% for mode, label, title in (
+          ("impact", "Impact", "What can be affected when an asset fails"),
+          ("root-cause", "Root cause", "What an asset depends on"),
+          ("path", "Path", "How two assets are connected"),
+          ("unhealthy", "Only unhealthy", "Only the assets that need a look, and what they are on"),
+        ) %}
+          <button type="button" class="btn btn-sm join-item" data-mode="{{ mode }}" aria-pressed="false" title="{{ title }}">{{ label }}</button>
+        {% endfor %}
+      </div>
+    </div>
+
     <div class="estate-bar">
       <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
         {# How old the health on the map is. The script shows one of these two.
@@ -149,11 +179,7 @@
         <button type="button" id="estate-again" class="btn btn-sm" hidden>Draw the map again</button>
       </div>
       {# The script shows these when the map is drawn. #}
-      <div id="estate-zoom" class="join" role="group" aria-label="Zoom" hidden>
-        <button type="button" class="btn btn-sm join-item" data-zoom="out" aria-label="Zoom out">&minus;</button>
-        <button type="button" class="btn btn-sm join-item" data-zoom="fit">Fit</button>
-        <button type="button" class="btn btn-sm join-item" data-zoom="in" aria-label="Zoom in">+</button>
-      </div>
+      {{ zoom_buttons("estate-zoom", "Zoom") }}
     </div>
 
     <div class="estate-split">
@@ -225,6 +251,51 @@
           <svg id="estate-lines" class="estate-lines" role="group" aria-label="Links between targets"></svg>
         </div>
       </div>
+
+      {# One part of the estate instead of the map. The script fills it. #}
+      <section id="estate-focus" class="estate-focus" aria-labelledby="estate-focus-title" hidden>
+        <header class="estate-bar">
+          <h2 id="estate-focus-title" class="estate-focus__title" tabindex="-1"></h2>
+          <button type="button" id="estate-focus-back" class="btn btn-sm btn-primary">Back to estate map</button>
+        </header>
+        <div class="estate-focus__ask">
+          {% for end, label in (("focus", "Asset"), ("to", "To")) %}
+            <div id="estate-focus-{{ end }}" class="estate-focus__end" role="search" hidden>
+              <label class="text-sm font-medium" for="estate-focus-{{ end }}-text">{{ label }}</label>
+              {{ search_field("estate-focus-" ~ end) }}
+            </div>
+          {% endfor %}
+          {# The first list is for the views around one asset, the second for a path. #}
+          {% for id, label, steps, normal in focus_steps %}
+            <label class="estate-focus__steps" hidden>
+              <span class="text-sm font-medium">{{ label }}</span>
+              <select id="estate-focus-{{ id }}" class="select select-sm">
+                {% for step in steps %}
+                  <option value="{{ step }}"{% if step == normal %} selected{% endif %}>{{ step }}</option>
+                {% endfor %}
+              </select>
+            </label>
+          {% endfor %}
+        </div>
+        <div id="estate-focus-message" class="estate-focus__message" role="status"></div>
+        <ul id="estate-focus-missing" class="estate-focus__missing" role="status" aria-label="What is missing" hidden></ul>
+        <div class="estate-bar">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3 text-sm text-muted">
+            <span id="estate-focus-read-at"></span>
+            <button type="button" id="estate-focus-again" class="btn btn-sm" hidden>Read again</button>
+            <span id="estate-focus-legend" hidden>An arrow points to what an asset depends on. Pick a line to see its evidence.</span>
+          </div>
+          {{ zoom_buttons("estate-focus-zoom", "Zoom of this view") }}
+        </div>
+        <p id="estate-focus-lines-problem" class="estate-pick-message" role="status"></p>
+        <div id="estate-focus-view" class="estate-view" role="region" aria-labelledby="estate-focus-title" hidden>
+          <div id="estate-focus-canvas" class="estate-canvas">
+            <div class="estate-focus__columns"></div>
+            <svg class="estate-lines" role="group" aria-label="Links between these assets"></svg>
+          </div>
+        </div>
+        <div id="estate-focus-reasons" class="estate-focus__reasons"></div>
+      </section>
 
       <template id="estate-node-template">
         <li class="estate-node">

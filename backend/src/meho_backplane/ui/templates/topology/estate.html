@@ -13,7 +13,8 @@
   the cards and the links become buttons that show details in #node-drawer.
   topology-estate-live.js keeps .estate-live of each card up to date.
   topology-estate-focus.js shows one part of the estate in #estate-focus, in
-  the place of the map.
+  the place of the map. topology-estate-drift.js marks what changed since a
+  time the person picks, and adds a card for each removed node.
 
   Nothing here changes data: no form, no drag, no delete.
 -#}
@@ -102,7 +103,7 @@
     <div class="meho-card p-6 text-sm text-muted" data-test="estate-empty">
       {% if page.paged %}
         There are no targets on this page.
-        <a class="link" href="/ui/topology/estate">Go to the first page</a>.
+        <a class="link" data-topology-page href="/ui/topology/estate">Go to the first page</a>.
       {% else %}
         There is nothing to show yet.
         <a class="link" href="/ui/connectors">Add a target</a>, and MEHO finds what is behind it.
@@ -115,9 +116,9 @@
           {{ page.cards | length }} of {{ "{:,}".format(page.total_groups) }} targets are on this page.
           Links to targets on other pages are not shown.
         </span>
-        <a class="link" href="/ui/topology/estate">First page</a>
+        <a class="link" data-topology-page href="/ui/topology/estate">First page</a>
         {% if page.next_cursor %}
-          <a class="link" href="/ui/topology/estate?cursor={{ page.next_cursor | urlencode }}">Next page</a>
+          <a class="link" data-topology-page href="/ui/topology/estate?cursor={{ page.next_cursor | urlencode }}">Next page</a>
         {% endif %}
       </div>
     {% endif %}
@@ -150,20 +151,46 @@
     </template>
     <p id="estate-pick-message" class="estate-pick-message" role="status"></p>
 
-    {# The views of one part of the estate. The script shows them. #}
-    <div id="estate-modes" class="estate-modes" role="group" aria-label="Investigate" hidden>
-      <span class="text-sm font-medium" aria-hidden="true">Investigate</span>
-      <div class="join">
-        {% for mode, label, title in (
-          ("impact", "Impact", "What can be affected when an asset fails"),
-          ("root-cause", "Root cause", "What an asset depends on"),
-          ("path", "Path", "How two assets are connected"),
-          ("unhealthy", "Only unhealthy", "Only the assets that need a look, and what they are on"),
-        ) %}
-          <button type="button" class="btn btn-sm join-item" data-mode="{{ mode }}" aria-pressed="false" title="{{ title }}">{{ label }}</button>
-        {% endfor %}
+    <div class="estate-bar">
+      {# The views of one part of the estate. The script shows them. #}
+      <div id="estate-modes" class="estate-modes" role="group" aria-label="Investigate" hidden>
+        <span class="text-sm font-medium" aria-hidden="true">Investigate</span>
+        <div class="join">
+          {% for mode, label, title in (
+            ("impact", "Impact", "What can be affected when an asset fails"),
+            ("root-cause", "Root cause", "What an asset depends on"),
+            ("path", "Path", "How two assets are connected"),
+            ("unhealthy", "Only unhealthy", "Only the assets that need a look, and what they are on"),
+          ) %}
+            <button type="button" class="btn btn-sm join-item" data-mode="{{ mode }}" aria-pressed="false" title="{{ title }}">{{ label }}</button>
+          {% endfor %}
+        </div>
+      </div>
+
+      {# What changed since a point in time. The script shows it: the address keeps
+         the choice (?drift=), and the marks come from /ui/topology/api/drift. #}
+      <div id="estate-drift" class="estate-drift" role="group" aria-label="Changes on the map" hidden>
+        <label class="text-sm font-medium" for="estate-drift-window">Changes</label>
+        <select id="estate-drift-window" class="select select-sm">
+          <option value="">Off</option>
+          {% for value, label in drift_presets.items() %}
+            <option value="{{ value }}">{{ label }}</option>
+          {% endfor %}
+          <option value="custom">Since a time&hellip;</option>
+        </select>
+        <span id="estate-drift-custom" class="estate-drift" hidden>
+          <label class="text-sm" for="estate-drift-since">Since (UTC)</label>
+          <input type="datetime-local" id="estate-drift-since" class="input input-sm" />
+          <button type="button" class="btn btn-sm">Show changes</button>
+        </span>
       </div>
     </div>
+    {# What the marks stand for, what is missing, or why there are none. #}
+    <div id="estate-drift-message" class="estate-drift-message" role="status"></div>
+    <section id="estate-removed-elsewhere" class="estate-removed-elsewhere" aria-labelledby="estate-removed-title" hidden>
+      <h2 id="estate-removed-title">Removed nodes whose target is not on this map</h2>
+      <ul></ul>
+    </section>
 
     <div class="estate-bar">
       <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
@@ -214,10 +241,21 @@
                       {% endif %}
                     </p>
                   </div>
-                  <p class="estate-note" data-test="drift" data-state="{{ card.drift.state }}">
+                  <p class="estate-note estate-day" data-test="drift" data-state="{{ card.drift.state }}">
                     {{ icon("activity", class="size-3.5 shrink-0") }}
                     <span>{{ card.drift.text }}</span>
                   </p>
+                  {# In the place of the line above while the person looks at changes. #}
+                  <div class="estate-changes" hidden>
+                    <p class="estate-changes__text"></p>
+                    <ul class="estate-pills" aria-label="Changes of {{ card.name }}"></ul>
+                    <button type="button" class="estate-removed-toggle" aria-expanded="false" aria-controls="estate-removed-{{ card.id }}" hidden>
+                      {{ icon("chevron-down", class="size-4 shrink-0") }}
+                      <span></span>
+                      <span class="sr-only">{{ card.name }}</span>
+                    </button>
+                    <ul class="estate-nodes" id="estate-removed-{{ card.id }}" aria-label="Removed from {{ card.name }}"></ul>
+                  </div>
                   {% if card.node_count %}
                     <button
                       type="button"
@@ -303,6 +341,10 @@
             <button type="button" class="estate-node__name"></button>
             <p class="estate-node__kind"></p>
             <p class="estate-node__note"></p>
+            <div class="estate-changes" hidden>
+              <span class="estate-badge"></span>
+              <p class="estate-node__fields"></p>
+            </div>
             <div class="estate-live">
               <p class="estate-node__health" data-state="unknown">Health not read yet</p>
               <p class="estate-node__impact" hidden></p>
@@ -314,6 +356,20 @@
               <span class="sr-only"></span>
             </button>
             {{ inside() }}
+          </div>
+        </li>
+      </template>
+
+      {# The card of a removed node. It has a dashed edge, and nothing opens in it. #}
+      <template id="estate-removed-template">
+        <li class="estate-node estate-node--removed">
+          <div class="estate-head">
+            <button type="button" class="estate-node__name"></button>
+            <p class="estate-node__kind"></p>
+            <div class="estate-changes">
+              <span class="estate-badge" data-change="removed">Removed</span>
+              <p class="estate-node__fields"></p>
+            </div>
           </div>
         </li>
       </template>

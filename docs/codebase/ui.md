@@ -2957,6 +2957,8 @@ Topology UI), Task [#880](https://github.com/evoila/meho/issues/880)
 | `GET` | `/ui/topology` | Full-page tabular surface. Accepts `?sort=`, `?direction=`, `?kind=`, `?q=` (name substring), and `?view=` (`table` or `graph`). Returns the full page on a normal browser navigation and the `_table_rows.html` fragment when the request carries `HX-Request: true` (HTMX sort / filter swap). |
 | `GET` | `/ui/topology/estate` | The [estate overview](#estate-overview-uitopologyestate). |
 | `GET` | `/ui/topology/links` | The links behind one line of the estate map, with their evidence, as a fragment for `#node-drawer`. `?a=<target id>&b=<target id>` (or `unassigned`) for a line between two targets, `?edge=<edge id>` (up to 100 times) for a line inside a card. Read only. 404 when the caller may see none of them, 503 when they cannot be read. |
+| `GET` | `/ui/topology/api/drift` | What changed on the estate map since a time, as JSON. `?drift=` is `1h`, `24h`, `7d`, `30d` or an ISO-8601 time in the past. 422 for any other value, 503 when it cannot be read. See [Changes](#estate-overview-uitopologyestate). |
+| `GET` | `/ui/topology/removed/{node_id}` | The last known state of a removed node, as a fragment for `#node-drawer`. `?since=<time>` is where the window starts. Read only. One and the same 404 for a node that is live, hidden, of another tenant or unknown, 503 when it cannot be read. |
 | `GET` | `/ui/topology/node/{node_id}` | Per-node detail drawer fragment. Returns `_drawer.html` on a happy path; `_drawer_not_found.html` with HTTP 404 when the node id is unknown, belongs to another tenant, or is a node [the caller may not see](#who-sees-which-node). |
 
 These routes need the `operator` role (`require_ui_operator`, the same as
@@ -3162,7 +3164,8 @@ fills the details panel, `topology-estate-find.js` is the search box and
 has what both maps need: buttons, sizes, lines and zoom. The focused views are in
 `topology-estate-focus.js` (controls, reading, errors),
 `topology-estate-focus-views.js` (checks an answer and says it in words) and
-`topology-estate-focus-map.js` (cards, places and lines). All are JavaScript
+`topology-estate-focus-map.js` (cards, places and lines).
+`topology-estate-drift.js` marks what changed since a time. All are JavaScript
 modules.
 
 **What a card shows.**
@@ -3239,7 +3242,7 @@ the rest of the map.
 - In all these cases the cards keep their words but lose their colours
   (`data-health="old"`), and a message says from when the health is.
 - The changes of the last 24 hours and the numbers of nodes are from the time
-  the page was loaded.
+  the page was loaded. The marks of **Changes** are from the time in its message.
 
 **Apply changes.** The page has a structure mark (`data-structure`, see
 [topology.md](topology.md)). When the status has another one, or a card on the
@@ -3286,8 +3289,38 @@ question. The estate map is hidden meanwhile and keeps its open cards and zoom.
 - The health on these cards is from the moment the view was read. The page says
   when that was.
 
+**Changes.** The list **Changes** above the map marks what changed since a time:
+1 hour, 24 hours, 7 days, 30 days, or a time that the person picks (in UTC). The
+script reads `/ui/topology/api/drift` (`ui/routes/topology/estate_drift.py`,
+service `topology/estate_drift.py`).
+
+- A target has a badge with the number of nodes that were added, changed and
+  removed. These take the place of the line about the last 24 hours.
+- The card of a node says **Added** or **Changed**, and which fields changed. Only
+  the names in `_FIELD_WORDS` are named. Other fields are counted, because a
+  connector can give a property any name. A value never leaves MEHO.
+- A removed node is a card with a dashed edge. **Show 2 removed** on the target
+  opens and closes these cards. They stand directly in the card of the target,
+  also when the node was deeper inside. When the target is not on the map, they
+  stand in a list above it. An answer has at most 200 of them
+  (`MAX_REMOVED_CARDS`).
+- A click on such a card shows the last known state
+  (`/ui/topology/removed/{id}`, `_removed_drawer.html`) with the label "Removed —
+  historical view". It has no form, no link and no button but **Close**. Secrets
+  in the properties are hidden.
+- The server makes the words, so that a number that is not complete says "at
+  least" and never "No change". Sentences under the list say what is missing: too
+  many changes, history that is not kept, a record that starts later, a time older
+  than 30 days, or removed nodes without a card.
+- After an error every mark goes away, the cards say "Changes not known", and a
+  message says that this does not mean that nothing changed.
+- The focused views do not show changes. Links that came or went are not marked.
+
 **The address.**
 
+- `?drift=` holds the time of **Changes**. A reload, a shared link, Back, Forward,
+  the next page of targets, and the links to the table and the graph keep it. The
+  page itself does not read it. `?selected=` can name a removed node too.
 - `?mode=` is `impact`, `root-cause`, `path` or `unhealthy`, with `focus=<id>`,
   `to=<id>` (path only) and `hops=<n>`. Each change is a step in the browser
   history. A reload, a shared link, Back and Forward open the same view. A value
@@ -3333,6 +3366,7 @@ wrap text differently at each step.
 
 `tests/test_ui_topology_estate.py` tests the page,
 `tests/test_ui_topology_links.py` the links of a line,
+`tests/test_ui_topology_estate_drift.py` the changes and the removed nodes,
 `tests/test_ui_topology_structure.py` the structure mark, and
 `tests/browser/estate_browser.py` the map in a real browser.
 
@@ -3403,7 +3437,7 @@ parsed — the chassis CSP posture (zero inline JS) is unchanged.
 | ---- | ------- |
 | `static/src/app/topology-graph.js` | Cytoscape init for the graph view. Registers the two layout plugins once (`cytoscape.use(...)`), reads the elements + selected-id data islands, mounts `<div id="cy">`, wires node-tap → HTMX drawer swap + URL sync, and drives the `cy.layout(...).run()` switcher off the `<select id="topology-graph-layout">` change event. |
 | `static/src/app/topology-table.js` | The selected node of the table. **View** puts `?selected=<id>` into the address, marks the row and keeps the selection when the list is sorted or filtered. On load it scrolls to the row with `data-selected="true"` and opens its details. |
-| `static/src/app/topology-views.js` | What the estate, the table and the graph share: links with `data-topology-view` keep `kind`, `q`, `drift` and `selected` of the address, and `[data-drawer-close]` closes the details. |
+| `static/src/app/topology-views.js` | What the estate, the table and the graph share: links with `data-topology-view` keep `kind`, `q`, `drift` and `selected` of the address, links with `data-topology-page` (another page of targets) keep only `drift`, and `[data-drawer-close]` closes the details. |
 
 ### Cross-link contract (table ↔ graph)
 

@@ -13,7 +13,8 @@ opens the way to the node it found, and the address keeps what is selected.
 The health on the cards follows the server without moving anything, and "Apply
 changes" draws the map again when something came or went. A focused view shows
 one part of the estate instead of the map: what an asset can affect and what it
-depends on, the path between two assets, or only what needs a look.
+depends on, the path between two assets, or only what needs a look. The marks say
+what changed since a time, and a removed node is a card that a person can only read.
 """
 
 from __future__ import annotations
@@ -32,8 +33,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import Browser, Page, Route, expect
 
+from meho_backplane.topology import drift as drift_service
 from meho_backplane.topology.estate_status import DiscoveryStatus, HealthCounts
 from meho_backplane.ui.routes.topology import estate as estate_route
+from meho_backplane.ui.routes.topology import estate_drift as estate_drift_route
 from tests.browser import topology_browser as shared
 from tests.browser._console import THEMES, Console, open_console
 from tests.browser._contrast import _COLOUR, Measured, page_text, too_low
@@ -193,13 +196,18 @@ def _open_with(console: Console, query: str) -> Page:
     return console.page
 
 
+def _options(page: Page, **state: Any) -> Any:
+    """The matches of a search. The list of times has options of its own."""
+    return page.get_by_role("listbox", name="Nodes found").get_by_role("option", **state)
+
+
 def _search(page: Page, text: str) -> Any:
     """Type *text* after "/"; give the matches in the list."""
     page.locator("#estate-find-text").blur()
     page.keyboard.press("/")
     expect(page.locator("#estate-find-text")).to_be_focused()
     page.keyboard.type(text)
-    options = page.get_by_role("option")
+    options = _options(page)
     expect(options.first).to_be_visible()
     return options
 
@@ -265,7 +273,7 @@ def test_text_is_readable_in_every_theme(
         assert not _dim_lines(page)
         _search(page, "default")
         page.keyboard.press("ArrowDown")
-        expect(page.get_by_role("option", selected=True)).to_have_count(1)
+        expect(_options(page, selected=True)).to_have_count(1)
         # The list covers half of some words on the map, so it is measured alone.
         page.locator(".estate-split").evaluate("map => { map.style.visibility = 'hidden'; }")
         texts = page_text(page)
@@ -1065,7 +1073,7 @@ def test_a_search_opens_the_way_to_a_node_deep_inside(
         _search(page, "host-01-3")
     assert answer.value.request.headers["meho-tenant"] == str(_TENANT)
     assert parse_qs(urlsplit(answer.value.url).query)["q"] == ["host-01-3"]
-    option = page.get_by_role("option")
+    option = _options(page)
     expect(option).to_have_count(1)
     expect(option).to_contain_text("host in site-01 / site-01 / cluster-01")
     with page.expect_response("**/ui/topology/node/*") as details:
@@ -1135,13 +1143,13 @@ def test_an_answer_to_an_older_search_is_thrown_away(console: Console) -> None:
         while len(held) < number:
             page.wait_for_timeout(20)
     held[1].fulfill(content_type="application/json", **_matches("newer-node"))
-    expect(page.get_by_role("option")).to_contain_text(["newer-node"])
+    expect(_options(page)).to_contain_text(["newer-node"])
     held[0].fulfill(content_type="application/json", **_matches("older-node", "older-2"))
     page.evaluate("new Promise(r => setTimeout(r, 100))")
-    expect(page.get_by_role("option")).to_contain_text(["newer-node"])
+    expect(_options(page)).to_contain_text(["newer-node"])
     # A changed text takes the matches of the older text away at once.
     page.keyboard.type("x")
-    expect(page.get_by_role("option")).to_have_count(0)
+    expect(_options(page)).to_have_count(0)
 
 
 def test_a_search_that_fails_never_looks_like_no_match(
@@ -1177,7 +1185,7 @@ def test_a_search_that_fails_never_looks_like_no_match(
             field.fill("")
             field.fill("foreign")
             expect(status).to_have_text("The search did not work. Try again.")
-            assert page.get_by_role("option").count() == 0
+            assert _options(page).count() == 0
             assert page.evaluate("window.__probes") == 1
             field.blur()
             faults.pop(0)
@@ -2207,7 +2215,7 @@ def test_a_path_goes_from_one_picked_asset_to_another(
 
     def choose(end: str, name: str) -> None:
         page.get_by_label(end, exact=True).fill(name)
-        option = page.get_by_role("option").filter(has_text=name)
+        option = _options(page).filter(has_text=name)
         expect(option).to_have_count(1)
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
@@ -2762,3 +2770,493 @@ def test_the_health_in_a_focused_view_follows_the_server(
     assert [[box[c] for c in corners] for box in now] == [
         [box[c] for c in corners] for box in places
     ]
+
+
+# ---- what changed since a time ------------------------------------------------
+
+_DRIFT = "**/ui/topology/api/drift?**"
+_PLANTED = "planted-" + "secret-4711"
+_WRITES = "form, input, textarea, select, a, [hx-get], [hx-post], [hx-delete], [hx-put]"
+
+
+def _record(
+    tmp_path: Path,
+    kind: str,
+    state: dict[str, Any],
+    *,
+    before: dict[str, Any] | None = None,
+    hours: float = 1,
+    tenant: uuid.UUID = _TENANT,
+) -> str:
+    """Write a change of a node into the history, as a discovery does; give the node's id."""
+    state = {"id": str(uuid.uuid4()), "kind": "vm", "properties": {}} | state
+    sides = {
+        "created": {"before": None, "after": state},
+        "updated": {"before": state | (before or {}), "after": state},
+        "removed": {"before": state, "after": None},
+    }[kind]
+    at = datetime.now(UTC) - timedelta(hours=hours)
+    with closing(sqlite3.connect(tmp_path / "default.db")) as database, database:
+        database.execute(
+            "INSERT INTO graph_node_history"
+            " (node_id, tenant_id, change_kind, snapshot, valid_from) VALUES (?, ?, ?, ?, ?)",
+            (
+                None if kind == "removed" else uuid.UUID(state["id"]).hex,
+                tenant.hex,
+                kind,
+                json.dumps(sides),
+                at.strftime("%Y-%m-%d %H:%M:%S.%f"),
+            ),
+        )
+    return str(state["id"])
+
+
+@pytest.fixture
+def changes(tmp_path: Path, estates: dict[uuid.UUID, fixture.Estate], base_url: str) -> str:
+    """Changes in site-01 and in no target; give the id of the removed machine of site-01."""
+    _change(tmp_path, _FEW_NODES)
+    site = str(_site_id(estates, "site-01"))
+    # An old change, so that the record covers every window.
+    _record(tmp_path, "removed", {"name": "gone-in-autumn", "target_id": site}, hours=24 * 60)
+    host = {"kind": "host", "target_id": site}
+    new, moved = (_id(estates, name) for name in ("host-01-0", "host-01-1"))
+    _record(tmp_path, "created", {"id": new, "name": "host-01-0", **host})
+    _record(
+        tmp_path,
+        "updated",
+        {
+            "id": moved,
+            "name": "host-01-1",
+            "properties": {"power_state": "on", "api_token": _PLANTED},
+            **host,
+        },
+        before={"properties": {"power_state": "off", "api_token": "x"}},
+    )
+    _record(tmp_path, "removed", {"name": "gone-feed", "kind": "power-feed"}, hours=3)
+    return _record(
+        tmp_path,
+        "removed",
+        {
+            "name": "gone-vm",
+            "target_id": site,
+            "properties": {"power_state": "on", "password": _PLANTED},
+        },
+        hours=2,
+    )
+
+
+def _wait_for_changes(page: Page, state: str = "done") -> None:
+    page.wait_for_selector(f"#estate-canvas[data-drift={state}]")
+    _settle(page)
+
+
+def _open_changes(console: Console, query: str = "drift=24h", state: str = "done") -> Page:
+    console.open(f"{_ESTATE}?{query}")
+    _wait_for_changes(console.page, state)
+    return console.page
+
+
+def _marks(card: Any) -> tuple[str, list[str]]:
+    """What a target says about its changes, and its badges."""
+    part = card.locator(".estate-changes").first
+    badges = part.locator(".estate-pills .estate-badge").all_inner_texts()
+    return part.locator(".estate-changes__text").inner_text(), badges
+
+
+def _gone(page: Page, name: str) -> Any:
+    return page.locator(".estate-node--removed").filter(has_text=name)
+
+
+def _show_removed(page: Page, card: Any) -> None:
+    _press(page, card.locator(".estate-removed-toggle"))
+
+
+def _message(page: Page) -> Any:
+    return page.locator("#estate-drift-message")
+
+
+def test_changes_are_marked_on_targets_nodes_and_removed_nodes(
+    console: Console, changes: str
+) -> None:
+    page = _open_map(console)
+    card = _card(page, "site-01")
+    expect(card.locator("[data-test=drift]")).to_contain_text("in 24 h")
+    assert page.locator(".estate-changes:visible").count() == 0
+    page.get_by_label("Changes", exact=True).select_option("24h")
+    _wait_for_changes(page)
+    assert _query(page) == {"drift": "24h"}
+    expect(_message(page)).to_contain_text("Nodes in 24 h: 1 added, 1 changed, 2 removed.")
+    assert _marks(card) == ("Changes in 24 h", ["1 added", "1 changed", "1 removed"])
+    assert _marks(_card(page, "site-02")) == ("No change in 24 h", [])
+    expect(card.locator("[data-test=drift]")).to_be_hidden()
+
+    _press(page, _toggle(_open_cluster(page)))
+    new, moved, same = (_node(page, f"host-01-{number}") for number in range(3))
+    expect(new.locator(".estate-badge")).to_have_text("Added")
+    expect(moved.locator(".estate-badge")).to_have_text("Changed")
+    expect(moved.locator(".estate-node__fields")).to_have_text("Power state and 1 other field")
+    expect(same.locator(".estate-changes")).to_be_hidden()
+
+    # The removed node is a card with a dashed edge in the card of its target.
+    _show_removed(page, card)
+    ghost = _gone(page, "gone-vm")
+    expect(ghost.locator(".estate-badge")).to_have_text("Removed")
+    assert ghost.evaluate("e => getComputedStyle(e).borderStyle") == "dashed"
+    (outer,) = [box for box in _boxes(page, ".estate-card") if box["name"].startswith("site-01")]
+    (inner,) = _boxes(page, ".estate-node--removed")
+    assert outer["left"] < inner["left"] and inner["right"] < outer["right"]
+    assert outer["top"] < inner["top"] and inner["bottom"] < outer["bottom"]
+    beside = _boxes(page, f"[data-group='{card.get_attribute('data-group')}'] .estate-node")
+    top = [box for box in beside if not box["name"].startswith(("site-01", "gone-vm"))]
+    assert not [box["name"] for box in top if _overlaps(box, inner)], (
+        "the card of the removed node covers another one"
+    )
+
+    page.get_by_label("Changes", exact=True).select_option("")
+    expect(ghost).to_have_count(0)
+    _settle(page)
+    assert _query(page) == {}
+    assert page.locator(".estate-changes:visible").count() == 0
+    expect(_message(page)).to_be_empty()
+    expect(card.locator("[data-test=drift]")).to_be_visible()
+
+
+def test_the_details_of_a_removed_node_can_only_be_read(console: Console, changes: str) -> None:
+    page = _open_changes(console)
+    # The person was looking at a live node, with its buttons and links.
+    _pick(page, _card(page, "site-01").locator("h2 button"))
+    assert _drawer(page).locator(_WRITES).count() > 0
+    _show_removed(page, _card(page, "site-01"))
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(f"{request.method} {request.url}"))
+    with page.expect_response("**/ui/topology/removed/**") as answer:
+        _gone(page, "gone-vm").get_by_role("button").click()
+    assert answer.value.ok
+    assert answer.value.request.headers["hx-request"] == "true"
+    assert answer.value.request.headers["meho-tenant"] == str(_TENANT)
+    drawer = _drawer(page)
+    expect(drawer).to_contain_text("Removed — historical view")
+    expect(drawer).to_contain_text("gone-vm")
+    expect(drawer).to_contain_text("site-01")
+    expect(drawer).to_contain_text("Power state")
+    assert _PLANTED not in page.content()
+    assert drawer.locator(_WRITES).count() == 0
+    assert drawer.get_by_role("button").all_inner_texts() == ["Close"]
+    expect(_gone(page, "gone-vm")).to_have_attribute("aria-current", "true")
+    assert _selected(page) == changes
+    assert not [one for one in asked if not one.startswith("GET ")]
+    assert not [one for one in asked if "/ui/topology/node/" in one]
+    drawer.get_by_role("button", name="Close").click()
+    assert _selected(page) is None
+    assert page.locator("li[data-picked]").count() == 0
+
+
+def test_the_address_keeps_the_changes(console: Console, changes: str) -> None:
+    page = _open_changes(console, "drift=24h&q=host")
+    choice = page.get_by_label("Changes", exact=True)
+    expect(choice).to_have_value("24h")
+    for view in ("Table", "Graph"):
+        href = page.get_by_role("link", name=view, exact=True).get_attribute("href")
+        assert "drift=24h" in str(href) and "q=host" in str(href)
+
+    choice.select_option("1h")
+    _wait_for_changes(page)
+    expect(_message(page)).to_contain_text("in 1 h")
+    page.go_back()
+    expect(choice).to_have_value("24h")
+    _wait_for_changes(page)
+    expect(_message(page)).to_contain_text("in 24 h: 1 added")
+    page.go_forward()
+    expect(choice).to_have_value("1h")
+    _wait_for_changes(page)
+    page.go_back()
+    _wait_for_changes(page)
+
+    # A removed node is in the address too, and a reload opens the way to it.
+    _show_removed(page, _card(page, "site-01"))
+    with page.expect_response("**/ui/topology/removed/**"):
+        _gone(page, "gone-vm").get_by_role("button").click()
+    page.reload()
+    _wait_for_changes(page)
+    expect(_drawer(page)).to_contain_text("Removed — historical view")
+    expect(_gone(page, "gone-vm")).to_be_in_viewport()
+    assert _query(page) == {"drift": "24h", "q": "host", "selected": changes}
+    # It has no place in the live graph, so a focused view does not start there.
+    page.get_by_role("button", name="Impact").click()
+    expect(page.locator("#estate-focus-message")).to_contain_text("Pick an asset to start.")
+    assert "focus" not in _query(page) and _query(page)["drift"] == "24h"
+    expect(page.locator("#estate-drift")).to_be_hidden()
+    page.get_by_role("button", name="Back to estate map").click()
+    expect(page.locator("#estate-drift")).to_be_visible()
+    # It is not in the new window, so its details go away.
+    choice.select_option("1h")
+    _wait_for_changes(page)
+    expect(_drawer(page)).to_contain_text("Pick a card")
+    assert "selected" not in _query(page)
+
+
+def test_a_person_picks_a_time_in_utc(console: Console, changes: str) -> None:
+    page = _open_map(console)
+    page.get_by_label("Changes", exact=True).select_option("custom")
+    field = page.get_by_label("Since (UTC)")
+    expect(field).to_be_focused()
+    at = datetime.now(UTC) - timedelta(hours=2, minutes=30)
+    field.fill(f"{at:%Y-%m-%dT%H:%M}")
+    page.keyboard.press("Enter")
+    _wait_for_changes(page)
+    assert _query(page) == {"drift": f"{at:%Y-%m-%dT%H:%M}Z"}
+    words = f"Nodes since {at:%Y-%m-%d %H:%M} UTC: 1 added, 1 changed, 1 removed."
+    expect(_message(page)).to_contain_text(words)
+    page.reload()
+    _wait_for_changes(page)
+    expect(field).to_have_value(f"{at:%Y-%m-%dT%H:%M}")
+    expect(_message(page)).to_contain_text(words)
+
+
+def test_what_is_missing_is_said_above_the_map(
+    console: Console, changes: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TOPOLOGY_HISTORY_RETENTION_DAYS", "7")
+    estate_drift_route.get_settings.cache_clear()
+    monkeypatch.setattr(drift_service, "MAX_CHANGED", 2)
+    page = _open_changes(console, "drift=2020-01-01")
+    notices = _message(page).locator("li")
+    expect(notices).to_have_count(3)
+    for number, words in enumerate(
+        ("MEHO looks back 30 days at most.", "Pick a shorter time.", "keeps changes for 7 days")
+    ):
+        expect(notices.nth(number)).to_contain_text(words)
+    expect(_message(page)).to_contain_text("at least")
+    text, badges = _marks(_card(page, "site-02"))
+    assert text.endswith("not known") and not badges
+    assert "No change" not in page.locator(".estate-split").inner_text()
+
+
+@pytest.mark.parametrize(
+    ("fault", "words", "action"),
+    [
+        ({"status": 503, "json": {"detail": "x"}}, "cannot read the changes now", "Try again"),
+        (None, "cannot read the changes now", "Try again"),
+        ({"status": 200, "json": {"groups": []}}, "cannot read the changes now", "Try again"),
+        ({"status": 401, "json": {}}, "You are signed out", "Sign in again"),
+        (_SIGN_IN, "You are signed out", "Sign in again"),
+        ({"status": 302, "headers": {"location": "/ui/auth/login"}}, "signed out", "Sign in again"),
+        ({"status": 403, "json": {}}, "You may not read the changes", "Sign in again"),
+        ({"status": 422, "json": {}}, "MEHO cannot use this time", None),
+        (
+            {"status": 409, "headers": {"x-meho-tenant-changed": "true"}},
+            "The tenant changed",
+            "Reload the page",
+        ),
+    ],
+)
+def test_changes_that_cannot_be_read_never_look_like_no_change(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    changes: str,
+    fault: dict[str, Any] | None,
+    words: str,
+    action: str | None,
+) -> None:
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = _open_changes(console)
+        _show_removed(page, _card(page, "site-01"))
+        with page.expect_response("**/ui/topology/removed/**"):
+            _gone(page, "gone-vm").get_by_role("button").click()
+        sent: list[dict[str, str]] = []
+
+        def answer(route: Route) -> None:
+            sent.append(route.request.headers)
+            if fault is None:
+                route.abort()
+            else:
+                route.fulfill(**fault)
+
+        page.route(_DRIFT, answer)
+        page.get_by_label("Changes", exact=True).select_option("7d")
+        _wait_for_changes(page, "failed")
+        assert sent[0]["hx-request"] == "true" and sent[0]["meho-tenant"] == str(_TENANT)
+        expect(_message(page)).to_contain_text(words)
+        if "tenant" not in words:
+            expect(_message(page)).to_contain_text("This does not mean that nothing changed.")
+        # No old mark stays, and nothing says that there is no change.
+        assert page.locator(".estate-badge:visible, .estate-node--removed").count() == 0
+        for name in ("site-01", "site-02"):
+            assert _marks(_card(page, name)) == ("Changes not known", [])
+        assert "No change" not in page.locator(".estate-split").inner_text()
+        expect(_drawer(page)).not_to_contain_text("gone-vm")
+        if action:
+            expect(_message(page).get_by_text(action)).to_be_visible()
+        if action == "Try again":
+            page.unroute(_DRIFT)
+            _message(page).get_by_role("button", name="Try again").click()
+            _wait_for_changes(page)
+            expect(_message(page)).to_contain_text("in 7 days: 1 added")
+            assert "1 added" in _marks(_card(page, "site-01"))[1]
+
+
+def test_an_answer_for_an_older_choice_is_thrown_away(console: Console, changes: str) -> None:
+    page = _open_map(console)
+    held: list[Route] = []
+    page.route(re.compile("api/drift.*drift=7d"), held.append)
+    choice = page.get_by_label("Changes", exact=True)
+    choice.select_option("7d")
+    _until(page, lambda: len(held) == 1)
+    choice.select_option("1h")
+    _wait_for_changes(page)
+    held[0].abort()
+    page.wait_for_timeout(100)
+    expect(_message(page)).to_contain_text("in 1 h")
+    assert _marks(_card(page, "site-02")) == ("No change in 1 h", [])
+
+
+def test_removed_nodes_have_a_card_also_without_nodes_or_target_on_the_map(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    empty, deleted = _site_id(estates, "site-02"), _site_id(estates, "site-03")
+    _change(
+        tmp_path,
+        "UPDATE graph_node SET last_seen = NULL"
+        f" WHERE target_id IN ('{empty.hex}', '{deleted.hex}')",
+        f"UPDATE targets SET deleted_at = '2026-12-01 00:00:00' WHERE id = '{deleted.hex}'",
+    )
+    _record(tmp_path, "removed", {"name": "gone-two", "target_id": str(empty)})
+    _record(tmp_path, "removed", {"name": "gone-three", "target_id": str(deleted)})
+    page = _open_changes(console)
+    card = _card(page, "site-02")
+    assert card.locator(".estate-inside").count() == 0
+    _show_removed(page, card)
+    expect(card.locator(".estate-node--removed")).to_contain_text("gone-two")
+    assert page.locator("#estate-canvas").get_attribute("data-layout") == "done"
+    # Its target is deleted and has no node left, so it has no card on the map.
+    assert _card(page, "site-03").count() == 0
+    above = page.get_by_role("region", name="Removed nodes whose target is not on this map")
+    expect(above).to_contain_text("vm in site-03")
+    with page.expect_response("**/ui/topology/removed/**") as answer:
+        above.get_by_role("button", name="gone-three").click()
+    assert answer.value.ok
+    expect(_drawer(page)).to_contain_text("Removed — historical view")
+    expect(above.locator("li")).to_have_attribute("aria-current", "true")
+
+
+def test_the_removed_node_of_another_tenant_looks_like_one_that_never_existed(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], changes: str
+) -> None:
+    with open_console(browser, base_url, sessions[_OTHER]) as console:
+        page = _open_changes(console)
+        assert "gone-" not in page.content()
+        assert page.locator(".estate-badge:visible").count() == 0
+        since = "2026-12-01T00:00:00Z"
+        answers = [
+            page.request.get(f"{base_url}/ui/topology/removed/{node_id}?since={since}")
+            for node_id in (changes, uuid.uuid4())
+        ]
+        assert [answer.status for answer in answers] == [404, 404]
+        assert answers[0].text() == answers[1].text()
+        assert "gone-vm" not in answers[0].text()
+        _open_changes(console, f"drift=24h&selected={changes}")
+        expect(page.locator("#estate-pick-message")).to_contain_text("was not found")
+        assert "gone-vm" not in page.content()
+        assert all("HTTP 404" in problem for problem in console.problems)
+
+
+def test_a_removed_or_changed_name_with_code_in_it_is_only_text(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    site = str(_site_id(estates, "site-01"))
+    state = {
+        "name": _HOSTILE,
+        "kind": _HOSTILE,
+        "discovered_by": _HOSTILE,
+        "properties": {_HOSTILE: _HOSTILE},
+    }
+    _record(tmp_path, "removed", state | {"target_id": site})
+    _record(tmp_path, "removed", state)
+    own = {"id": _id(estates, "site-01"), "name": "site-01", "target_id": site}
+    _record(tmp_path, "updated", own | {"properties": {_HOSTILE: 1}}, before={"properties": {}})
+    page = _open_changes(console)
+    card = _card(page, "site-01")
+    _show_removed(page, card)
+    ghost = card.locator(".estate-node--removed")
+    expect(ghost.locator(".estate-node__name")).to_have_text(_HOSTILE)
+    with page.expect_response("**/ui/topology/removed/**"):
+        ghost.get_by_role("button").click()
+    expect(_drawer(page).locator("h2")).to_have_text(_HOSTILE)
+    _press(page, _toggle(card))
+    _show_all(page, card)
+    expect(_node(page, "site-01").locator(".estate-node__fields").first).to_have_text("1 field")
+    assert page.locator("main :is(img, script)").count() == 0
+    assert page.evaluate("window.__ran") is None
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_changes_are_readable_in_every_theme(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    estates: dict[uuid.UUID, fixture.Estate],
+    changes: str,
+    tmp_path: Path,
+    theme: str,
+) -> None:
+    deleted = _site_id(estates, "site-03")
+    _change(
+        tmp_path,
+        f"UPDATE graph_node SET last_seen = NULL WHERE target_id = '{deleted.hex}'",
+        f"UPDATE targets SET deleted_at = '2026-12-01 00:00:00' WHERE id = '{deleted.hex}'",
+    )
+    _record(tmp_path, "removed", {"name": "gone-three", "target_id": str(deleted)})
+    with open_console(browser, base_url, sessions[_TENANT], theme) as console:
+        page = _open_changes(console, "drift=2020-01-01")
+        _press(page, _toggle(_open_cluster(page)))
+        _show_removed(page, _card(page, "site-01"))
+        with page.expect_response("**/ui/topology/removed/**"):
+            _gone(page, "gone-vm").get_by_role("button").click()
+        expect(_drawer(page)).to_contain_text("Removed — historical view")
+        page.set_viewport_size({"width": 2600, "height": 6000})
+        page.get_by_role("button", name="Fit").click()
+        # So many cards are open that they do not all fit into the view at once.
+        texts = []
+        for part in (
+            _card(page, "site-01").locator(".estate-changes").first,
+            _node(page, "host-01-1"),
+        ):
+            part.scroll_into_view_if_needed()
+            texts += page_text(page)
+        assert {
+            *("Added", "Changed", "Removed", "1 added", "1 changed", "1 removed"),
+            *("Removed — historical view", "Power state and 1 other field", "gone-three"),
+        } <= {measured.text for measured in texts}
+        assert any("looks back 30 days" in measured.text for measured in texts)
+        assert not too_low(texts)
+        page.route(_DRIFT, lambda route: route.fulfill(status=503, json={}))
+        page.get_by_label("Changes", exact=True).select_option("7d")
+        _wait_for_changes(page, "failed")
+        texts = page_text(page)
+        assert "Changes not known" in {measured.text for measured in texts}
+        assert not too_low(texts)
+
+
+def test_the_changes_without_a_layout_are_lists(console: Console, changes: str) -> None:
+    console.page.route("**/elk-worker.min.js", lambda route: route.fulfill(body="throw 1"))
+    page = _open_changes(console)
+    page.wait_for_selector("#estate-canvas[data-layout=failed]")
+    card = _card(page, "site-01")
+    assert _marks(card)[1] == ["1 added", "1 changed", "1 removed"]
+    card.locator(".estate-removed-toggle").click()
+    expect(_gone(page, "gone-vm")).to_be_visible()
+    console.problems.clear()  # the broken worker
+
+
+def test_applying_changes_keeps_the_removed_nodes_open(
+    console: Console, changes: str, often: None, tmp_path: Path
+) -> None:
+    page = _open_changes(console)
+    _show_removed(page, _card(page, "site-01"))
+    _change(tmp_path, "UPDATE graph_node SET last_seen = NULL WHERE name = 'host-02-0'")
+    with page.expect_event("load"):
+        page.get_by_role("button", name="Apply changes").click()
+    _wait_for_changes(page)
+    expect(_gone(page, "gone-vm")).to_be_visible()
+    assert _query(page) == {"drift": "24h"}

@@ -14,6 +14,10 @@ The page only puts together what three services say:
 * :mod:`~meho_backplane.topology.estate_status` -- health and last discovery;
 * :mod:`~meho_backplane.topology.drift` -- what changed in the last day.
 
+``?drift=`` in the address marks what changed since another time. The page itself
+does not read it: ``topology-estate-drift.js`` gets the marks from
+:mod:`~meho_backplane.ui.routes.topology.estate_drift`.
+
 The page also holds the structure mark of what it shows
 (:mod:`~meho_backplane.topology.structure`). ``topology-estate-live.js`` asks
 ``/ui/topology/api/status`` for the health again and again, and compares the mark.
@@ -68,6 +72,7 @@ from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_opera
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import humanize_relative
 from meho_backplane.ui.roles import lift_ui_operator
+from meho_backplane.ui.routes.topology.drift import DRIFT_PRESET_LABELS
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_estate_router"]
@@ -416,6 +421,7 @@ def build_estate_router() -> APIRouter:
                 "page": page,
                 "check_seconds": _CHECK_SECONDS,
                 "focus_steps": _FOCUS_STEPS,
+                "drift_presets": DRIFT_PRESET_LABELS,
             },
             status_code=200 if page is not None else 503,
         )

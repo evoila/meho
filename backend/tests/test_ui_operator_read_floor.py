@@ -183,6 +183,7 @@ _OPERATOR_SEES_200: tuple[str, ...] = (
     "/ui/sensors",
     "/ui/topology",
     "/ui/topology/estate",
+    "/ui/topology/api/drift?drift=24h",
     "/ui/topology/api/expand?group=unassigned",
     "/ui/topology/api/overview",
     "/ui/topology/api/search?q=web",

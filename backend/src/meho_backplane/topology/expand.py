@@ -204,6 +204,9 @@ class VisibleGroups:
     allowed: frozenset[uuid.UUID]
     hidden: frozenset[uuid.UUID]
     unassigned: bool
+    #: No view and no read scope limits the caller. An empty ``hidden`` does not
+    #: say this: a target that MEHO has no row of any more is not in ``hidden``.
+    all_targets: bool
 
     def allows(self, target_id: uuid.UUID | None) -> bool:
         """Whether *target_id* (``None`` for Unassigned) is visible to the caller."""
@@ -311,7 +314,7 @@ async def read_visible_groups(
     operator: Operator, targets: Sequence[Any], *, limited: bool
 ) -> VisibleGroups:
     in_view = await rows_in_view(targets)
-    kept, without_target = await targets_in_read_scope(operator, in_view)
+    kept, without_target, scoped = await targets_in_read_scope(operator, in_view)
     labels = {row.id: row.name for row in targets}
     allowed = frozenset(row.id for row in kept)
     return VisibleGroups(
@@ -319,6 +322,7 @@ async def read_visible_groups(
         allowed=allowed,
         hidden=frozenset(labels) - allowed,
         unassigned=without_target and not limited,
+        all_targets=not limited and not scoped,
     )
 
 

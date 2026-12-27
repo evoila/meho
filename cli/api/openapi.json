@@ -17952,6 +17952,121 @@
         }
       }
     },
+    "/ui/topology/api/drift": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Drift",
+        "description": "What was added, changed and removed on the estate map since a point in time.",
+        "operationId": "ui_topology_drift_ui_topology_api_drift_get",
+        "parameters": [
+          {
+            "name": "drift",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "`1h`, `24h`, `7d`, `30d` or an ISO-8601 time in the past.",
+              "title": "Drift"
+            },
+            "description": "`1h`, `24h`, `7d`, `30d` or an ISO-8601 time in the past."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EstateDriftAnswer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. No change is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/removed/{node_id}": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Removed",
+        "description": "The last known state of a removed node. Nothing can be done with it here.",
+        "operationId": "ui_topology_removed_ui_topology_removed__node_id__get",
+        "parameters": [
+          {
+            "name": "node_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Node Id"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Where the window starts in which the node was removed.",
+              "title": "Since"
+            },
+            "description": "Where the window starts in which the node was removed."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such removed node that this caller may see.",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/api/expand": {
       "get": {
         "tags": [
@@ -37390,6 +37505,38 @@
         "title": "CatalogListResponse",
         "description": "Wire envelope for ``GET /api/v1/connectors/catalog``.\n\nWrapped in ``catalog`` (not a bare list) so future paging fields can\nland non-breakingly, mirroring the ``GET /`` list shape. Used as the\nroute's ``response_model`` so the OpenAPI contract explicitly types\nthe envelope + entry fields (rather than a free-form object map)."
       },
+      "ChangedNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated"
+            ],
+            "title": "Change"
+          },
+          "fields": {
+            "type": "string",
+            "nullable": true,
+            "title": "Fields",
+            "description": "The changed fields in words. Never a value."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "change",
+          "fields"
+        ],
+        "title": "ChangedNode",
+        "description": "One node that is on the map now and was added or changed."
+      },
       "ChatopsChannelCreate": {
         "properties": {
           "label": {
@@ -41107,6 +41254,65 @@
         "title": "DraftTemplateResponse",
         "description": "Response for ``meho_runbook_draft_template`` -- the created draft's coordinates."
       },
+      "DriftBadge": {
+        "properties": {
+          "change": {
+            "type": "string",
+            "enum": [
+              "created",
+              "updated",
+              "removed"
+            ],
+            "title": "Change"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "change",
+          "text"
+        ],
+        "title": "DriftBadge",
+        "description": "How many nodes of one target changed in one way."
+      },
+      "DriftWords": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "drift",
+              "none",
+              "unknown"
+            ],
+            "title": "State",
+            "description": "`unknown`: MEHO cannot tell. This is never the same as `none`."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "badges": {
+            "items": {
+              "$ref": "#/components/schemas/DriftBadge"
+            },
+            "type": "array",
+            "title": "Badges"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "text",
+          "badges"
+        ],
+        "title": "DriftWords",
+        "description": "What a card says about its target."
+      },
       "DroppedOpModel": {
         "properties": {
           "method": {
@@ -41444,6 +41650,84 @@
         ],
         "title": "EqualsCompare",
         "description": "Strict-equality comparator: ``ok`` on match, ``critical`` otherwise.\n\nEquality is type-strict for booleans -- ``True`` never equals ``1`` -- so\nthe ``value`` operand keeps whatever JSON scalar type it was given (Pydantic\nsmart-union preserves it) and the evaluator compares with matching strictness."
+      },
+      "EstateDriftAnswer": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since",
+            "description": "Where the window really starts."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "False when there can be more changes than the answer has."
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "notices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notices",
+            "description": "What is missing and why, one sentence each."
+          },
+          "other_groups": {
+            "$ref": "#/components/schemas/DriftWords",
+            "description": "For every target that `groups` does not name."
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GroupDrift"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/components/schemas/ChangedNode"
+            },
+            "type": "array",
+            "title": "Changed"
+          },
+          "removed": {
+            "items": {
+              "$ref": "#/components/schemas/RemovedNode"
+            },
+            "type": "array",
+            "title": "Removed",
+            "description": "The newest first, at most 200."
+          },
+          "removed_total": {
+            "type": "integer",
+            "title": "Removed Total"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "as_of",
+          "since",
+          "complete",
+          "summary",
+          "notices",
+          "other_groups",
+          "groups",
+          "changed",
+          "removed",
+          "removed_total"
+        ],
+        "title": "EstateDriftAnswer",
+        "description": "The answer of ``GET /ui/topology/api/drift``."
       },
       "EstateStatus": {
         "properties": {
@@ -43078,6 +43362,54 @@
         ],
         "title": "GrantPrincipalKind",
         "description": "What kind of principal a grant's ``principal_sub`` names (#3795).\n\nSelects the create-time enforceability check applied by\n:meth:`~meho_backplane.agents.grants.AgentGrantService.grant`:\n\n* :attr:`AGENT` (default) \u2014 ``principal_sub`` must name a registered,\n  non-revoked :class:`~meho_backplane.db.models.AgentPrincipal` by its\n  ``keycloak_client_id`` (``agent:<name>``). This is the shipped\n  behaviour; the grant enforces against a registered agent client's\n  token (matched on the token's client identity, #3795).\n* :attr:`USER_AGENT` \u2014 ``principal_sub`` is the JWT ``sub`` of a **human\n  user** who authenticates with ``principal_kind=agent`` through a\n  public client. There is no ``AgentPrincipal`` row for such a sub (its\n  ``azp`` is the public client, not ``agent:<name>``), so the registry\n  check is skipped and the raw sub is accepted. Enforcement matches on\n  the token ``sub`` directly. Deliberately explicit \u2014 the caller opts\n  into keying a grant on a bare sub, which the default rejects to catch\n  typos.\n\nThe field is optional on the create surfaces and defaults to\n:attr:`AGENT`, so every existing caller is unaffected."
+      },
+      "GroupDrift": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "drift",
+              "none",
+              "unknown"
+            ],
+            "title": "State",
+            "description": "`unknown`: MEHO cannot tell. This is never the same as `none`."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "badges": {
+            "items": {
+              "$ref": "#/components/schemas/DriftBadge"
+            },
+            "type": "array",
+            "title": "Badges"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "text",
+          "badges",
+          "id"
+        ],
+        "title": "GroupDrift",
+        "description": "The words for one target with changes."
       },
       "GroupSafetyDistribution": {
         "properties": {
@@ -48621,6 +48953,57 @@
         ],
         "title": "RemoteWriteCapabilityGrant",
         "description": "Input shape for :meth:`RunnerWriteAllowlistService.grant`."
+      },
+      "RemovedNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "removed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Removed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "group",
+          "group_label",
+          "removed_at"
+        ],
+        "title": "RemovedNode",
+        "description": "One node that is not in the live graph any more."
       },
       "ReplayNode": {
         "properties": {

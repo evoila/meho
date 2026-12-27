@@ -285,7 +285,7 @@ async def _load_targets(
 
 async def _visible(operator: Operator, targets: Sequence[Any], *, limited: bool) -> _Visible:
     in_view = await rows_in_view(targets)
-    kept, without_target = await targets_in_read_scope(operator, in_view)
+    kept, without_target, _ = await targets_in_read_scope(operator, in_view)
     shown = {row.id: row for row in kept}
     return _Visible(
         targets=shown,

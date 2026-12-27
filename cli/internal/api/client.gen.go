@@ -200,6 +200,12 @@ const (
 	CapabilityKindMetaToolFamily CapabilityKind = "meta_tool_family"
 )
 
+// Defines values for ChangedNodeChange.
+const (
+	ChangedNodeChangeCreated ChangedNodeChange = "created"
+	ChangedNodeChangeUpdated ChangedNodeChange = "updated"
+)
+
 // Defines values for ChatopsChannelCreateMinRiskLevel.
 const (
 	ChatopsChannelCreateMinRiskLevelCaution     ChatopsChannelCreateMinRiskLevel = "caution"
@@ -444,6 +450,20 @@ const (
 	DocsReadResultReasonTypeNotSupported DocsReadResultReason = "type_not_supported"
 )
 
+// Defines values for DriftBadgeChange.
+const (
+	DriftBadgeChangeCreated DriftBadgeChange = "created"
+	DriftBadgeChangeRemoved DriftBadgeChange = "removed"
+	DriftBadgeChangeUpdated DriftBadgeChange = "updated"
+)
+
+// Defines values for DriftWordsState.
+const (
+	DriftWordsStateDrift   DriftWordsState = "drift"
+	DriftWordsStateNone    DriftWordsState = "none"
+	DriftWordsStateUnknown DriftWordsState = "unknown"
+)
+
 // Defines values for EditOpBodySafetyLevel.
 const (
 	EditOpBodySafetyLevelCaution     EditOpBodySafetyLevel = "caution"
@@ -616,6 +636,13 @@ const (
 const (
 	GrantPrincipalKindAgent     GrantPrincipalKind = "agent"
 	GrantPrincipalKindUserAgent GrantPrincipalKind = "user-agent"
+)
+
+// Defines values for GroupDriftState.
+const (
+	GroupDriftStateDrift   GroupDriftState = "drift"
+	GroupDriftStateNone    GroupDriftState = "none"
+	GroupDriftStateUnknown GroupDriftState = "unknown"
 )
 
 // Defines values for ImportedConnectorRowScope.
@@ -5114,6 +5141,18 @@ type CatalogListResponse struct {
 	Catalog []ConnectorSpecEntry `json:"catalog"`
 }
 
+// ChangedNode One node that is on the map now and was added or changed.
+type ChangedNode struct {
+	Change ChangedNodeChange `json:"change"`
+
+	// Fields The changed fields in words. Never a value.
+	Fields *string            `json:"fields"`
+	Id     openapi_types.UUID `json:"id"`
+}
+
+// ChangedNodeChange defines model for ChangedNode.Change.
+type ChangedNodeChange string
+
 // ChatopsChannelCreate A new chat channel.
 type ChatopsChannelCreate struct {
 	Enabled *bool `json:"enabled,omitempty"`
@@ -7061,6 +7100,27 @@ type DraftTemplateResponse struct {
 	Version int    `json:"version"`
 }
 
+// DriftBadge How many nodes of one target changed in one way.
+type DriftBadge struct {
+	Change DriftBadgeChange `json:"change"`
+	Text   string           `json:"text"`
+}
+
+// DriftBadgeChange defines model for DriftBadge.Change.
+type DriftBadgeChange string
+
+// DriftWords What a card says about its target.
+type DriftWords struct {
+	Badges []DriftBadge `json:"badges"`
+
+	// State `unknown`: MEHO cannot tell. This is never the same as `none`.
+	State DriftWordsState `json:"state"`
+	Text  string          `json:"text"`
+}
+
+// DriftWordsState `unknown`: MEHO cannot tell. This is never the same as `none`.
+type DriftWordsState string
+
 // DroppedOpModel Pydantic projection of
 // :class:`~meho_backplane.operations.ingest.op_allowlist.DroppedOp`.
 //
@@ -7323,6 +7383,30 @@ type EqualsCompareValue3 = bool
 // EqualsCompare_Value defines model for EqualsCompare.Value.
 type EqualsCompare_Value struct {
 	union json.RawMessage
+}
+
+// EstateDriftAnswer The answer of “GET /ui/topology/api/drift“.
+type EstateDriftAnswer struct {
+	AsOf    time.Time     `json:"as_of"`
+	Changed []ChangedNode `json:"changed"`
+
+	// Complete False when there can be more changes than the answer has.
+	Complete bool         `json:"complete"`
+	Groups   []GroupDrift `json:"groups"`
+
+	// Notices What is missing and why, one sentence each.
+	Notices []string `json:"notices"`
+
+	// OtherGroups What a card says about its target.
+	OtherGroups DriftWords `json:"other_groups"`
+
+	// Removed The newest first, at most 200.
+	Removed      []RemovedNode `json:"removed"`
+	RemovedTotal int           `json:"removed_total"`
+
+	// Since Where the window really starts.
+	Since   time.Time `json:"since"`
+	Summary string    `json:"summary"`
 }
 
 // EstateStatus The whole tenant.
@@ -8055,6 +8139,30 @@ type GovernedSubopsResponse struct {
 // The field is optional on the create surfaces and defaults to
 // :attr:`AGENT`, so every existing caller is unaffected.
 type GrantPrincipalKind string
+
+// GroupDrift The words for one target with changes.
+type GroupDrift struct {
+	Badges []DriftBadge  `json:"badges"`
+	Id     GroupDrift_Id `json:"id"`
+
+	// State `unknown`: MEHO cannot tell. This is never the same as `none`.
+	State GroupDriftState `json:"state"`
+	Text  string          `json:"text"`
+}
+
+// GroupDriftId0 defines model for .
+type GroupDriftId0 = openapi_types.UUID
+
+// GroupDriftId1 defines model for .
+type GroupDriftId1 = string
+
+// GroupDrift_Id defines model for GroupDrift.Id.
+type GroupDrift_Id struct {
+	union json.RawMessage
+}
+
+// GroupDriftState `unknown`: MEHO cannot tell. This is never the same as `none`.
+type GroupDriftState string
 
 // GroupSafetyDistribution Risk levels of the enabled ops in one group (#3671).
 //
@@ -11228,6 +11336,27 @@ type RememberBody struct {
 type RemoteWriteCapabilityGrant struct {
 	OpPattern   string  `json:"op_pattern"`
 	TargetScope *string `json:"target_scope,omitempty"`
+}
+
+// RemovedNode One node that is not in the live graph any more.
+type RemovedNode struct {
+	Group      RemovedNode_Group  `json:"group"`
+	GroupLabel string             `json:"group_label"`
+	Id         openapi_types.UUID `json:"id"`
+	Kind       string             `json:"kind"`
+	Name       string             `json:"name"`
+	RemovedAt  time.Time          `json:"removed_at"`
+}
+
+// RemovedNodeGroup0 defines model for .
+type RemovedNodeGroup0 = openapi_types.UUID
+
+// RemovedNodeGroup1 defines model for .
+type RemovedNodeGroup1 = string
+
+// RemovedNode_Group defines model for RemovedNode.Group.
+type RemovedNode_Group struct {
+	union json.RawMessage
 }
 
 // ReplayNode One node of a per-session audit-replay tree (G8.2-T3).
@@ -17534,6 +17663,12 @@ type UiTopologyBranchUiTopologyApiBranchGetParams struct {
 	Node openapi_types.UUID `form:"node" json:"node"`
 }
 
+// UiTopologyDriftUiTopologyApiDriftGetParams defines parameters for UiTopologyDriftUiTopologyApiDriftGet.
+type UiTopologyDriftUiTopologyApiDriftGetParams struct {
+	// Drift `1h`, `24h`, `7d`, `30d` or an ISO-8601 time in the past.
+	Drift string `form:"drift" json:"drift"`
+}
+
 // UiTopologyExpandUiTopologyApiExpandGetParams defines parameters for UiTopologyExpandUiTopologyApiExpandGet.
 type UiTopologyExpandUiTopologyApiExpandGetParams struct {
 	Group *struct {
@@ -17682,6 +17817,12 @@ type UiTopologyLinksUiTopologyLinksGetParamsB0 = openapi_types.UUID
 
 // UiTopologyLinksUiTopologyLinksGetParamsB1 defines parameters for UiTopologyLinksUiTopologyLinksGet.
 type UiTopologyLinksUiTopologyLinksGetParamsB1 = string
+
+// UiTopologyRemovedUiTopologyRemovedNodeIdGetParams defines parameters for UiTopologyRemovedUiTopologyRemovedNodeIdGet.
+type UiTopologyRemovedUiTopologyRemovedNodeIdGetParams struct {
+	// Since Where the window starts in which the node was removed.
+	Since time.Time `form:"since" json:"since"`
+}
 
 // TimelineUiTopologyTimelineGetParams defines parameters for TimelineUiTopologyTimelineGet.
 type TimelineUiTopologyTimelineGetParams struct {
@@ -19386,6 +19527,68 @@ func (t *EqualsCompare_Value) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsGroupDriftId0 returns the union data inside the GroupDrift_Id as a GroupDriftId0
+func (t GroupDrift_Id) AsGroupDriftId0() (GroupDriftId0, error) {
+	var body GroupDriftId0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupDriftId0 overwrites any union data inside the GroupDrift_Id as the provided GroupDriftId0
+func (t *GroupDrift_Id) FromGroupDriftId0(v GroupDriftId0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupDriftId0 performs a merge with any union data inside the GroupDrift_Id, using the provided GroupDriftId0
+func (t *GroupDrift_Id) MergeGroupDriftId0(v GroupDriftId0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsGroupDriftId1 returns the union data inside the GroupDrift_Id as a GroupDriftId1
+func (t GroupDrift_Id) AsGroupDriftId1() (GroupDriftId1, error) {
+	var body GroupDriftId1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromGroupDriftId1 overwrites any union data inside the GroupDrift_Id as the provided GroupDriftId1
+func (t *GroupDrift_Id) FromGroupDriftId1(v GroupDriftId1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeGroupDriftId1 performs a merge with any union data inside the GroupDrift_Id, using the provided GroupDriftId1
+func (t *GroupDrift_Id) MergeGroupDriftId1(v GroupDriftId1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t GroupDrift_Id) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *GroupDrift_Id) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsGroupStatusId0 returns the union data inside the GroupStatus_Id as a GroupStatusId0
 func (t GroupStatus_Id) AsGroupStatusId0() (GroupStatusId0, error) {
 	var body GroupStatusId0
@@ -20259,6 +20462,68 @@ func (t PreviewOperationBody_Target) MarshalJSON() ([]byte, error) {
 }
 
 func (t *PreviewOperationBody_Target) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsRemovedNodeGroup0 returns the union data inside the RemovedNode_Group as a RemovedNodeGroup0
+func (t RemovedNode_Group) AsRemovedNodeGroup0() (RemovedNodeGroup0, error) {
+	var body RemovedNodeGroup0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRemovedNodeGroup0 overwrites any union data inside the RemovedNode_Group as the provided RemovedNodeGroup0
+func (t *RemovedNode_Group) FromRemovedNodeGroup0(v RemovedNodeGroup0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRemovedNodeGroup0 performs a merge with any union data inside the RemovedNode_Group, using the provided RemovedNodeGroup0
+func (t *RemovedNode_Group) MergeRemovedNodeGroup0(v RemovedNodeGroup0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsRemovedNodeGroup1 returns the union data inside the RemovedNode_Group as a RemovedNodeGroup1
+func (t RemovedNode_Group) AsRemovedNodeGroup1() (RemovedNodeGroup1, error) {
+	var body RemovedNodeGroup1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRemovedNodeGroup1 overwrites any union data inside the RemovedNode_Group as the provided RemovedNodeGroup1
+func (t *RemovedNode_Group) FromRemovedNodeGroup1(v RemovedNodeGroup1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRemovedNodeGroup1 performs a merge with any union data inside the RemovedNode_Group, using the provided RemovedNodeGroup1
+func (t *RemovedNode_Group) MergeRemovedNodeGroup1(v RemovedNodeGroup1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t RemovedNode_Group) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *RemovedNode_Group) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -23182,6 +23447,9 @@ type ClientInterface interface {
 	// UiTopologyBranchUiTopologyApiBranchGet request
 	UiTopologyBranchUiTopologyApiBranchGet(ctx context.Context, params *UiTopologyBranchUiTopologyApiBranchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UiTopologyDriftUiTopologyApiDriftGet request
+	UiTopologyDriftUiTopologyApiDriftGet(ctx context.Context, params *UiTopologyDriftUiTopologyApiDriftGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiTopologyExpandUiTopologyApiExpandGet request
 	UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -23233,6 +23501,9 @@ type ClientInterface interface {
 
 	// RefreshUiTopologyRefreshTargetNamePost request
 	RefreshUiTopologyRefreshTargetNamePost(ctx context.Context, targetName string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyRemovedUiTopologyRemovedNodeIdGet request
+	UiTopologyRemovedUiTopologyRemovedNodeIdGet(ctx context.Context, nodeId openapi_types.UUID, params *UiTopologyRemovedUiTopologyRemovedNodeIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TimelineUiTopologyTimelineGet request
 	TimelineUiTopologyTimelineGet(ctx context.Context, params *TimelineUiTopologyTimelineGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -32067,6 +32338,18 @@ func (c *Client) UiTopologyBranchUiTopologyApiBranchGet(ctx context.Context, par
 	return c.Client.Do(req)
 }
 
+func (c *Client) UiTopologyDriftUiTopologyApiDriftGet(ctx context.Context, params *UiTopologyDriftUiTopologyApiDriftGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyDriftUiTopologyApiDriftGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) UiTopologyExpandUiTopologyApiExpandGet(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyExpandUiTopologyApiExpandGetRequest(c.Server, params)
 	if err != nil {
@@ -32273,6 +32556,18 @@ func (c *Client) UiTopologyNodeDetailUiTopologyNodeNodeIdGet(ctx context.Context
 
 func (c *Client) RefreshUiTopologyRefreshTargetNamePost(ctx context.Context, targetName string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRefreshUiTopologyRefreshTargetNamePostRequest(c.Server, targetName)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyRemovedUiTopologyRemovedNodeIdGet(ctx context.Context, nodeId openapi_types.UUID, params *UiTopologyRemovedUiTopologyRemovedNodeIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyRemovedUiTopologyRemovedNodeIdGetRequest(c.Server, nodeId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -62068,6 +62363,51 @@ func NewUiTopologyBranchUiTopologyApiBranchGetRequest(server string, params *UiT
 	return req, nil
 }
 
+// NewUiTopologyDriftUiTopologyApiDriftGetRequest generates requests for UiTopologyDriftUiTopologyApiDriftGet
+func NewUiTopologyDriftUiTopologyApiDriftGetRequest(server string, params *UiTopologyDriftUiTopologyApiDriftGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/drift")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "drift", runtime.ParamLocationQuery, params.Drift); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiTopologyExpandUiTopologyApiExpandGetRequest generates requests for UiTopologyExpandUiTopologyApiExpandGet
 func NewUiTopologyExpandUiTopologyApiExpandGetRequest(server string, params *UiTopologyExpandUiTopologyApiExpandGetParams) (*http.Request, error) {
 	var err error
@@ -63099,6 +63439,58 @@ func NewRefreshUiTopologyRefreshTargetNamePostRequest(server string, targetName 
 	}
 
 	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiTopologyRemovedUiTopologyRemovedNodeIdGetRequest generates requests for UiTopologyRemovedUiTopologyRemovedNodeIdGet
+func NewUiTopologyRemovedUiTopologyRemovedNodeIdGetRequest(server string, nodeId openapi_types.UUID, params *UiTopologyRemovedUiTopologyRemovedNodeIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "node_id", runtime.ParamLocationPath, nodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/removed/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, params.Since); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -65946,6 +66338,9 @@ type ClientWithResponsesInterface interface {
 	// UiTopologyBranchUiTopologyApiBranchGetWithResponse request
 	UiTopologyBranchUiTopologyApiBranchGetWithResponse(ctx context.Context, params *UiTopologyBranchUiTopologyApiBranchGetParams, reqEditors ...RequestEditorFn) (*UiTopologyBranchUiTopologyApiBranchGetResponse, error)
 
+	// UiTopologyDriftUiTopologyApiDriftGetWithResponse request
+	UiTopologyDriftUiTopologyApiDriftGetWithResponse(ctx context.Context, params *UiTopologyDriftUiTopologyApiDriftGetParams, reqEditors ...RequestEditorFn) (*UiTopologyDriftUiTopologyApiDriftGetResponse, error)
+
 	// UiTopologyExpandUiTopologyApiExpandGetWithResponse request
 	UiTopologyExpandUiTopologyApiExpandGetWithResponse(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error)
 
@@ -65997,6 +66392,9 @@ type ClientWithResponsesInterface interface {
 
 	// RefreshUiTopologyRefreshTargetNamePostWithResponse request
 	RefreshUiTopologyRefreshTargetNamePostWithResponse(ctx context.Context, targetName string, reqEditors ...RequestEditorFn) (*RefreshUiTopologyRefreshTargetNamePostResponse, error)
+
+	// UiTopologyRemovedUiTopologyRemovedNodeIdGetWithResponse request
+	UiTopologyRemovedUiTopologyRemovedNodeIdGetWithResponse(ctx context.Context, nodeId openapi_types.UUID, params *UiTopologyRemovedUiTopologyRemovedNodeIdGetParams, reqEditors ...RequestEditorFn) (*UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse, error)
 
 	// TimelineUiTopologyTimelineGetWithResponse request
 	TimelineUiTopologyTimelineGetWithResponse(ctx context.Context, params *TimelineUiTopologyTimelineGetParams, reqEditors ...RequestEditorFn) (*TimelineUiTopologyTimelineGetResponse, error)
@@ -77525,6 +77923,29 @@ func (r UiTopologyBranchUiTopologyApiBranchGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyDriftUiTopologyApiDriftGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *EstateDriftAnswer
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyDriftUiTopologyApiDriftGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyDriftUiTopologyApiDriftGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiTopologyExpandUiTopologyApiExpandGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -77876,6 +78297,28 @@ func (r RefreshUiTopologyRefreshTargetNamePostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r RefreshUiTopologyRefreshTargetNamePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -84549,6 +84992,15 @@ func (c *ClientWithResponses) UiTopologyBranchUiTopologyApiBranchGetWithResponse
 	return ParseUiTopologyBranchUiTopologyApiBranchGetResponse(rsp)
 }
 
+// UiTopologyDriftUiTopologyApiDriftGetWithResponse request returning *UiTopologyDriftUiTopologyApiDriftGetResponse
+func (c *ClientWithResponses) UiTopologyDriftUiTopologyApiDriftGetWithResponse(ctx context.Context, params *UiTopologyDriftUiTopologyApiDriftGetParams, reqEditors ...RequestEditorFn) (*UiTopologyDriftUiTopologyApiDriftGetResponse, error) {
+	rsp, err := c.UiTopologyDriftUiTopologyApiDriftGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyDriftUiTopologyApiDriftGetResponse(rsp)
+}
+
 // UiTopologyExpandUiTopologyApiExpandGetWithResponse request returning *UiTopologyExpandUiTopologyApiExpandGetResponse
 func (c *ClientWithResponses) UiTopologyExpandUiTopologyApiExpandGetWithResponse(ctx context.Context, params *UiTopologyExpandUiTopologyApiExpandGetParams, reqEditors ...RequestEditorFn) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error) {
 	rsp, err := c.UiTopologyExpandUiTopologyApiExpandGet(ctx, params, reqEditors...)
@@ -84707,6 +85159,15 @@ func (c *ClientWithResponses) RefreshUiTopologyRefreshTargetNamePostWithResponse
 		return nil, err
 	}
 	return ParseRefreshUiTopologyRefreshTargetNamePostResponse(rsp)
+}
+
+// UiTopologyRemovedUiTopologyRemovedNodeIdGetWithResponse request returning *UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse
+func (c *ClientWithResponses) UiTopologyRemovedUiTopologyRemovedNodeIdGetWithResponse(ctx context.Context, nodeId openapi_types.UUID, params *UiTopologyRemovedUiTopologyRemovedNodeIdGetParams, reqEditors ...RequestEditorFn) (*UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse, error) {
+	rsp, err := c.UiTopologyRemovedUiTopologyRemovedNodeIdGet(ctx, nodeId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyRemovedUiTopologyRemovedNodeIdGetResponse(rsp)
 }
 
 // TimelineUiTopologyTimelineGetWithResponse request returning *TimelineUiTopologyTimelineGetResponse
@@ -99642,6 +100103,39 @@ func ParseUiTopologyBranchUiTopologyApiBranchGetResponse(rsp *http.Response) (*U
 	return response, nil
 }
 
+// ParseUiTopologyDriftUiTopologyApiDriftGetResponse parses an HTTP response from a UiTopologyDriftUiTopologyApiDriftGetWithResponse call
+func ParseUiTopologyDriftUiTopologyApiDriftGetResponse(rsp *http.Response) (*UiTopologyDriftUiTopologyApiDriftGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyDriftUiTopologyApiDriftGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest EstateDriftAnswer
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseUiTopologyExpandUiTopologyApiExpandGetResponse parses an HTTP response from a UiTopologyExpandUiTopologyApiExpandGetWithResponse call
 func ParseUiTopologyExpandUiTopologyApiExpandGetResponse(rsp *http.Response) (*UiTopologyExpandUiTopologyApiExpandGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -100058,6 +100552,32 @@ func ParseRefreshUiTopologyRefreshTargetNamePostResponse(rsp *http.Response) (*R
 	}
 
 	response := &RefreshUiTopologyRefreshTargetNamePostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyRemovedUiTopologyRemovedNodeIdGetResponse parses an HTTP response from a UiTopologyRemovedUiTopologyRemovedNodeIdGetWithResponse call
+func ParseUiTopologyRemovedUiTopologyRemovedNodeIdGetResponse(rsp *http.Response) (*UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyRemovedUiTopologyRemovedNodeIdGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

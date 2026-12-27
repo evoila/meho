@@ -81,7 +81,7 @@ from meho_backplane.ui.routes.connectors.operator import OperatorRoleProbe, reso
 from meho_backplane.ui.routes.topology.read_access import UNREADABLE, nodes_seen_by, unavailable
 from meho_backplane.ui.templating import get_templates
 
-__all__ = ["build_detail_router"]
+__all__ = ["build_detail_router", "format_structured_props"]
 
 
 @dataclass(frozen=True)
@@ -290,7 +290,7 @@ _get_raw_session_dep = Depends(get_raw_session)
 _resolve_role_probe_dep = Depends(resolve_role_probe)
 
 
-def _format_structured_props(properties: dict[str, object] | None) -> list[tuple[str, str]]:
+def format_structured_props(properties: dict[str, object] | None) -> list[tuple[str, str]]:
     """Turn scalar/list node properties into clean human-scannable (label, value) pairs."""
     if not isinstance(properties, dict):
         return []
@@ -388,7 +388,7 @@ def _build_drawer_context(
         "incoming_edges": incoming,
         "recent_ops": recent_ops,
         "identities": identities or [],
-        "structured_props": _format_structured_props(node.properties),
+        "structured_props": format_structured_props(node.properties),
         "node_health": node_health or NodeHealth(node.id),
         "is_tenant_admin": is_tenant_admin,
         "csrf_token": csrf_token,

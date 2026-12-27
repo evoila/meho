@@ -26,6 +26,7 @@ from meho_backplane.topology.drift import DriftReport, EdgeDrift, NodeDrift, com
 __all__ = [
     "DRIFT_PRESET_LABELS",
     "DRIFT_PRESET_WINDOWS",
+    "MAX_DRIFT_LOOKBACK",
     "DriftOverlay",
     "compute_graph_drift",
     "parse_drift_window",
@@ -45,7 +46,7 @@ DRIFT_PRESET_LABELS: Final[dict[str, str]] = {
     "30d": "Last 30 days",
 }
 
-_MAX_DRIFT_LOOKBACK: Final[timedelta] = timedelta(days=30)
+MAX_DRIFT_LOOKBACK: Final[timedelta] = timedelta(days=30)
 _MAX_GHOST_NODES: Final[int] = 100
 _MAX_GHOST_EDGES: Final[int] = 200
 
@@ -88,12 +89,15 @@ def parse_drift_window(
     Accepts preset keys (``1h``, ``24h``, ``7d``, ``30d``) or an ISO-8601
     timestamp. Unknown, empty, future, or present timestamps return
     ``("", None)`` so the graph renders cleanly with drift disabled. ISO-8601
-    timestamps older than :data:`_MAX_DRIFT_LOOKBACK` (30 days) are clamped to
+    timestamps older than :data:`MAX_DRIFT_LOOKBACK` (30 days) are clamped to
     that ceiling.
     """
     if not raw or not raw.strip():
         return "", None
     token = raw.strip()
+    if "T" in token:
+        # The "+" of "+00:00" is a space when a person types it in an address.
+        token = token.replace(" ", "+")
     ref_now = _as_utc(now) if now is not None else datetime.now(UTC)
     if token in DRIFT_PRESET_WINDOWS:
         return token, ref_now - DRIFT_PRESET_WINDOWS[token]
@@ -104,7 +108,7 @@ def parse_drift_window(
         return "", None
     if parsed >= ref_now:
         return "", None
-    min_since = ref_now - _MAX_DRIFT_LOOKBACK
+    min_since = ref_now - MAX_DRIFT_LOOKBACK
     if parsed < min_since:
         parsed = min_since
     return parsed.isoformat(), parsed

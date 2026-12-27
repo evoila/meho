@@ -655,7 +655,7 @@ async def test_compute_graph_drift_enforces_ghost_caps_and_scan_truncation(
 
     monkeypatch.setattr(drift_mod, "_MAX_GHOST_NODES", 3)
     monkeypatch.setattr(drift_mod, "_MAX_GHOST_EDGES", 2)
-    monkeypatch.setattr(drift_service, "_MAX_CHANGED", 4)
+    monkeypatch.setattr(drift_service, "MAX_CHANGED", 4)
 
     removed_node_ids = [uuid.uuid4() for _ in range(6)]
     maker = get_sessionmaker()
@@ -1120,7 +1120,7 @@ def test_http_drift_validation_custom_iso_and_truncation_banner(
         assert "2020-01-01" not in anc.text
 
         # More changed assets than one report reads surfaces "(window capped)" badge
-        monkeypatch.setattr(drift_service, "_MAX_CHANGED", 2)
+        monkeypatch.setattr(drift_service, "MAX_CHANGED", 2)
         capped = client.get("/ui/topology?view=graph&drift=24h")
         assert capped.status_code == 200
         assert 'data-test="drift-truncated"' in capped.text
@@ -1373,7 +1373,7 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Resurrected nodes/edges are never missed as ghosts even when churn exceeds the asset cap."""
-    monkeypatch.setattr(drift_service, "_MAX_CHANGED", 3)
+    monkeypatch.setattr(drift_service, "MAX_CHANGED", 3)
     now = datetime.now(UTC)
     nid_later = uuid.uuid4()
     nid_same_ts = uuid.uuid4()
@@ -1413,7 +1413,7 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
             ]
         )
         await session.flush()
-        # Exactly 3 removed nodes (<= _MAX_CHANGED=3) so ALL 3 enter resurrection check!
+        # Exactly 3 removed nodes (<= MAX_CHANGED=3) so ALL 3 enter resurrection check!
         session.add(
             GraphNodeHistory(
                 tenant_id=_TENANT_A,
@@ -1469,7 +1469,7 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
         )
         await session.flush()
 
-        # 6 non-removed churn rows on nid_later (> _MAX_CHANGED=3) plus an exact same-ts
+        # 6 non-removed churn rows on nid_later (> MAX_CHANGED=3) plus an exact same-ts
         # tie on nid_same_ts whose timestamp is older than nid_later's churn so a flat LIMIT 4
         # scan would miss nid_same_ts and wrongly render it as a ghost.
         for idx in range(6):

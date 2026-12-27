@@ -1917,11 +1917,41 @@ def test_every_line_ends_at_a_card(console: Console, tmp_path: Path) -> None:
 
 
 def test_the_page_has_no_script_in_its_html(console: Console) -> None:
+    from html.parser import HTMLParser
+
+    class _ScriptAudit(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scripts: list[tuple[bool, list[str]]] = []
+            self.handlers: list[str] = []
+            self._in_script = False
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            low = tag.lower()
+            for name, _ in attrs:
+                if name.lower().startswith("on"):
+                    self.handlers.append(f"{low}.{name}")
+            if low == "script":
+                has_src = any(name.lower() == "src" and bool(val) for name, val in attrs)
+                self.scripts.append((has_src, []))
+                self._in_script = True
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag.lower() == "script":
+                self._in_script = False
+
+        def handle_data(self, data: str) -> None:
+            if self._in_script and self.scripts:
+                self.scripts[-1][1].append(data)
+
     page = _open_map(console)
     html = page.request.get(f"{console.base_url}{_ESTATE}").text()
-    scripts = re.findall(r"<script\b([^>]*)>(.*?)</script>", html, re.S)
-    assert scripts and all("src=" in tag and not body.strip() for tag, body in scripts)
-    assert not re.search(r"<[^>]+\son[a-z]+\s*=", html)
+    audit = _ScriptAudit()
+    audit.feed(html)
+    assert audit.scripts and all(
+        has_src and not "".join(chunks).strip() for has_src, chunks in audit.scripts
+    )
+    assert not audit.handlers
 
 
 def test_a_branch_that_opens_asks_for_each_new_card_once(

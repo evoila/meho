@@ -5,7 +5,8 @@
 
 SQLite has one writer and another planner. So this module checks on
 PostgreSQL that a page is right and in id order, that all reads of a page see
-one snapshot, and that the page's edges come from the edge indexes. The
+one snapshot, and that the page's edges come from the edge indexes. It checks
+the links behind one line of the map (``link_evidence.py``) the same way. The
 second tenant has the same names in the same tables.
 
 Measured on PostgreSQL 16 with this data: a page takes 55 to 105 ms, about 30
@@ -19,6 +20,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -33,6 +35,7 @@ from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.topology import expand
 from meho_backplane.topology.expand import TopologyExpansion, read_expansion
 from meho_backplane.topology.grouping import load_topology_grouping, load_tree_part
+from meho_backplane.topology.link_evidence import LinksNotFoundError, read_links_between
 from tests._time_limits import wallclock_limit
 from tests.fixtures import topology_estate_10k as fixture
 from tests.integration.conftest import DOCKER_AVAILABLE, SKIP_REASON
@@ -149,6 +152,26 @@ async def test_pages_of_a_10k_estate(
     assert (whole.complete, whole.total_count) == (True, 23)
     ran = list(statements)
     assert len(ran) == 4
+
+    # The links behind one line of the map come from the edge indexes too.
+    pair = [row["id"] for row in estate.targets[:2]]
+    places = {node["id"]: node["target_id"] for node in estate.nodes if node["last_seen"]}
+    between = {
+        edge["id"]
+        for edge in estate.edges
+        if {places.get(edge["from_node_id"]), places.get(edge["to_node_id"])} == set(pair)
+    }
+    statements.clear()
+    line = await read_links_between(op, pair[0], pair[1])
+    assert line.link_count == len(between) > 0
+    assert (line.replaced_count, line.unlisted_count) == (0, 0)
+    assert {link.id for link in line.links} == between
+    assert await read_links_between(op, pair[1], pair[0]) == replace(
+        line, group_labels=(line.group_labels or ("", ""))[::-1]
+    )
+    with pytest.raises(LinksNotFoundError):
+        await read_links_between(_operator(_TENANT_B), pair[0], pair[1])
+    ran += [one for one in statements if "graph_edge" in one[0]]
     async with get_engine().connect() as conn:
         for sql, params in ran:
             result = await conn.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, params)

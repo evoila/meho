@@ -89,11 +89,12 @@
        toggle preserves operator state.
     -#}
     <div class="join" role="tablist" aria-label="View mode">
-      <a class="btn btn-sm join-item" role="tab" aria-selected="false" href="/ui/topology/estate">Estate</a>
+      <a class="btn btn-sm join-item" role="tab" aria-selected="false" data-topology-view="estate" href="/ui/topology/estate">Estate</a>
       <a
         class="btn btn-sm join-item"
         role="tab"
         aria-selected="false"
+        data-topology-view="table"
         href="/ui/topology?view=table{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}{% if selected_id %}&selected={{ selected_id }}{% endif %}"
       >
         Table
@@ -148,7 +149,7 @@
           {% endif %}
         </span>
       {% endif %}
-      {{ button("Clear overlay", variant="quiet", size="xs", class="ml-auto", href="/ui/topology?view=graph") }}
+      {{ button("Clear overlay", variant="quiet", size="xs", class="ml-auto", href="/ui/topology?view=graph", extra={"data-topology-view": "graph"}) }}
     </div>
   {% endif %}
 
@@ -512,5 +513,6 @@
   <script src="/ui/static/src/vendor/cose-base.js" defer></script>
   <script src="/ui/static/src/vendor/cytoscape-cose-bilkent.js" defer></script>
   <script src="/ui/static/src/vendor/cytoscape-dagre.js" defer></script>
+  <script src="/ui/static/src/app/topology-views.js" defer></script>
   <script src="/ui/static/src/app/topology-graph.js" defer></script>
 {% endblock %}

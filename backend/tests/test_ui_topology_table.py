@@ -29,10 +29,13 @@ Suite shape:
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from html import unescape
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import respx
@@ -64,6 +67,7 @@ from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._ui_role_helpers import allow_ui_operator_role
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
+from tests.fixtures.topology_estate_10k import use_scoped_identity
 
 
 @pytest.fixture(autouse=True)
@@ -786,8 +790,9 @@ def test_drawer_renders_node_properties_and_edges() -> None:
     # Node identity surfaces by name.
     assert "vm-on-host-1" in body
     # Task #166: the raw node UUID is no longer surfaced in the drawer
-    # (the ``ID`` Properties row was removed as operator-facing noise).
-    assert str(child_id) not in body
+    # (the ``ID`` Properties row was removed as operator-facing noise). It is
+    # only in the addresses of the two links.
+    assert str(child_id) not in re.sub(r'href="[^"]*"', "", body)
     # Outgoing edge surfaces (vm -> host-1).
     assert "host-1" in body
     assert "runs-on" in body
@@ -1042,6 +1047,121 @@ def test_filter_form_preserves_selected_id_across_filter_keystrokes() -> None:
         "filter form is missing the selected hidden input -- "
         "cross-link will be dropped on first keystroke"
     )
+
+
+def test_a_selected_node_outside_the_list_comes_first_and_says_so() -> None:
+    """From the map a person can select a node that the filter or the limit hides."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    for name in ("vm-1", "vm-2"):
+        _seed_node(tenant_id=_TENANT_A, kind="vm", name=name)
+    chosen = _seed_node(tenant_id=_TENANT_A, kind="host", name="z-host")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    client = _authenticated_client(session_id)
+
+    def names(query: str, **headers: str) -> tuple[list[str], str]:
+        body = client.get(f"/ui/topology?{query}&selected={chosen}", headers=headers).text
+        return re.findall(r'<span class="font-mono text-sm">(.*?)</span>', body), body
+
+    for query in ("kind=vm", "limit=2"):
+        for headers in ({}, {"HX-Request": "true"}):
+            shown, body = names(query, **headers)
+            assert shown == ["z-host", "vm-1", "vm-2"], (query, headers)
+            assert body.count('data-test="selected-pinned"') == 1
+            assert body.count('data-selected="true"') == 1
+    shown, body = names("kind=pod")
+    assert shown == ["z-host"] and "No nodes match the current filter." in body
+    # A node that the list has is not shown twice.
+    shown, body = names("kind=host")
+    assert shown == ["z-host"] and "selected-pinned" not in body
+
+
+def test_a_selected_node_of_another_tenant_looks_like_one_that_never_existed() -> None:
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_tenant_row(_TENANT_B, "tenant-b")
+    _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-1")
+    foreign = _seed_node(tenant_id=_TENANT_B, kind="vm", name="secret-vm")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    answers = []
+    for node_id in (foreign, uuid.uuid4()):
+        response = client.get(f"/ui/topology?selected={node_id}", headers={"HX-Request": "true"})
+        assert response.status_code == 200
+        assert "The selected node was not found." in response.text
+        assert "secret-vm" not in response.text and "data-selected" not in response.text
+        answers.append(response.text.replace(str(node_id), "id"))
+    assert answers[0] == answers[1]
+
+
+def _drawer_links(body: str) -> dict[str, dict[str, str]]:
+    """Path -> parameters of the links in a drawer."""
+    links = [urlsplit(unescape(href)) for href in re.findall(r'href="([^"]*)"', body)]
+    return {link.path: dict(parse_qsl(link.query)) for link in links}
+
+
+def test_drawer_links_keep_the_filters_of_the_page() -> None:
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    node = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-1")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+
+    def links(page: str) -> dict[str, dict[str, str]]:
+        response = client.get(f"/ui/topology/node/{node}", headers={"HX-Current-URL": page})
+        assert response.status_code == 200, response.text
+        return _drawer_links(response.text)
+
+    own_graph = {
+        "view": "graph",
+        "from": "vm-1",
+        "from_kind": "vm",
+        "from_id": str(node),
+        "selected": str(node),
+    }
+    own_history = {"kind": "vm", "node_id": str(node)}
+    for path in ("/ui/topology", "/ui/topology/estate"):
+        page = f"https://meho.test{path}?kind=pod&q=a%26b%22%3E&drift=24h&selected=x&evil=1"
+        found = links(page)
+        filters = {"q": 'a&b">', "drift": "24h"}
+        assert found["/ui/topology"] == own_graph | filters | {"kind": "pod"}
+        assert found["/ui/topology/history/vm-1"] == own_history | filters | {"filter_kind": "pod"}
+    # Another page, a filter that is too long, and nonsense give plain links.
+    for page in (
+        "https://meho.test/ui/sensors?kind=pod",
+        f"https://meho.test/ui/topology?kind={'x' * 65}",
+        "https://[broken/ui/topology?kind=pod",
+        "https://meho.test/ui/topology?" + "&".join(["kind=pod"] * 60),
+    ):
+        found = links(page)
+        assert found["/ui/topology"] == own_graph, page
+        assert found["/ui/topology/history/vm-1"] == own_history, page
+
+
+def test_dependents_of_a_name_that_two_targets_have() -> None:
+    """The link names the node by its id, so it opens the one of the drawer."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_tenant_row(_TENANT_B, "tenant-b")
+    asyncio.run(_use_scoped_identity())
+    ids = [
+        _seed_node(
+            tenant_id=_TENANT_A,
+            kind="namespace",
+            name="default",
+            source_scope=f"target:{uuid.uuid4()}",
+        )
+        for _ in range(2)
+    ]
+    foreign = _seed_node(tenant_id=_TENANT_B, kind="namespace", name="default")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    query = "/ui/topology?view=graph&from=default&from_kind=namespace"
+    assert client.get(query).status_code == 409
+    for node_id, other in (ids, ids[::-1]):
+        body = client.get(f"{query}&from_id={node_id}").text
+        assert str(node_id) in body and str(other) not in body
+        assert f"from_id={node_id}" in body.split('hx-get="')[-1]  # the refresh keeps it
+    for unknown in (foreign, uuid.uuid4()):
+        assert client.get(f"{query}&from_id={unknown}").status_code == 404
+
+
+async def _use_scoped_identity() -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        await use_scoped_identity(session)
 
 
 # ---------------------------------------------------------------------------

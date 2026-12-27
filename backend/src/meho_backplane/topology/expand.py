@@ -93,8 +93,12 @@ __all__ = [
     "OtherNode",
     "PlaceNotFoundError",
     "TopologyExpansion",
+    "VisibleGroups",
+    "load_targets",
     "read_expansion",
     "read_one_snapshot",
+    "read_visible_groups",
+    "visible_node_conditions",
 ]
 
 DEFAULT_EXPAND_NODES: Final[int] = 150
@@ -193,7 +197,7 @@ class TopologyExpansion(_Answer):
 
 
 @dataclass(frozen=True, slots=True)
-class _Visible:
+class VisibleGroups:
     """Which groups of the tenant the caller may see."""
 
     labels: Mapping[uuid.UUID, str]
@@ -251,8 +255,8 @@ async def read_expansion(
 
     async with get_sessionmaker()() as session, session.begin():
         await read_one_snapshot(session)
-        targets = await _load_targets(session, tenant_id, whole_rows=limited)
-        visible = await _visible(operator, targets, limited=limited)
+        targets = await load_targets(session, tenant_id, whole_rows=limited)
+        visible = await read_visible_groups(operator, targets, limited=limited)
         place, inside, part = await _load_inside(session, tenant_id, visible, group, parent_id)
         first = bisect_right(inside, start.after) if start else 0
         page = inside[first : first + limit]
@@ -287,7 +291,7 @@ async def read_expansion(
     )
 
 
-async def _load_targets(
+async def load_targets(
     session: AsyncSession, tenant_id: uuid.UUID, *, whole_rows: bool
 ) -> Sequence[Any]:
     """Every target of the tenant, deleted ones too.
@@ -303,12 +307,14 @@ async def _load_targets(
     return rows.all()
 
 
-async def _visible(operator: Operator, targets: Sequence[Any], *, limited: bool) -> _Visible:
+async def read_visible_groups(
+    operator: Operator, targets: Sequence[Any], *, limited: bool
+) -> VisibleGroups:
     in_view = await rows_in_view(targets)
     kept, without_target = await targets_in_read_scope(operator, in_view)
     labels = {row.id: row.name for row in targets}
     allowed = frozenset(row.id for row in kept)
-    return _Visible(
+    return VisibleGroups(
         labels=labels,
         allowed=allowed,
         hidden=frozenset(labels) - allowed,
@@ -316,8 +322,8 @@ async def _visible(operator: Operator, targets: Sequence[Any], *, limited: bool)
     )
 
 
-def _visible_node_conditions(
-    visible: _Visible, node: type[GraphNode] | AliasedClass[GraphNode]
+def visible_node_conditions(
+    visible: VisibleGroups, node: type[GraphNode] | AliasedClass[GraphNode]
 ) -> tuple[sa.ColumnElement[bool], ...]:
     """Which live nodes *node* the caller may see as an edge endpoint."""
     if not visible.unassigned:
@@ -330,7 +336,7 @@ def _visible_node_conditions(
 async def _load_inside(
     session: AsyncSession,
     tenant_id: uuid.UUID,
-    visible: _Visible,
+    visible: VisibleGroups,
     group: GroupId | None,
     parent_id: uuid.UUID | None,
 ) -> tuple[TreePlace, tuple[uuid.UUID, ...], TreePart]:
@@ -372,7 +378,7 @@ def _stated_inside(
 async def _load_around(
     session: AsyncSession,
     tenant_id: uuid.UUID,
-    visible: _Visible,
+    visible: VisibleGroups,
     inside: TreePart,
     page: Collection[uuid.UUID],
 ) -> tuple[TreePart, list[GroupedEdge], int]:
@@ -405,8 +411,8 @@ async def _load_around(
                 sa.or_(GraphEdge.from_node_id.in_(page), GraphEdge.to_node_id.in_(page)),
                 *live_node_conditions(tenant_id, from_node),
                 *live_node_conditions(tenant_id, to_node),
-                *_visible_node_conditions(visible, from_node),
-                *_visible_node_conditions(visible, to_node),
+                *visible_node_conditions(visible, from_node),
+                *visible_node_conditions(visible, to_node),
             )
             .order_by(GraphEdge.id)
             .limit(MAX_EXPAND_EDGES)

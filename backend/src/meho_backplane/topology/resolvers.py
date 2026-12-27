@@ -132,6 +132,8 @@ async def resolve_node(
     tenant_id: UUID,
     name: str,
     kind: str | None = None,
+    *,
+    node_id: UUID | None = None,
 ) -> GraphNode:
     """Resolve ``(tenant_id, name[, kind])`` to a unique :class:`GraphNode`.
 
@@ -176,6 +178,9 @@ async def resolve_node(
             issues").
         kind: Optional ``graph_node.kind`` pin. When supplied, only
             rows of that kind are candidates.
+        node_id: Optional id of the one row that is meant. A link from a
+            node carries it, because several sources can own the same
+            ``(kind, name)``. The name and the tenant must still match.
 
     Returns:
         The matching :class:`~meho_backplane.db.models.GraphNode` ORM
@@ -189,6 +194,8 @@ async def resolve_node(
             (``scopes`` is set).
     """
     stmt = _candidates(select(GraphNode), tenant_id, name, kind)
+    if node_id is not None:
+        stmt = stmt.where(GraphNode.id == node_id)
     rows = list((await session.execute(stmt)).scalars().all())
     return pick_unique_node(rows, name, kind)
 

@@ -2956,9 +2956,10 @@ Topology UI), Task [#880](https://github.com/evoila/meho/issues/880)
 | ------ | ---- | ------- |
 | `GET` | `/ui/topology` | Full-page tabular surface. Accepts `?sort=`, `?direction=`, `?kind=`, `?q=` (name substring), and `?view=` (`table` or `graph`). Returns the full page on a normal browser navigation and the `_table_rows.html` fragment when the request carries `HX-Request: true` (HTMX sort / filter swap). |
 | `GET` | `/ui/topology/estate` | The [estate overview](#estate-overview-uitopologyestate). |
+| `GET` | `/ui/topology/links` | The links behind one line of the estate map, with their evidence, as a fragment for `#node-drawer`. `?a=<target id>&b=<target id>` (or `unassigned`) for a line between two targets, `?edge=<edge id>` (up to 100 times) for a line inside a card. Read only. 404 when the caller may see none of them, 503 when they cannot be read. |
 | `GET` | `/ui/topology/node/{node_id}` | Per-node detail drawer fragment. Returns `_drawer.html` on a happy path; `_drawer_not_found.html` with HTTP 404 when the node id is unknown or belongs to another tenant. |
 
-Both routes need the `operator` role (`require_ui_operator`, the same as
+These routes need the `operator` role (`require_ui_operator`, the same as
 the REST topology reads). A `read_only` session gets `403 operator_required`.
 
 ### Module layout
@@ -2992,7 +2993,7 @@ the template.
 | `topology/_table_head.html` | Sortable `<thead id="topology-table-head">` partial. Rendered in-place from `table.html` on the full page (`oob` false) and re-emitted **out-of-band** from `_table_rows.html` on every HTMX swap (`oob` true, wrapped in a `<template>` per the htmx table-element caveat). The OOB re-render refreshes the server-computed `next_dir` sort links + active-column arrow so the direction toggles back on repeated clicks (issue #140) — without it the swap replaced only the `<tbody>` and the head stayed frozen at the pre-click direction. |
 | `topology/_table_rows.html` | `<tbody id="topology-table-body">` fragment swapped in by HTMX on a sort / filter change. Idempotent shape — re-rendered standalone on an HTMX request or included from the full page on a browser nav. On the standalone (`is_fragment`) render it also emits the OOB `_table_head.html` head alongside the body so the header sort state stays live. |
 | `topology/_drawer.html` | Drawer fragment with node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and the "Show dependents" link handing off to T2/T3's graph view. |
-| `topology/_drawer_not_found.html` | 404 drawer fragment for an unknown / cross-tenant node id. Same outer `aside#node-drawer` shape so the HTMX `outerHTML` swap remains semantically consistent. |
+| `topology/_drawer_not_found.html` | 404 drawer fragment for an unknown / cross-tenant node id. Same outer `aside#node-drawer` shape so the HTMX `outerHTML` swap remains semantically consistent. It has a **Close** button. By itself htmx does not show the answer of a 404; `topology-views.js` allows it for this drawer, so that the details of the node before never stay. |
 
 ### Curated-edge writes (Task #1953)
 
@@ -3062,7 +3063,7 @@ call the topology services in-process, like the edge writes above.
 | `GET` / `POST` | `/ui/topology/edges/bulk` | Paste or upload an `edges:` document, preview it, then apply it all or nothing (`topology.bulk_import.bulk_import_edges`). `tenant_admin`; the button shows only for a `tenant_admin`. |
 | `POST` | `/ui/topology/refresh/{target_name}` | Find one target's topology again and merge it into the graph; the answer shows the counts. `operator`. |
 | `GET` | `/ui/topology/timeline` | The change feed of the graph (`topology.query.query_timeline`). `operator`. |
-| `GET` | `/ui/topology/history/{name}` | The history of one node (`query_history`). `operator`. |
+| `GET` | `/ui/topology/history/{name}` | The history of one node (`query_history`). `operator`. `node_id` picks one of several nodes with that name. `filter_kind`, `q` and `drift` are the filters of the page before, for the link back. |
 | `GET` | `/ui/topology/diff` | The graph difference between two points in time (`query_diff`). `operator`. |
 
 The first two are in `ui/routes/topology/batch.py` and are CSRF-gated.
@@ -3125,7 +3126,9 @@ without the script it is a grid of cards and a list of links.
 `static/src/app/topology-estate.js` then measures the cards, asks the elkjs
 worker for their places and draws the lines as SVG. There is no other library
 and no build step. `topology-estate-worker.js` holds the messages to the
-worker; the page loads both as JavaScript modules.
+worker. `topology-estate-read.js` reads JSON, `topology-estate-details.js`
+fills the details panel and `topology-estate-find.js` is the search box. All
+are JavaScript modules.
 
 **What a card shows.**
 
@@ -3142,8 +3145,8 @@ worker; the page loads both as JavaScript modules.
 
 **An open card** holds a smaller card for each node inside it.
 
-- The name of a node opens the detail drawer. A node with nodes inside has its
-  own button, so a target opens step by step, at any depth.
+- A node with nodes inside has its own button, so a target opens step by step,
+  at any depth.
 - The node cards are copies of `#estate-node-template` in the page. The script
   fills in text only.
 - A node that MEHO cannot put inside its parent (`parent_state` is `missing`,
@@ -3156,6 +3159,42 @@ worker; the page loads both as JavaScript modules.
 - All open cards together hold 500 nodes and 500 lines. At the limit the card
   asks the person to hide another card first.
 - Closing a card forgets what was in it. Opening it again reads it again.
+
+**Details.** The panel next to the map is the `#node-drawer` of the table and
+the graph, loaded with htmx.
+
+- A click on a card or its name shows the node (`/ui/topology/node/{id}`). A
+  target without a node of its own, and the nodes without a target, have no
+  such page; the panel says so.
+- The links in the drawer keep the filters of the page. The server reads `kind`,
+  `q` and `drift` from the `HX-Current-URL` header, and only when that names the
+  table, the graph or the estate. The node goes along with its id, because
+  two targets can have a node with the same kind and name.
+- Each line is an SVG group with `role="button"`: click, Enter or Space shows
+  the links behind it (`/ui/topology/links`, `_links_drawer.html`): direction,
+  relation, who stated it, when it was last seen, the evidence, and whether a
+  person replaced it. A wide line that nobody sees makes it easy to hit.
+- An error replaces what the panel showed before. It never looks like "nothing
+  there", and **Try again** asks again.
+
+**Search.** `/` puts the cursor in the search box, unless it is in a field
+already. `/ui/topology/api/search` looks through the whole estate. A picked
+match opens its branch (`/ui/topology/api/branch`): the script opens the cards
+from the target down and adds the node by itself when it is not on the first
+page of a card. An answer to an older text is thrown away.
+
+**The address.**
+
+- `?selected=` holds the id of the selected node, or of a target without a node.
+  A reload, a shared link, Back and Forward select it again.
+- The links of a line can be a hundred ids. They are in the state of the
+  browser history only: Back shows them again, a shared link does not.
+- An id that is wrong, gone or from another tenant gets one and the same
+  message, and leaves the address. When the node cannot be *read*, the page
+  says that and keeps the id.
+- With more than 500 targets the script opens the page that has the target.
+- The table shows a selected node that its filter hides as the first row, and
+  says why it is there.
 
 **Places.** elkjs gets one graph with the open cards as nested graphs
 (`layered`, fixed random seed). The sizes do not depend on the zoom or on what
@@ -3176,13 +3215,17 @@ wrap text differently at each step.
 - When the layout fails or takes longer than 20 seconds, the page goes back to
   the grid and says so. Open cards stay open, as lists. **Draw the map again**
   starts a new worker.
-- A name goes into the page as escaped text or with `textContent`. The script
-  has no `innerHTML`.
+- A name goes into the page as escaped text or with `textContent`. The scripts
+  have no `innerHTML`.
+- Each request names the tenant of the page in `Meho-Tenant`. When the person
+  changed the tenant in another tab, the server answers 409, the page shows its
+  banner, and nothing of the answer is shown.
 - Nothing on the map can be moved, joined or deleted.
 - All colours are CSS variables, also those of the lines. So a change of the
   theme needs no script.
 
-`tests/test_ui_topology_estate.py` tests the page and
+`tests/test_ui_topology_estate.py` tests the page,
+`tests/test_ui_topology_links.py` the links of a line, and
 `tests/browser/estate_browser.py` the map in a real browser.
 
 ## Topology graph view (Task #881)
@@ -3251,7 +3294,8 @@ parsed — the chassis CSP posture (zero inline JS) is unchanged.
 | File | Purpose |
 | ---- | ------- |
 | `static/src/app/topology-graph.js` | Cytoscape init for the graph view. Registers the two layout plugins once (`cytoscape.use(...)`), reads the elements + selected-id data islands, mounts `<div id="cy">`, wires node-tap → HTMX drawer swap + URL sync, and drives the `cy.layout(...).run()` switcher off the `<select id="topology-graph-layout">` change event. |
-| `static/src/app/topology-table.js` | Cross-link helper for the tabular view. On `DOMContentLoaded` it finds any `<tr data-selected="true">` row (rendered by `_table_rows.html` when the route received `?selected=<id>`), scrolls it into view, and applies a brief outline pulse so the operator's eye catches it. No-op when no row matches. |
+| `static/src/app/topology-table.js` | The selected node of the table. **View** puts `?selected=<id>` into the address, marks the row and keeps the selection when the list is sorted or filtered. On load it scrolls to the row with `data-selected="true"` and opens its details. |
+| `static/src/app/topology-views.js` | What the estate, the table and the graph share: links with `data-topology-view` keep `kind`, `q`, `drift` and `selected` of the address, and `[data-drawer-close]` closes the details. |
 
 ### Cross-link contract (table ↔ graph)
 
@@ -3354,7 +3398,7 @@ with the live graph without losing the operator's pan/zoom.
 
 | Query | Render |
 | --- | --- |
-| `?view=graph&from=<name>[&from_kind=<kind>][&depth=N]` | Dependents subgraph rooted at `<name>` |
+| `?view=graph&from=<name>[&from_kind=<kind>][&from_id=<id>][&depth=N]` | Dependents subgraph rooted at `<name>`. `from_id` picks one of several nodes with that name and kind |
 | `?view=graph&from=<name>&direction=dependencies[&from_kind=<kind>][&depth=N]` | Dependencies subgraph rooted at `<name>` |
 | `?view=graph&from=A&to=B[&from_kind=...&to_kind=...&max_hops=N]` | Shortest path between `A` and `B` (highlighted edges) |
 

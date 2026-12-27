@@ -9,12 +9,19 @@
 //   * asks the elkjs worker for a place for each card and link label, and
 //     draws the lines as SVG paths. When that fails, the page is a grid of
 //     cards and a list of links, and an open card holds a plain list;
+//   * shows details next to the map: of a card that the person picks, and of
+//     the links behind a line. topology-estate-details.js fills the panel;
+//   * opens the branch down to a node that the person searched, or that the
+//     address names (?selected=). Back and Forward follow the address;
 //   * zooms. Moving around is the browser's own scrolling, so the keyboard
 //     and touch work without code here.
 //
 // It only reads. Names come from outside systems, so they go into the page
 // as text (textContent), never as HTML.
 
+import { closeDetails, loadDetails, sayInDetails } from "./topology-estate-details.js";
+import { setUpFind } from "./topology-estate-find.js";
+import { NotFound, readJson } from "./topology-estate-read.js";
 import { askWorker, stopWorker } from "./topology-estate-worker.js";
 
 const PAGE_SIZE = 20;
@@ -22,8 +29,11 @@ const PAGE_SIZE = 20;
 // page for a moment at each step.
 const MAX_NODES = 500;
 const MAX_LINES = 500;
+// Most links that one request for details names.
+const MAX_NAMED_LINKS = 100;
 const ZOOM = { min: 0.25, max: 2, step: 1.25, firstMin: 0.8 };
 const SVG = "http://www.w3.org/2000/svg";
+const UNASSIGNED = "unassigned"; // the group of the nodes without a target
 
 // Why a node is not inside its parent. MEHO shows it one level up instead.
 const PARENT_NOTES = {
@@ -52,23 +62,40 @@ function start() {
   const again = document.getElementById("estate-again");
   const zoomButtons = document.getElementById("estate-zoom");
   const nodeTemplate = document.getElementById("estate-node-template");
+  const pickMessage = document.getElementById("estate-pick-message");
   const links = [...canvas.querySelectorAll(".estate-link")];
+  for (const link of links) {
+    // For the mouse, and for the list when there is no map. On the map the
+    // keyboard has the line itself.
+    link.append(button([...link.childNodes], () => pickLinks(lineBetweenTargets(link).query)));
+  }
   // Fixed now: the details panel makes the map narrower later, and that must
   // not move the cards.
   const mapRatio = view.clientWidth / Math.max(window.innerHeight * 0.7, 1);
+
+  // What the details panel shows: the id of a node or of a target without a
+  // node, or the query for the links of a line.
+  let picked = null;
+  let pickedLinks = null;
 
   // ---- cards -----------------------------------------------------------
 
   // A box is a target's card or, inside another box, a node's card.
   // `shown` holds the node boxes by node id.
   const shown = new Map();
-  const targets = [...canvas.querySelectorAll(".estate-card")].map((element) =>
-    makeBox(element.dataset.group, element, "group", null),
-  );
+  const targets = [...canvas.querySelectorAll(".estate-card")].map((element) => {
+    const { group, node } = element.dataset;
+    const title = element.querySelector(".estate-card__name");
+    const box = makeBox(group, node || null, title.textContent, element, "group", null);
+    title.append(button([...title.childNodes], () => pick(box)));
+    return box;
+  });
 
-  function makeBox(id, element, asks, parent) {
+  function makeBox(id, node, name, element, asks, parent) {
     const box = {
       id,
+      node, // the node it stands for; a target can be without one
+      name,
       element,
       asks, // the name of the id in a request for what is inside
       parent,
@@ -79,7 +106,16 @@ function start() {
       edges: new Map(),
       others: new Map(), // the ends of those edges that came without a card
       edgesCut: false,
+      alone: new Set(), // nodes shown before their page was read
+      page: null, // the last page that was read
+      failure: null, // why the last read did not work
+      reading: null, // ends when that page is there
     };
+    // The free space of a card works like its name.
+    box.head.addEventListener("click", (event) => {
+      const on = event.target;
+      if (on.closest(".estate-card, .estate-node") === element && !on.closest("button")) pick(box);
+    });
     if (box.toggle) {
       box.inside = element.querySelector(".estate-inside");
       box.status = box.inside.querySelector(".estate-inside__status");
@@ -87,7 +123,11 @@ function start() {
       box.list = box.inside.querySelector(".estate-nodes");
       box.lines = box.inside.querySelector(".estate-lines");
       box.toggle.hidden = false;
-      box.toggle.addEventListener("click", () => (box.visit ? close(box) : open(box)));
+      box.toggle.addEventListener("click", () => {
+        if (!box.visit) return open(box);
+        stopLooking();
+        close(box);
+      });
     }
     return box;
   }
@@ -96,7 +136,7 @@ function start() {
     box.visit = {};
     box.toggle.setAttribute("aria-expanded", "true");
     box.inside.hidden = false;
-    addPage(box, null);
+    box.reading = addPage(box, null);
   }
 
   // Forgets what was inside, so that opening it again reads it again.
@@ -106,8 +146,10 @@ function start() {
       forget(child);
       shown.delete(child.id);
     }
-    for (const held of [box.children, box.edges, box.others]) held.clear();
+    for (const held of [box.children, box.edges, box.others, box.alone]) held.clear();
     box.edgesCut = false;
+    box.page = null;
+    box.failure = null;
   }
 
   function close(box) {
@@ -121,6 +163,7 @@ function start() {
 
   // ---- what is inside a card -------------------------------------------
 
+  const MAP_FULL = `The map holds at most ${MAX_NODES} nodes.`;
   class MapFull extends Error {}
 
   function line(text) {
@@ -129,32 +172,24 @@ function start() {
     return element;
   }
 
-  function button(text, onClick) {
+  // `content` is a text, or elements that are on the page already.
+  function button(content, onClick) {
     const element = document.createElement("button");
     element.type = "button";
-    element.textContent = text;
+    element.append(...[content].flat());
     element.addEventListener("click", onClick);
     return element;
-  }
-
-  async function openDetails(id, element) {
-    await window.htmx.ajax("GET", "/ui/topology/node/" + encodeURIComponent(id), {
-      target: "#node-drawer",
-      swap: "outerHTML",
-    });
-    // The details take room from the map, or stand under it on a small screen.
-    element.scrollIntoView({ block: "nearest", inline: "nearest" });
-    document.getElementById("node-drawer").scrollIntoView({ block: "nearest" });
   }
 
   function nodeBox(node, parent) {
     const element = nodeTemplate.content.firstElementChild.cloneNode(true);
     const name = element.querySelector(".estate-node__name");
     name.textContent = node.name;
-    name.addEventListener("click", () => openDetails(node.id, element));
     element.querySelector(".estate-node__kind").textContent = node.kind;
     const note = element.querySelector(".estate-node__note");
-    note.textContent = Object.hasOwn(PARENT_NOTES, node.parent_state) ? PARENT_NOTES[node.parent_state] : "Its place is not known";
+    note.textContent = Object.hasOwn(PARENT_NOTES, node.parent_state)
+      ? PARENT_NOTES[node.parent_state]
+      : "Its place is not known";
     note.hidden = !note.textContent;
     const toggle = element.querySelector(".estate-expand");
     const inside = element.querySelector(".estate-inside");
@@ -165,36 +200,26 @@ function start() {
         node.child_count.toLocaleString("en-US");
       toggle.querySelector(".sr-only").textContent = node.name;
       inside.querySelector(".estate-nodes").setAttribute("aria-label", `Inside ${node.name}`);
+      inside.querySelector(".estate-lines").setAttribute("aria-label", `Links inside ${node.name}`);
     } else {
       toggle.remove();
       inside.remove();
     }
-    return makeBox(node.id, element, "parent", parent);
+    const box = makeBox(node.id, node.id, node.name, element, "parent", parent);
+    name.addEventListener("click", () => pick(box));
+    if (picked === node.id && !canvas.querySelector("li[data-picked]")) mark(element);
+    return box;
   }
 
   async function readInside(box, cursor) {
-    const query = new URLSearchParams({ [box.asks]: box.id, limit: String(PAGE_SIZE) });
-    if (cursor) query.set("cursor", cursor);
-    // With this header an ended session answers 204 and says where to sign in.
-    const answer = await fetch(`/ui/topology/api/expand?${query}`, {
-      headers: {
-        "HX-Request": "true",
-        Accept: "application/json",
-        "Meho-Tenant": document.body.dataset.mehoTenant || "",
-      },
-      credentials: "same-origin",
-    });
-    const signIn = answer.headers.get("HX-Redirect");
-    if (answer.status === 204 && signIn) {
-      window.location.assign(signIn);
-      return null;
-    }
-    if (answer.status === 409 && answer.headers.get("x-meho-tenant-changed")) {
-      window.mehoPageTenant?.probeTenantChanged?.();
-      throw new Error("the tenant changed");
-    }
-    if (answer.status !== 200) throw new Error(`the server answered ${answer.status}`);
-    const page = await answer.json();
+    const query = { [box.asks]: box.id, limit: String(PAGE_SIZE) };
+    if (cursor) query.cursor = cursor;
+    return readExpansion(query);
+  }
+
+  async function readExpansion(query) {
+    const page = await readJson("/ui/topology/api/expand", query);
+    if (!page) return null;
     if (
       ![page.nodes, page.edges, page.other_nodes].every(Array.isArray) ||
       !Number.isInteger(page.total_count)
@@ -235,36 +260,67 @@ function start() {
     const pressed = box.status.querySelector("button") !== null;
     box.status.replaceChildren(line("Loading…"));
     let added = [];
-    let end;
     try {
       const page = await readInside(box, cursor);
       if (!page || box.visit !== visit) return; // signs in again, or was closed
       added = addNodes(box, page);
-      const count = box.children.size;
-      const total = page.total_count.toLocaleString("en-US");
-      if (page.next_cursor) {
-        end = button(`Show more (${count.toLocaleString("en-US")} of ${total})`, () =>
-          addPage(box, page.next_cursor),
-        );
-      } else if (page.limit_reason === "changed" || count !== page.total_count) {
-        end = line("The list changed while it was read. Hide it and show it again to see all.");
-      } else {
-        end = line(`All ${total} shown.`);
-      }
+      for (const node of page.nodes) box.alone.delete(node.id);
+      box.page = page;
+      sayWhatIsShown(box);
     } catch (error) {
       if (box.visit !== visit) return;
+      box.failure = error;
       const why =
         error instanceof MapFull
-          ? `The map holds at most ${MAX_NODES} nodes. Hide another card, then try again.`
+          ? `${MAP_FULL} Hide another card, then try again.`
           : "This cannot be read now. Try again.";
-      end = button(why, () => addPage(box, cursor));
+      box.status.replaceChildren(
+        button(why, () => {
+          box.reading = addPage(box, cursor);
+        }),
+      );
     }
-    box.status.replaceChildren(end);
     if (pressed) {
+      const end = box.status.firstElementChild;
       const next = added.length ? added[0].element.querySelector("button") : end;
       (next.tagName === "BUTTON" ? next : box.toggle).focus({ preventScroll: true });
     }
     layOut(box.element);
+  }
+
+  function sayWhatIsShown(box) {
+    const { page } = box;
+    const count = box.children.size;
+    const total = page.total_count.toLocaleString("en-US");
+    let end;
+    if (page.next_cursor) {
+      end = button(`Show more (${count.toLocaleString("en-US")} of ${total})`, () => {
+        box.reading = addPage(box, page.next_cursor);
+      });
+    } else if (page.limit_reason === "changed" || count !== page.total_count) {
+      end = line("The list changed while it was read. Hide it and show it again to see all.");
+    } else {
+      end = line(`All ${total} shown.`);
+    }
+    box.status.replaceChildren(end);
+  }
+
+  // Shows one node inside `box` without the pages before it: in a target with
+  // thousands of nodes, nobody can page to it.
+  async function addAlone(box, node) {
+    const { visit } = box;
+    const inside = await readExpansion({ parent: node.id, limit: "1" });
+    if (!inside || box.visit !== visit) return;
+    addNodes(box, {
+      nodes: [{ ...node, child_count: inside.total_count }],
+      edges: [],
+      other_nodes: [],
+      edges_complete: !box.edgesCut,
+    });
+    box.alone.add(node.id);
+    // While a page is read, the line says so and changes by itself.
+    if (box.status.querySelector("button") || !box.page.next_cursor) sayWhatIsShown(box);
+    layOut(box.element); // at once: a layout that is on its way has no place for it
   }
 
   // ---- lines inside a target -------------------------------------------
@@ -278,16 +334,17 @@ function start() {
     return path;
   }
 
-  // Finds the lines to draw: box -> [[from, to], ...], where `from` and `to`
-  // are cards directly inside that box. A link between nodes deeper down joins
-  // the cards they are in. Two cards have one line, however many links they
-  // have. Links to another target are left out: the page has a line for them.
+  // Finds the lines to draw: box -> [{ from, to, ids }, ...], where `from` and
+  // `to` are cards directly inside that box and `ids` are the links of the
+  // line. A link between nodes deeper down joins the cards they are in. Two
+  // cards have one line, however many links they have. Links to another target
+  // are left out: the page has a line for them.
   function findLines() {
     const found = new Map();
-    const joined = new Set();
+    const joined = new Map();
     const visit = (box, target) => {
       let left = 0;
-      for (const [from, to] of box.edges.values()) {
+      for (const [id, [from, to]] of box.edges) {
         const groups = [box.others.get(from)?.group, box.others.get(to)?.group];
         if (groups.some((group) => group !== undefined && group !== target.id)) continue;
         const [a, b] = [pathTo(from, box.others), pathTo(to, box.others)];
@@ -299,26 +356,50 @@ function start() {
           continue;
         }
         const key = [a[split].id, b[split].id].sort().join(" ");
-        if (joined.has(key)) continue;
+        if (joined.has(key)) {
+          joined.get(key).ids.add(id); // two open cards can both know a link
+          continue;
+        }
         if (joined.size === MAX_LINES) {
           left += 1;
           continue;
         }
-        joined.add(key);
+        const drawn = { from: a[split], to: b[split], ids: new Set([id]) };
+        joined.set(key, drawn);
         const holder = a[split - 1];
         if (!found.has(holder)) found.set(holder, []);
-        found.get(holder).push([a[split].id, b[split].id]);
+        found.get(holder).push(drawn);
       }
       if (box.visit) {
-        const count = box.edgesCut ? "Some" : left.toLocaleString("en-US");
-        const are = left === 1 && !box.edgesCut ? "link is" : "links are";
+        const cut = box.edgesCut || box.alone.size > 0;
+        const count = cut ? "Some" : left.toLocaleString("en-US");
+        const are = left === 1 && !cut ? "link is" : "links are";
         box.note.textContent = `${count} more ${are} not drawn. The details of a node list them.`;
-        box.note.hidden = !left && !box.edgesCut;
+        box.note.hidden = !left && !cut;
       }
       for (const child of box.children.values()) visit(child, target);
     };
     for (const target of targets) visit(target, target);
     return found;
+  }
+
+  // What a line answers to a click, Enter or Space, and its name for a screen
+  // reader.
+  function lineBetweenCards({ from, to, ids }) {
+    const named = [...ids].slice(0, MAX_NAMED_LINKS);
+    const query = new URLSearchParams(named.map((id) => ["edge", id]));
+    if (ids.size > named.length) query.set("left_out", String(ids.size - named.length));
+    return {
+      query: query.toString(),
+      label: `${ids.size} link${ids.size === 1 ? "" : "s"} between ${from.name} and ${to.name}`,
+    };
+  }
+
+  function lineBetweenTargets(link) {
+    return {
+      query: new URLSearchParams({ a: link.dataset.a, b: link.dataset.b }).toString(),
+      label: link.textContent.replace(/\s+/g, " ").trim(),
+    };
   }
 
   // ---- layout ----------------------------------------------------------
@@ -327,6 +408,7 @@ function start() {
     canvas.classList.toggle("estate-canvas--map", on);
     view.classList.toggle("estate-view--map", on);
     zoomButtons.hidden = !on;
+    for (const link of links) link.firstElementChild.tabIndex = on ? -1 : 0;
     if (on) {
       view.tabIndex = 0; // so that the arrow keys can scroll it
       return;
@@ -361,10 +443,10 @@ function start() {
         "elk.layered.spacing.nodeNodeBetweenLayers": "32",
       },
       children: [...box.children.values()].map((child) => toElk(child, inner)),
-      edges: (inner.get(box) || []).map(([from, to], i) => ({
+      edges: (box.drawn = inner.get(box) || []).map(({ from, to }, i) => ({
         id: `inside-${box.id}-${i}`,
-        sources: [from],
-        targets: [to],
+        sources: [from.id],
+        targets: [to.id],
       })),
     };
   }
@@ -412,17 +494,41 @@ function start() {
     element.style.top = `${place.y - border.y}px`;
   }
 
-  function drawLines(drawing, edges, border = { x: 0, y: 0 }) {
-    const paths = edges.map((edge) => {
-      const path = document.createElementNS(SVG, "path");
+  function markLine(element) {
+    element.toggleAttribute("data-picked", element.dataset.links === pickedLinks);
+  }
+
+  // `lines` says for each of `edges` what its line stands for.
+  function drawLines(drawing, edges, lines, border = { x: 0, y: 0 }) {
+    const drawn = edges.map((edge, i) => {
       const parts = edge.sections.map((section) => {
         const points = [section.startPoint, ...(section.bendPoints || []), section.endPoint];
         return "M" + points.map(({ x, y }) => `${x - border.x},${y - border.y}`).join("L");
       });
-      path.setAttribute("d", parts.join(""));
-      return path;
+      const { query, label } = lines[i];
+      const element = document.createElementNS(SVG, "g");
+      element.setAttribute("class", "estate-line");
+      element.setAttribute("role", "button");
+      element.setAttribute("tabindex", "0");
+      element.setAttribute("aria-label", label);
+      element.dataset.links = query;
+      // The line a person sees, and a wide one that is easy to hit.
+      for (const part of ["ink", "hit"]) {
+        const path = document.createElementNS(SVG, "path");
+        path.setAttribute("class", `estate-line__${part}`);
+        path.setAttribute("d", parts.join(""));
+        element.append(path);
+      }
+      element.addEventListener("click", () => pickLinks(query));
+      element.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault(); // Space would scroll the map
+        pickLinks(query);
+      });
+      markLine(element);
+      return element;
     });
-    drawing.replaceChildren(...paths);
+    drawing.replaceChildren(...drawn);
   }
 
   function drawBoxes(boxes, laidOut, border) {
@@ -435,14 +541,14 @@ function start() {
       box.element.style.height = full ? `${place.height}px` : "";
       if (!full) continue;
       drawBoxes(box.children.values(), place, box.border);
-      drawLines(box.lines, place.edges || [], box.border);
+      drawLines(box.lines, place.edges || [], box.drawn.map(lineBetweenCards), box.border);
     }
   }
 
   function draw(laidOut) {
     drawBoxes(targets, laidOut);
     links.forEach((link, i) => putAt(link, laidOut.edges[i].labels[0]));
-    drawLines(lines, laidOut.edges);
+    drawLines(lines, laidOut.edges, links.map(lineBetweenTargets));
     canvas.style.width = `${laidOut.width}px`;
     canvas.style.height = `${laidOut.height}px`;
   }
@@ -468,7 +574,7 @@ function start() {
 
   // Scrolls no further than needed to show the end of a card, and never its
   // start out of view.
-  function reveal(card) {
+  function bringIntoView(card) {
     const [inner, outer] = [card.getBoundingClientRect(), view.getBoundingClientRect()];
     const step = (start, end) => Math.max(0, Math.min(start, end) + 16);
     view.scrollBy(
@@ -502,7 +608,7 @@ function start() {
         const after = kept.getBoundingClientRect();
         view.scrollLeft += after.left - before.left;
         view.scrollTop += after.top - before.top;
-        reveal(kept);
+        bringIntoView(kept);
         const focused = document.activeElement;
         if (kept.contains(focused)) focused.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
@@ -535,5 +641,244 @@ function start() {
     else setZoom(pressed.dataset.zoom === "in" ? zoom * ZOOM.step : zoom / ZOOM.step);
   });
 
-  layOut();
+  // ---- what is picked: a card, or the links of a line --------------------
+
+  // Turns out of date whatever was picked before and is still being read.
+  let turn = 0;
+
+  // The person does something else, so no card opens by itself any more.
+  function stopLooking() {
+    turn += 1;
+    pickMessage.textContent = "";
+  }
+
+  function mark(element) {
+    for (const old of canvas.querySelectorAll("li[data-picked]")) {
+      old.removeAttribute("data-picked");
+      old.removeAttribute("aria-current");
+    }
+    if (!element) return;
+    element.setAttribute("data-picked", "");
+    element.setAttribute("aria-current", "true");
+  }
+
+  function setPicked(id, query, element) {
+    picked = id;
+    pickedLinks = query;
+    mark(element);
+    canvas.querySelectorAll(".estate-line").forEach(markLine);
+  }
+
+  // The address has the picked card, so it can be shared. The links of a line
+  // can be a hundred ids, so they are only in the history of this browser.
+  function setAddress(id, query) {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("selected", id);
+    else url.searchParams.delete("selected");
+    if (url.href !== window.location.href || (window.history.state?.links ?? null) !== query) {
+      window.history.pushState(query ? { links: query } : null, "", url);
+    }
+    window.mehoTopology.syncViewLinks();
+  }
+
+  const idOf = (box) => box.node || box.id;
+
+  async function pick(box) {
+    stopLooking();
+    setAddress(idOf(box), null);
+    await showCard(box);
+  }
+
+  async function showCard(box) {
+    setPicked(idOf(box), null, box.element);
+    if (box.node) {
+      const mine = await loadDetails("/ui/topology/node/" + encodeURIComponent(box.node));
+      if (!mine) return;
+    } else {
+      sayInDetails(
+        box.name,
+        box.id === UNASSIGNED
+          ? "These nodes belong to no target. Open the card to see them."
+          : "The map has no node for this target itself. Open the card to see what is inside.",
+      );
+    }
+    showNextToDetails(box.head);
+  }
+
+  // The details take room from the map, or stand under it on a small screen.
+  function showNextToDetails(element) {
+    element.scrollIntoView({ block: "nearest", inline: "nearest" });
+    document.getElementById("node-drawer").scrollIntoView({ block: "nearest" });
+  }
+
+  async function pickLinks(query) {
+    stopLooking();
+    setAddress(null, query);
+    await showLinks(query);
+  }
+
+  async function showLinks(query) {
+    setPicked(null, query, null);
+    if (await loadDetails(`/ui/topology/links?${query}`)) {
+      document.getElementById("node-drawer").scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function pickNothing() {
+    stopLooking();
+    setPicked(null, null, null);
+  }
+
+  // A node that is gone, one of another tenant and one that never existed.
+  function sayNotFound() {
+    pickNothing();
+    closeDetails();
+    pickMessage.textContent =
+      "The selected node was not found. It may be gone, or you may not see it.";
+    const url = new URL(window.location.href);
+    url.searchParams.delete("selected");
+    window.history.replaceState(null, "", url);
+    window.mehoTopology.syncViewLinks();
+  }
+
+  // Opens the cards down to the node `id` and shows its details.
+  async function reveal(id) {
+    const mine = ++turn;
+    pickMessage.textContent = "";
+    if (id !== UNASSIGNED && !window.mehoTopology.NODE_ID.test(id)) return sayNotFound();
+    let box = targets.find((target) => target.id === id || target.node === id) || shown.get(id);
+    if (!box) {
+      setPicked(id, null, null);
+      pickMessage.textContent = "Looking for the node…";
+      let why;
+      try {
+        box = await openBranch(id, () => mine === turn);
+        if (mine !== turn) return;
+        why = "The map is older than this node. Load the page again.";
+      } catch (error) {
+        if (mine !== turn) return;
+        if (error instanceof NotFound) return sayNotFound();
+        if (!(error instanceof MapFull)) {
+          // Not known is not the same as not there: the address stays.
+          pickMessage.replaceChildren(
+            "The node cannot be read now. ",
+            button("Try again", () => reveal(id)),
+          );
+          closeDetails();
+          return;
+        }
+        why = `${MAP_FULL} Hide a card to see this node on the map.`;
+      }
+      pickMessage.textContent = "";
+      if (!box) {
+        pickMessage.textContent = why;
+        await loadDetails("/ui/topology/node/" + encodeURIComponent(id));
+        return;
+      }
+    }
+    box.head.scrollIntoView({ block: "center", inline: "center" });
+    box.element.querySelector("button").focus({ preventScroll: true });
+    await showCard(box);
+  }
+
+  // Gives the box of the node, or null when it has no place on this map.
+  async function openBranch(id, isWanted) {
+    const found = await readJson("/ui/topology/api/branch", { node: id });
+    if (!found) return null;
+    if (!Array.isArray(found.branch) || !found.branch.length) throw new Error("no branch");
+    let box = targets.find((target) => target.id === found.group);
+    if (!box) return openPageOf(found.group);
+    // So deep that the server leaves out the outermost nodes: there is no way
+    // to say where the first one belongs.
+    if (found.branch_complete !== true) return null;
+    const top = box;
+    for (const step of found.branch) {
+      if (!box.toggle) return null;
+      const failedBefore = box.visit && box.failure;
+      if (!box.visit) open(box);
+      await box.reading;
+      if (isWanted() && !box.page && failedBefore) {
+        box.reading = addPage(box, null);
+        await box.reading;
+      }
+      if (!isWanted()) return null;
+      if (!box.page) throw box.failure || new Error("the card cannot be read");
+      if (!shown.has(step.id)) await addAlone(box, step);
+      if (!isWanted()) return null;
+      box = shown.get(step.id);
+      if (!box) return null; // the person closed the card
+    }
+    await layOut(top.element);
+    return box;
+  }
+
+  // With very many targets the page holds only some of them, sorted by id. The
+  // page after the id just before this one starts with it.
+  function openPageOf(group) {
+    if (!("paged" in canvas.dataset)) return null;
+    const before = group === UNASSIGNED ? "f".repeat(32) : previousId(group);
+    const cursor = before.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("cursor") === cursor) return null;
+    url.searchParams.set("cursor", cursor);
+    window.location.assign(url);
+    return new Promise(() => {}); // the page goes away
+  }
+
+  const previousId = (id) =>
+    (BigInt("0x" + id.replaceAll("-", "")) - 1n).toString(16).padStart(32, "0");
+
+  // Shows what the address and the history say: when the page opens, and on
+  // Back and Forward.
+  async function followAddress() {
+    const { searchParams } = new URL(window.location.href);
+    find.setText(searchParams.get("q") || "");
+    const selected = searchParams.get("selected");
+    const query = window.history.state?.links;
+    if (query) {
+      pickNothing();
+      await showLinks(query);
+    } else if (selected) {
+      await reveal(selected.toLowerCase());
+    } else {
+      pickNothing();
+      closeDetails();
+    }
+  }
+
+  window.addEventListener("popstate", followAddress);
+  document.addEventListener("meho:topology-drawer-closed", () => {
+    pickNothing();
+    setAddress(null, null);
+  });
+
+  // The ends of a link in the details are nodes of this map.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest?.("#node-drawer a[data-select-node]");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    goTo(link.dataset.selectNode);
+  });
+
+  function goTo(id) {
+    setAddress(id, null);
+    reveal(id);
+  }
+
+  // The name filter of the table and the graph is this text too.
+  const find = setUpFind(goTo, (text) => {
+    const url = new URL(window.location.href);
+    if (text) url.searchParams.set("q", text);
+    else url.searchParams.delete("q");
+    window.history.replaceState(window.history.state, "", url);
+    window.mehoTopology.syncViewLinks();
+  });
+
+  find.setText(new URL(window.location.href).searchParams.get("q") || "");
+  layOut().then(() => {
+    const { searchParams } = new URL(window.location.href);
+    if (turn === 0 && (searchParams.has("selected") || window.history.state?.links)) {
+      followAddress();
+    }
+  });
 }

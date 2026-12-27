@@ -221,6 +221,7 @@ async def resolve_anchor(
     tenant_id: uuid.UUID,
     name: str,
     kind: str | None,
+    node_id: uuid.UUID | None = None,
 ) -> GraphNode:
     """Resolve ``(name [, kind])`` to a single ``graph_node`` row.
 
@@ -232,7 +233,8 @@ async def resolve_anchor(
 
     ``legacy:`` rows (set aside by the #3749 scope cut-over) are never
     candidates, and one ``(kind, name)`` in several source scopes raises
-    :class:`AmbiguousNodeError`, as in the substrate resolver.
+    :class:`AmbiguousNodeError`, as in the substrate resolver. *node_id*
+    says which of them is meant; its name must still match.
 
     Soft-deleted nodes (``last_seen IS NULL``) are included -- the
     overlay mirrors the substrate traversal verbs, which do not filter
@@ -250,6 +252,8 @@ async def resolve_anchor(
     )
     if kind is not None:
         stmt = stmt.where(GraphNode.kind == kind)
+    if node_id is not None:
+        stmt = stmt.where(GraphNode.id == node_id)
     result = await db_session.execute(stmt)
     rows = list(result.scalars().all())
     if not rows:
@@ -440,6 +444,7 @@ async def fetch_dependents_subgraph(
     tenant_id: uuid.UUID,
     name: str,
     kind: str | None = None,
+    node_id: uuid.UUID | None = None,
     depth: int = DEFAULT_OVERLAY_DEPTH,
     max_nodes: int = 500,
 ) -> SubgraphResult:
@@ -450,7 +455,9 @@ async def fetch_dependents_subgraph(
     :class:`AmbiguousNodeError` on a bare-name root that resolves to
     multiple kinds in the tenant.
     """
-    root = await resolve_anchor(db_session, tenant_id=tenant_id, name=name, kind=kind)
+    root = await resolve_anchor(
+        db_session, tenant_id=tenant_id, name=name, kind=kind, node_id=node_id
+    )
     return await _walk_subgraph(
         db_session,
         tenant_id=tenant_id,
@@ -467,6 +474,7 @@ async def fetch_dependencies_subgraph(
     tenant_id: uuid.UUID,
     name: str,
     kind: str | None = None,
+    node_id: uuid.UUID | None = None,
     depth: int = DEFAULT_OVERLAY_DEPTH,
     max_nodes: int = 500,
 ) -> SubgraphResult:
@@ -474,7 +482,9 @@ async def fetch_dependencies_subgraph(
 
     Edge-direction: "what I depend on" -- forward traversal.
     """
-    root = await resolve_anchor(db_session, tenant_id=tenant_id, name=name, kind=kind)
+    root = await resolve_anchor(
+        db_session, tenant_id=tenant_id, name=name, kind=kind, node_id=node_id
+    )
     return await _walk_subgraph(
         db_session,
         tenant_id=tenant_id,

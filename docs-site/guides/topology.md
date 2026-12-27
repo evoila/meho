@@ -218,10 +218,21 @@ nodes the target has, their health, when MEHO last read the target, and what
 changed in the last 24 hours. A dashed border marks a failure that comes from
 another node. **Show what is inside** opens a card: the nodes of the target
 appear in it as smaller cards, 20 at a time, with the links between them. A
-node that holds other nodes opens the same way. A click on the name of a node
-opens its details. The map holds 500 opened nodes; close a card to make room.
-Nothing can be changed on this page. **Table** and
-**Graph** at the top open the other two views.
+node that holds other nodes opens the same way. The map holds 500 opened nodes;
+close a card to make room. Nothing on the map can be moved or deleted.
+
+- **Details:** click a card to see the node, its links and its sensors next to
+  the map. Click a line to see the links behind it: which node points to which,
+  who stated the link, when MEHO last saw it, and the evidence. With the
+  keyboard, use Tab to go to a card or a line and press Enter.
+- **Search:** press `/` and type a name, an IP address, a MAC address or an id.
+  Pick a match, and MEHO opens the cards down to it.
+- **Share:** the address of the page has the selected node. Send it to a
+  colleague, and the same node opens for them, if they may see it. **Back** and
+  **Forward** in the browser work too.
+
+**Table** and **Graph** at the top open the other two views. The selected node
+and the filters stay.
 
 ## Operator Console graph view (Topology UI v2)
 

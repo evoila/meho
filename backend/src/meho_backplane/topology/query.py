@@ -2654,6 +2654,7 @@ async def list_nodes(
     include_soft_deleted: bool = False,
     limit: int = _DEFAULT_NODE_LIMIT,
     offset: int = 0,
+    node_id: UUID | None = None,
 ) -> list[TopologyNodeListEntry]:
     """Tenant-scoped paginated listing of ``graph_node`` rows.
 
@@ -2698,6 +2699,7 @@ async def list_nodes(
         limit: Maximum rows per call (1..``_MAX_NODE_LIMIT``).
         offset: Rows to skip; combined with the stable
             ``(<sort>, id)`` total order, paging is deterministic.
+        node_id: Optional id of the only node to list.
 
     Returns:
         A list of :class:`TopologyNodeListEntry` rows in the requested
@@ -2773,6 +2775,8 @@ async def list_nodes(
         stmt = stmt.where(GraphNode.last_seen.is_not(None))
     if kind is not None:
         stmt = stmt.where(GraphNode.kind == kind)
+    if node_id is not None:
+        stmt = stmt.where(GraphNode.id == node_id)
     if name_contains is not None and name_contains:
         # ``ilike`` is case-insensitive on PG; on SQLite the codec
         # collapses to ``LIKE`` with a case-sensitive match unless
@@ -3486,6 +3490,26 @@ def _merge_history_pages(
     return merged
 
 
+def _history_params(
+    tenant_id: UUID,
+    anchor_node_id: UUID,
+    since: datetime | None,
+    until: datetime | None,
+    limit: int,
+) -> dict[str, Any]:
+    """The values for the two history statements of one node."""
+    return {
+        "tenant_id": tenant_id,
+        "anchor_node_id": anchor_node_id,
+        "since": since,
+        "since_marker": "x" if since is not None else None,
+        "until": until,
+        "until_marker": "x" if until is not None else None,
+        "limit": limit,
+        "show_stitched_marker": _show_stitched_marker(),
+    }
+
+
 async def query_history(
     operator: Operator,
     name_or_alias: str,
@@ -3495,6 +3519,7 @@ async def query_history(
     until: datetime | None = None,
     include_edges: bool = False,
     limit: int = _MAX_HISTORY_ROWS,
+    node_id: UUID | None = None,
 ) -> TopologyHistoryResult:
     """Per-resource history walk anchored at one ``graph_node``.
 
@@ -3532,6 +3557,8 @@ async def query_history(
             Defaults to the ceiling because per-resource history is
             bounded by retention; tighter caps would silently
             truncate the walk.
+        node_id: Optional id of the anchor, for a ``(kind, name)`` that
+            several sources own.
 
     Returns:
         :class:`TopologyHistoryResult` carrying the resolved
@@ -3550,25 +3577,17 @@ async def query_history(
     if limit < 1 or limit > _MAX_HISTORY_ROWS:
         raise ValueError(f"limit must be in 1..{_MAX_HISTORY_ROWS}; got {limit}")
 
-    sessionmaker = get_sessionmaker()
-    async with sessionmaker() as session:
+    async with get_sessionmaker()() as session:
         # Resolve the anchor up front so a missing / cross-tenant /
         # ambiguous name surfaces with the canonical exception types
         # the route + MCP layers already map; never let the SQL
         # statements run with a NULL anchor (a quirk of the
         # ``CAST(:x AS text) IS NULL OR ...`` idiom is that a NULL
         # anchor would broaden the filter, not narrow it).
-        anchor = await resolve_node(session, operator.tenant_id, name_or_alias, kind=kind)
-        bind_params: dict[str, Any] = {
-            "tenant_id": operator.tenant_id,
-            "anchor_node_id": anchor.id,
-            "since": since,
-            "since_marker": "x" if since is not None else None,
-            "until": until,
-            "until_marker": "x" if until is not None else None,
-            "limit": limit,
-            "show_stitched_marker": _show_stitched_marker(),
-        }
+        anchor = await resolve_node(
+            session, operator.tenant_id, name_or_alias, kind=kind, node_id=node_id
+        )
+        bind_params = _history_params(operator.tenant_id, anchor.id, since, until, limit)
         node_result = await session.execute(_HISTORY_NODE_SQL, bind_params)
         node_rows = [_row_to_history_entry(row, "node") for row in node_result.fetchall()]
         edge_rows: list[TopologyHistoryEntry] = []

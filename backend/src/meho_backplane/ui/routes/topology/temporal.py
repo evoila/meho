@@ -79,7 +79,9 @@ so a cross-tenant target / node name is indistinguishable from a missing one.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
+from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Depends, Query, Request, status
@@ -230,8 +232,14 @@ async def _render_history(
     *,
     operator: Operator,
     kind: str | None,
+    node_id: uuid.UUID | None = None,
+    back_filters: dict[str, str] | None = None,
 ) -> HTMLResponse:
     """Render the per-resource history panel for *name*.
+
+    *node_id* says which node is meant when several sources report one with
+    this name and kind. *back_filters* are the filters of the page the person
+    came from; the link back to the inventory keeps them.
 
     The full chronology arrives in one response (history has no cursor). A
     bare ``name`` resolving to more than one kind renders the **409
@@ -240,7 +248,7 @@ async def _render_history(
     500.
     """
     try:
-        result = await query_history(operator, name, kind=kind)
+        result = await query_history(operator, name, kind=kind, node_id=node_id)
     except AmbiguousNodeError as exc:
         return _render_history_ambiguous(request, name=name, exc=exc)
     except NodeNotFoundError as exc:
@@ -263,6 +271,8 @@ async def _render_history(
         "node_kind": kind or "",
         "anchor_node_id": str(result.anchor_node_id),
         "rows": result.rows,
+        "inventory_href": "/ui/topology?"
+        + urlencode({**(back_filters or {}), "selected": str(result.anchor_node_id)}),
     }
     return get_templates().TemplateResponse(request, "topology/history.html", context)
 
@@ -435,8 +445,6 @@ def _timeline_load_more_href(
     """
     if cursor is None:
         return ""
-    from urllib.parse import urlencode
-
     params: dict[str, str] = {"cursor": cursor}
     if target is not None and target.strip():
         params["target"] = target.strip()
@@ -520,6 +528,15 @@ def build_temporal_router() -> APIRouter:
         name: str,
         session_ctx: UISessionContext = _require_operator,
         kind: str | None = Query(default=None, max_length=64),
+        node_id: uuid.UUID | None = Query(
+            default=None, description="Id of the node, when several have this name and kind."
+        ),
+        filter_kind: str | None = Query(
+            default=None, max_length=64, description="`kind` filter of the page to go back to."
+        ),
+        q: str | None = Query(
+            default=None, max_length=256, description="Name filter of the page to go back to."
+        ),
     ) -> HTMLResponse:
         """``GET /ui/topology/history/{name}`` — per-resource history."""
         _bind_audit_query(_OP_HISTORY)
@@ -529,6 +546,8 @@ def build_temporal_router() -> APIRouter:
             name,
             operator=operator,
             kind=kind,
+            node_id=node_id,
+            back_filters={key: value for key, value in (("kind", filter_kind), ("q", q)) if value},
         )
 
     return router

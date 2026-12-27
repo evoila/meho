@@ -1,44 +1,70 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 evoila Group
 //
-// Topology table cross-link helper (Initiative #342; Task #881).
+// The selected node of the topology table (topology/table.html).
 //
-// Loaded via ``<script src=... defer>`` from ``topology/table.html``'s
-// ``{% block scripts %}`` (NOT inline) so the chassis CSP posture
-// (zero inline JS) needs no exception.
+// "View" selects a node: its id goes into the address as ``?selected=``, so a
+// reload, a shared link and the other two views keep it. When the page opens
+// with a selected node, its row (``data-selected="true"``, set by the server)
+// scrolls into view and its details open. No row: the node is gone or belongs
+// to another tenant, and the table says that it was not found.
 //
-// Single responsibility: when the table is rendered with a
-// ``?selected=<id>`` cross-link payload from the graph view, find the
-// ``<tr data-selected="true">`` row (T2 / #881; emitted by
-// ``_table_rows.html`` when ``selected_id`` matches), scroll it into
-// view, and apply a brief highlight pulse so the operator's eye
-// catches it. No-ops cleanly when nothing matches (the operator
-// arrived on the table view without a selection, or the selected id
-// belongs to another tenant and the row therefore did not render).
+// An external deferred script, so the page needs no inline JavaScript.
 
 (function () {
   "use strict";
 
-  function highlightSelectedRow() {
-    const row = document.querySelector('tr[data-selected="true"]');
-    if (!row) {
-      return;
-    }
-    // ``scrollIntoView({block: "center"})`` matches the same UX as
-    // most search-result navigation -- the row lands roughly mid-screen
-    // so the operator can see its neighbours, not at the top edge.
-    row.scrollIntoView({ block: "center", behavior: "smooth" });
-    // Brief outline pulse via a one-shot CSS animation. The class is
-    // removed after 2s so a re-render does not stack copies.
-    row.classList.add("ring", "ring-primary", "ring-offset-2");
-    window.setTimeout(function () {
-      row.classList.remove("ring", "ring-primary", "ring-offset-2");
-    }, 2000);
+  const SELECTED = "bg-base-300/40";
+
+  function selectedInAddress() {
+    return new URL(window.location.href).searchParams.get("selected");
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", highlightSelectedRow);
-  } else {
-    highlightSelectedRow();
+  // Marks the row, and lets the filter form send the selection too.
+  function select(nodeId) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("selected", nodeId);
+    // The state belongs to htmx: it restores the table on Back.
+    window.history.replaceState(window.history.state, "", url);
+    for (const row of document.querySelectorAll("tr[data-node-id]")) {
+      const on = row.dataset.nodeId === nodeId;
+      row.classList.toggle(SELECTED, on);
+      if (on) row.dataset.selected = "true";
+      else delete row.dataset.selected;
+    }
+    const field = document.querySelector('form[role="search"] input[name="selected"]');
+    if (field) {
+      field.value = nodeId;
+      field.disabled = false;
+    }
+    window.mehoTopology.syncViewLinks();
+  }
+
+  document.body.addEventListener("click", (event) => {
+    const button = event.target.closest("tr [data-select-node]");
+    if (button) select(button.dataset.selectNode);
+  });
+
+  // A sort link was made before the person selected a node.
+  document.body.addEventListener("htmx:configRequest", (event) => {
+    const { detail } = event;
+    const selected = selectedInAddress();
+    if (!selected || !detail.elt.closest("#topology-table-head")) return;
+    const url = new URL(detail.path, window.location.origin);
+    url.searchParams.set("selected", selected);
+    detail.path = url.pathname + url.search;
+  });
+
+  const row = document.querySelector('tr[data-selected="true"]');
+  if (row) {
+    row.scrollIntoView({ block: "center" });
+    // A short outline, so that the eye finds the row.
+    const outline = ["ring", "ring-primary", "ring-offset-2"];
+    row.classList.add(...outline);
+    window.setTimeout(() => row.classList.remove(...outline), 2000);
+    window.htmx.ajax("GET", "/ui/topology/node/" + encodeURIComponent(row.dataset.nodeId), {
+      target: "#node-drawer",
+      swap: "outerHTML",
+    });
   }
 })();

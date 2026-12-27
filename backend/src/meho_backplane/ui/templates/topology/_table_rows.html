@@ -31,8 +31,15 @@
   {% with oob = true %}{% include "topology/_table_head.html" %}{% endwith %}
 {% endif %}
 <tbody id="topology-table-body">
-  {% if nodes %}
-    {% for node in nodes %}
+  {% if selected_missing %}
+    <tr>
+      <td colspan="9" class="text-sm text-warning" data-test="selected-not-found">
+        The selected node was not found. It may be gone, or you may not see it.
+      </td>
+    </tr>
+  {% endif %}
+  {% if nodes or pinned %}
+    {% for node in pinned + nodes %}
       {#- ``selected_id`` is the cross-link payload from the graph
           view (T2 / #881): a graph node-tap navigates back to the
           table with ``?selected=<id>``; the matching row gets a
@@ -61,6 +68,9 @@
         </td>
         <td>
           <span class="font-mono text-sm">{{ node.name }}</span>
+          {% if pinned and loop.first %}
+            <span class="block text-xs text-muted" data-test="selected-pinned">Selected. It is not in the list below.</span>
+          {% endif %}
         </td>
         <td>
           {{ badge(node.kind, variant="quiet") }}
@@ -105,6 +115,7 @@
           <button
             type="button"
             class="btn btn-ghost btn-xs"
+            data-select-node="{{ node.id }}"
             hx-get="/ui/topology/node/{{ node.id }}"
             hx-target="#node-drawer"
             hx-swap="outerHTML"
@@ -127,7 +138,8 @@
         </td>
       </tr>
     {% endfor %}
-  {% else %}
+  {% endif %}
+  {% if not nodes %}
     <tr>
       <td colspan="9" class="text-center text-sm text-muted">
         No nodes match the current filter.

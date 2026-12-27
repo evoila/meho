@@ -24,18 +24,22 @@ shows zero counts.
 
 from __future__ import annotations
 
+import uuid
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Annotated, Final
 
+import sqlalchemy as sa
 import structlog
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import GraphNode
 from meho_backplane.no_store import set_no_store
 from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.topology.drift import DriftReport, compute_drift
@@ -45,6 +49,8 @@ from meho_backplane.topology.estate_status import (
     HealthCounts,
     read_topology_status,
 )
+from meho_backplane.topology.expand import GroupId
+from meho_backplane.topology.grouping import live_node_conditions
 from meho_backplane.topology.overview import (
     GROUPS_CURSOR_PATTERN,
     UNASSIGNED,
@@ -102,6 +108,8 @@ class _Pill:
 @dataclass(frozen=True, slots=True)
 class _Card:
     id: str
+    #: The target's own node, for its details. ``None``: it has no node.
+    node_id: str | None
     name: str
     product: str
     icon: str
@@ -236,12 +244,19 @@ def _count_drift(report: DriftReport, groups: Sequence[OverviewGroup]) -> _Drift
     return drift
 
 
-def _card(group: OverviewGroup, status: GroupStatus | None, drift: _Drift, now: datetime) -> _Card:
+def _card(
+    group: OverviewGroup,
+    status: GroupStatus | None,
+    drift: _Drift,
+    node_id: uuid.UUID | None,
+    now: datetime,
+) -> _Card:
     health = status.health if status is not None else None
     discovery = status.discovery if status is not None else None
     key = str(group.id)
     return _Card(
         id=key,
+        node_id=str(node_id) if node_id is not None else None,
         name=group.name,
         product=group.product or "No target",
         icon=_PRODUCT_ICONS.get(group.product or "", "plug"),
@@ -274,13 +289,17 @@ def _page(
     overview: TopologyOverview,
     statuses: Sequence[GroupStatus],
     report: DriftReport,
+    own_nodes: Mapping[GroupId, uuid.UUID],
     *,
     cursor: str | None,
 ) -> _Page:
     groups = overview.groups.items
     by_id = {status.id: status for status in statuses}
     drift = _count_drift(report, groups)
-    cards = [_card(group, by_id.get(group.id), drift, overview.as_of) for group in groups]
+    cards = [
+        _card(group, by_id.get(group.id), drift, own_nodes.get(group.id), overview.as_of)
+        for group in groups
+    ]
     names = {card.id: card.name for card in cards}
     return _Page(
         as_of=overview.as_of,
@@ -322,7 +341,32 @@ async def _read_page(session_ctx: UISessionContext, cursor: str | None) -> _Page
             since=overview.as_of - _DRIFT_WINDOW,
             now=overview.as_of,
         )
-    return _page(overview, status.groups, report, cursor=cursor)
+        own_nodes = await _load_own_nodes(session, session_ctx.tenant_id, overview.groups.items)
+    return _page(overview, status.groups, report, own_nodes, cursor=cursor)
+
+
+async def _load_own_nodes(
+    session: AsyncSession, tenant_id: uuid.UUID, groups: Sequence[OverviewGroup]
+) -> dict[GroupId, uuid.UUID]:
+    """The node that stands for each target, where the graph has one.
+
+    A target that got a new name can have an old node too. The one with the
+    name it has now counts, else the one seen last.
+    """
+    names = {group.id: group.name for group in groups if isinstance(group.id, uuid.UUID)}
+    rows = await session.execute(
+        sa.select(GraphNode.id, GraphNode.name, GraphNode.target_id)
+        .where(
+            *live_node_conditions(tenant_id),
+            GraphNode.kind == "target",
+            GraphNode.target_id.in_(names),
+        )
+        .order_by(GraphNode.last_seen, GraphNode.id)
+    )
+    found: dict[GroupId, uuid.UUID] = {}
+    for node_id, _, target_id in sorted(rows, key=lambda row: names[row.target_id] == row.name):
+        found[target_id] = node_id
+    return found
 
 
 def build_estate_router() -> APIRouter:

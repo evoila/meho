@@ -54,7 +54,8 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from urllib.parse import quote
+from typing import Final
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
@@ -303,6 +304,31 @@ def _format_structured_props(properties: dict[str, object] | None) -> list[tuple
     return rows
 
 
+#: The filters of the table and graph views, with their longest value there.
+_PAGE_FILTERS: Final = {"kind": 64, "q": 256, "drift": 64}
+
+
+def _page_filters(request: Request) -> dict[str, str]:
+    """The filters of the topology page that shows the drawer.
+
+    HTMX sends the address of that page with each request. A link in the
+    drawer carries the filters on, so that a person who comes back to the
+    whole graph or the table finds the same view.
+    """
+    try:
+        page = urlsplit(request.headers.get("hx-current-url", ""))
+        given = parse_qsl(page.query, max_num_fields=50)
+    except ValueError:
+        return {}
+    if page.path.rstrip("/") not in ("/ui/topology", "/ui/topology/estate"):
+        return {}
+    return {
+        name: value
+        for name, value in given
+        if name in _PAGE_FILTERS and len(value) <= _PAGE_FILTERS[name]
+    }
+
+
 def _build_drawer_context(
     *,
     node: GraphNode,
@@ -313,8 +339,17 @@ def _build_drawer_context(
     csrf_token: str,
     identities: list[tuple[str, str]] | None = None,
     node_health: NodeHealth | None = None,
+    page_filters: dict[str, str] | None = None,
 ) -> dict[str, object]:
-    """Assemble the Jinja2 context dict the drawer template renders."""
+    """Assemble the Jinja2 context dict the drawer template renders.
+
+    Both links name the node by its id too: two targets can each have a node
+    with the same kind and name.
+    """
+    filters = page_filters or {}
+    selection = {"selected": str(node.id)}
+    # In the history address ``kind`` is the kind of the node.
+    for_history = {"filter_kind" if name == "kind" else name: filters[name] for name in filters}
     return {
         "node": node,
         "outgoing_edges": outgoing,
@@ -330,9 +365,13 @@ def _build_drawer_context(
             f"/ui/topology?view=graph"
             f"&from={quote(node.name, safe='')}"
             f"&from_kind={quote(node.kind, safe='')}"
+            f"&from_id={node.id}"
+            f"&{urlencode({**filters, **selection}, quote_via=quote)}"
         ),
         "history_href": (
-            f"/ui/topology/history/{quote(node.name, safe='')}?kind={quote(node.kind, safe='')}"
+            f"/ui/topology/history/{quote(node.name, safe='')}"
+            f"?kind={quote(node.kind, safe='')}"
+            f"&{urlencode({'node_id': str(node.id), **for_history}, quote_via=quote)}"
         ),
     }
 
@@ -430,6 +469,7 @@ async def _render_node_detail(
         node_health=node_health,
         is_tenant_admin=role_probe.is_tenant_admin,
         csrf_token=csrf_token,
+        page_filters=_page_filters(request),
     )
     response = get_templates().TemplateResponse(request, "topology/_drawer.html", context)
     # Re-set the matching ``meho_csrf`` cookie so the drawer's annotate /

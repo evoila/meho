@@ -80,7 +80,7 @@
          state. Active mode is rendered as a disabled active button
          and the other mode as a clickable link. -#}
       <div class="join" role="tablist" aria-label="View mode">
-        <a class="btn btn-sm join-item" role="tab" aria-selected="false" href="/ui/topology/estate">Estate</a>
+        <a class="btn btn-sm join-item" role="tab" aria-selected="false" data-topology-view="estate" href="/ui/topology/estate">Estate</a>
         <button
           type="button"
           class="btn btn-sm btn-active join-item"
@@ -94,6 +94,7 @@
           class="btn btn-sm join-item"
           role="tab"
           aria-selected="false"
+          data-topology-view="graph"
           href="/ui/topology?view=graph{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}{% if selected_id %}&selected={{ selected_id }}{% endif %}"
         >
           Graph
@@ -160,7 +161,8 @@
          clearing the row highlight that the cross-link AC requires. #}
       <input type="hidden" name="sort" value="{{ sort.value }}" />
       <input type="hidden" name="direction" value="{{ direction.value }}" />
-      {% if selected_id %}<input type="hidden" name="selected" value="{{ selected_id }}" />{% endif %}
+      {% if selected_id %}<input type="hidden" name="selected" value="{{ selected_id }}" />
+      {%- else %}<input type="hidden" name="selected" value="" disabled />{% endif %}
     </div>
   </form>
 
@@ -228,5 +230,6 @@
    cross-link payload (T2 / #881). Loaded as an external deferred
    script (not inline) so the chassis CSP posture stays zero-inline. #}
 {% block scripts %}
+  <script src="/ui/static/src/app/topology-views.js" defer></script>
   <script src="/ui/static/src/app/topology-table.js" defer></script>
 {% endblock %}

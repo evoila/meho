@@ -1339,6 +1339,7 @@ risk-level edits it shows:
 - the agent grid: for personal agents and service agents, whether a
   `caution` and a `dangerous` call runs or waits (`cells_of`), the outer
   limit of the install, and the stricter approvals by level;
+- the outer limits of the install, with a form for a Platform Admin (below);
 - the agent rules of the tenant's file (`rules_from_document`);
 - the imported files of the tenant (`list_history`).
 
@@ -1381,8 +1382,37 @@ token, like every console form:
   needs its login groups too. The gate decides, as for the login's own
   call (`backend/tests/test_policy_explain_logins.py`).
 
-The console works on the tenant's file only. The install's file stays on
-the command line and REST (`scope=install`).
+### The outer limits of the install
+
+The page shows the outer limit of each kind of agent to every tenant admin.
+Only a person who is a Platform Admin gets the form that changes them
+(`ui/routes/policy/limits_edit.py`); everyone else gets 403 from both routes.
+
+- `POST /ui/policy/limits/preview` takes one level for each kind of agent,
+  not a file. It shows what the change loosens first (`limit_raised`, and
+  `tenants_not_listed`: the list names no operation of a tenant). It writes
+  nothing.
+- `POST /ui/policy/limits/request` asks for the previewed change with
+  `policy.apply` and `scope: install`. It needs a fresh sign-in, and the
+  request waits until a Platform Admin approves it. The form is bound to the
+  preview like the import form, with a purpose of its own in the HMAC, so the
+  fields of a file preview never pass here.
+
+`plan_limits` (`policy/install_limits.py`) sets the two levels in the stored
+policy of the install, or in the shipped file when none is stored, and keeps
+every other part. A limit that does not change stays as written. The file it
+makes has no comments and no `risk_levels` part; the comments of an older
+file stay in the history.
+
+The import replaces the whole policy, so a stored policy that MEHO cannot
+read in full must never count as empty. `readable_install_document` accepts
+it only when the file model gives back the same meaning. Else the page shows
+the reason in place of the form, and both routes answer with that reason and
+ask nothing. Like the other forms, they answer 200 with the reason, so that
+htmx shows it.
+
+Every other part of the install's file stays on the command line and REST
+(`scope=install`).
 
 ## Risk level and approval edits
 

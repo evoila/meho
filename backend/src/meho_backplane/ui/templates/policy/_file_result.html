@@ -3,7 +3,8 @@
   Copyright (c) 2026 evoila Group
 
   Result of the policy file form (``POST /ui/policy/file/preview`` and
-  ``.../import``). One of:
+  ``.../import``) and of the form of the install's outer limits
+  (``POST /ui/policy/limits/preview`` and ``.../request``). One of:
 
     * ``error``     -- str: MEHO refused the file or the import; nothing is stored.
                        ``sign_in_url`` links to a fresh sign-in when that is why.
@@ -14,6 +15,8 @@
                        The fields bind the form to this preview
                        (``preview_form.py``). What the file loosens comes
                        first (``_loosening.html``).
+
+  ``limits`` is true for the outer limits: the form then posts to their route.
 -#}
 {% if error %}
   <p class="alert alert-error text-sm" data-policy-file-error>{{ error }}
@@ -33,12 +36,12 @@
       <p class="alert alert-warning text-sm" data-policy-file-warning>{{ warning }}</p>
     {% endfor %}
     {% if plan.no_change %}
-      <p class="text-sm" data-policy-file-no-change>No change. The file holds the stored policy.</p>
+      <p class="text-sm" data-policy-file-no-change>No change. {{ "These are the stored limits." if limits else "The file holds the stored policy." }}</p>
     {% elif plan.diff %}
       {% set diff = plan.diff %}
       {% include "policy/_loosening.html" %}
       {% if not diff.get("loosening") %}
-        <p class="text-sm" data-policy-loosens-nothing>This file loosens nothing: it lets no more calls run at once, and no lower role approve.</p>
+        <p class="text-sm" data-policy-loosens-nothing>This change loosens nothing: it lets no more calls run at once, and no lower role approve.</p>
       {% endif %}
       <ul class="space-y-1 text-sm" data-policy-file-diff>
         {% for section, change in plan.diff.items() %}
@@ -55,13 +58,22 @@
         {% endfor %}
       </ul>
       {% if form_fields %}
+        {% if limits %}
+        <form hx-post="/ui/policy/limits/request" hx-target="#policy-limits-result" hx-swap="innerHTML"
+              hx-confirm="Ask to change the outer limits for every tenant of this install?">
+        {% else %}
         <form hx-post="/ui/policy/file/import" hx-encoding="multipart/form-data"
               hx-target="#policy-file-result" hx-swap="innerHTML"
               hx-confirm="Ask to import this file? It replaces the whole policy of this tenant.">
+        {% endif %}
           {% for name, value in form_fields.items() %}
             <input type="hidden" name="{{ name }}" value="{{ value }}" />
           {% endfor %}
-          <button type="submit" class="btn btn-sm btn-warning" data-policy-file-import>Ask to import</button>
+          {% if limits %}
+            <button type="submit" class="btn btn-sm btn-warning" data-policy-limits-ask>Ask to apply</button>
+          {% else %}
+            <button type="submit" class="btn btn-sm btn-warning" data-policy-file-import>Ask to import</button>
+          {% endif %}
         </form>
       {% endif %}
     {% endif %}

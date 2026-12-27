@@ -23,6 +23,9 @@
   Runs nothing and stores nothing.
 * ``GET /ui/policy/explain/logins`` -- the logins the explain form can ask for.
 
+The form of the install's outer limits is in
+:mod:`~meho_backplane.ui.routes.policy.limits_edit`.
+
 Each form needs a tenant admin (or a Platform Admin, who counts as one).
 Preview and import also need a person, like the REST import route. The
 console middleware checks the CSRF token of every POST. The forms answer
@@ -46,6 +49,7 @@ from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
 from meho_backplane.connectors.policy.classify import POLICY_REGISTRY_CONNECTOR_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations.dispatcher import dispatch
+from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.document import MAX_POLICY_BYTES
 from meho_backplane.policy.explain import CallQuestion, explain_call
 from meho_backplane.policy.explain_asker import ExplainInputError, Principal, what_if_operator
@@ -60,6 +64,7 @@ from meho_backplane.ui.routes.policy.preview_form import (
     NO_PREVIEW,
     STALE,
     PreviewError,
+    Seen,
     changed_since,
     check_preview,
     preview_fields,
@@ -154,7 +159,7 @@ def _refused(request: Request, error: str, **more: Any) -> HTMLResponse:
 
 
 def _result(request: Request, context: dict[str, Any]) -> HTMLResponse:
-    empty = dict.fromkeys(("error", "requested", "plan", "form_fields", "sign_in_url"))
+    empty = dict.fromkeys(("error", "requested", "plan", "form_fields", "sign_in_url", "limits"))
     return get_templates().TemplateResponse(
         request, "policy/_file_result.html", {**empty, **context}
     )
@@ -198,12 +203,28 @@ async def import_file(
     except PreviewError as exc:
         return _refused(request, str(exc))
     if await console_run_auth(operator) is None:
-        return _refused(
-            request,
-            "Asking for an import needs a fresh sign-in.",
-            sign_in_url=fresh_sign_in_url("/ui/policy"),
-        )
+        return _needs_sign_in(request)
     plan = await _plan(operator, content)
+    return await _ask(request, operator, "tenant", content, plan, seen)
+
+
+def _needs_sign_in(request: Request) -> HTMLResponse:
+    return _refused(
+        request,
+        "Asking for a change of the policy needs a fresh sign-in.",
+        sign_in_url=fresh_sign_in_url("/ui/policy"),
+    )
+
+
+async def _ask(
+    request: Request,
+    operator: Operator,
+    scope: Scope,
+    content: bytes,
+    plan: PolicyPlan,
+    seen: Seen,
+) -> HTMLResponse:
+    """Ask ``policy.apply`` to import *content*, when *plan* is what the preview showed."""
     # Only a file with no mistake and with a change gets the form, so the same
     # changes now also mean: no mistake, and not "No change.".
     if changed_since(seen, plan):
@@ -214,7 +235,7 @@ async def import_file(
         op_id=POLICY_APPLY_OP_ID,
         target=None,
         params={
-            "scope": "tenant",
+            "scope": scope,
             "file": content.decode("utf-8"),
             "file_sha256": plan.file_sha256,
             "based_on": plan.based_on,

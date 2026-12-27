@@ -277,6 +277,10 @@ limits:
 - Only the install's file holds `limits`. A tenant's file with `limits`
   is refused: "`limits` belongs to the install's policy file. Only a
   platform admin sets the outer limit; a tenant's file stays inside it."
+- A platform admin can change the two limits on the Policy page of the web
+  console, with no file: choose the levels, click "Show what changes", then
+  "Ask to apply". MEHO keeps every other part of the install's policy.
+  Everyone else who can open the page sees the limits and cannot change them.
 - Only a platform admin imports the install's file:
   `meho policy import FILE --scope install`. The import is a change of the
   policy. It waits until a platform admin approves it in the web console,

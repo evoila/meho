@@ -18,6 +18,9 @@
                   be read ("the install", "this tenant"), else empty.
     * ``grid`` -- list[(column, [cell per level], outer limit)]: the agent grid.
     * ``grid_levels`` -- the levels of the grid's cells (caution, dangerous).
+    * ``limit_levels`` -- the levels an outer limit can have, lowest first.
+    * ``may_edit_limits`` -- bool: a Platform Admin gets the form of the outer limits.
+    * ``install_limits_error`` -- str: why MEHO cannot change the limits here, else empty.
     * ``stricter_levels`` -- dict: risk level to the lowest role that approves.
     * ``agent_rules`` -- list[AgentRule]: the rules of the tenant's file.
     * ``agent_rules_error`` -- str: explicit error when stored ``agents`` cannot be read.
@@ -144,6 +147,38 @@
           <li>A {{ level }} request needs {{ role }} or higher to approve.</li>
         {% endfor %}
       </ul>
+    {% endif %}
+  </section>
+
+  <section class="space-y-2" data-policy-limits>
+    <h2 class="text-lg font-semibold">Outer limits of the install</h2>
+    <p class="text-sm text-muted">
+      How far a rule of any tenant may let an agent run without a person. The
+      limits hold for every tenant, and only a Platform Admin changes them. A
+      destructive call always waits for a person.
+    </p>
+    <ul class="text-sm">
+      {% for column, _cells, limit in grid %}
+        <li data-policy-limit="{{ column }}">{{ column | replace("_", " ") }}: up to {{ limit }}</li>
+      {% endfor %}
+    </ul>
+    {% if install_limits_error %}
+      <p role="alert" class="alert alert-error text-sm" data-policy-limits-error>{{ install_limits_error }}</p>
+    {% elif may_edit_limits %}
+      <form hx-post="/ui/policy/limits/preview" hx-target="#policy-limits-result" hx-swap="innerHTML"
+            hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="flex flex-wrap items-end gap-3" data-policy-limits-form>
+        {% for column, _cells, limit in grid %}
+          <label class="text-sm">{{ column | replace("_", " ") }}
+            <select name="{{ column }}" class="select select-bordered select-sm">
+              {% for level in limit_levels %}<option value="{{ level }}"{% if level == limit %} selected{% endif %}>{{ level }}</option>{% endfor %}
+            </select>
+          </label>
+        {% endfor %}
+        <button type="submit" class="btn btn-sm btn-primary" data-policy-limits-preview>Show what changes</button>
+      </form>
+      <div id="policy-limits-result" aria-live="polite"></div>
+    {% else %}
+      <p class="text-sm text-muted" data-policy-limits-read-only>You can see the limits here. Ask a Platform Admin to change them.</p>
     {% endif %}
   </section>
 

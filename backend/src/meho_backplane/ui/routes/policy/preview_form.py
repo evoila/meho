@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The import form of a previewed policy file, bound to what the person looked at.
+"""The form that asks for a previewed policy change, bound to what the person looked at.
 
 :func:`preview_fields` gives the hidden fields of the form: the file, the
 tenant, the stored policy it was planned against (``based_on``), the SHA-256
@@ -9,6 +9,11 @@ of the whole plan (``plan_sha256``), and ``preview_mac``: an HMAC over all of
 them and the console session. :func:`check_preview` refuses a form that MEHO
 did not make for this session, tenant and file. :func:`changed_since`
 compares the plan of now with the one of the preview.
+
+The form of the install's outer limits
+(:mod:`~meho_backplane.ui.routes.policy.limits_edit`) is bound the same way
+(:func:`signed_fields`), with the two levels in place of a file and a
+*purpose* of its own. So the fields of one form never pass for the other.
 
 ``based_on`` holds only the tenant's own file. The plan also depends on the
 install's policy, the standing grants, the risk levels and the operations of
@@ -39,6 +44,7 @@ __all__ = [
     "changed_since",
     "check_preview",
     "preview_fields",
+    "signed_fields",
 ]
 
 NO_PREVIEW: Final[str] = (
@@ -73,26 +79,45 @@ def _seen(plan: PolicyPlan) -> Seen:
     return Seen(plan.based_on, plan_sha256(vars(plan)))
 
 
-def _mac(session: UISessionContext, operator: Operator, content: bytes, seen: Seen) -> str:
+def _mac(
+    session: UISessionContext, operator: Operator, content: bytes, seen: Seen, purpose: str
+) -> str:
     parts = (str(operator.tenant_id), file_sha256(content), *seen)
-    return session_mac(str(session.session_id), _PURPOSE, parts)
+    return session_mac(str(session.session_id), purpose, parts)
+
+
+def signed_fields(
+    session: UISessionContext,
+    operator: Operator,
+    content: bytes,
+    plan: PolicyPlan,
+    purpose: str = _PURPOSE,
+) -> dict[str, str]:
+    """The fields that bind a form to this session, tenant, *content* and *plan*."""
+    seen = _seen(plan)
+    return {
+        "tenant_id": str(operator.tenant_id),
+        **seen._asdict(),
+        "preview_mac": _mac(session, operator, content, seen, purpose),
+    }
 
 
 def preview_fields(
     session: UISessionContext, operator: Operator, content: bytes, plan: PolicyPlan
 ) -> dict[str, str]:
     """The hidden fields of the import form for *content*, previewed as *plan*."""
-    seen = _seen(plan)
     return {
         "file_b64": base64.b64encode(content).decode("ascii"),
-        "tenant_id": str(operator.tenant_id),
-        **seen._asdict(),
-        "preview_mac": _mac(session, operator, content, seen),
+        **signed_fields(session, operator, content, plan),
     }
 
 
 def check_preview(
-    form: Mapping[str, Any], session: UISessionContext, operator: Operator, content: bytes
+    form: Mapping[str, Any],
+    session: UISessionContext,
+    operator: Operator,
+    content: bytes,
+    purpose: str = _PURPOSE,
 ) -> Seen:
     """What the preview of *content* showed, or raise :class:`PreviewError`."""
     values = [form.get(key) for key in ("tenant_id", "based_on", "plan_sha256", "preview_mac")]
@@ -103,7 +128,8 @@ def check_preview(
         raise PreviewError(_OTHER_TENANT)
     seen = Seen(based_on, plan_sha256)
     # Bytes: compare_digest refuses a text that is not ASCII.
-    if not hmac.compare_digest(_mac(session, operator, content, seen).encode(), mac.encode()):
+    expected = _mac(session, operator, content, seen, purpose)
+    if not hmac.compare_digest(expected.encode(), mac.encode()):
         raise PreviewError(_NOT_THIS_PREVIEW)
     return seen
 

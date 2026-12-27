@@ -2163,32 +2163,16 @@ The policy parts below have no switch. Every install shows them:
 
 No new MCP tool: the default working surface stays the same.
 
-A third switch adds an input while it is on: `MCP_OWN_REQUEST_STATUS`
-(off by default). With it on, `call_operation` has the input
-`approval_request_id` and a paragraph about it, added after the short
-text. The input reads the state of the
-caller's own approval request. With it off, the tool is the registered
-one and a call that sends the input is refused with `-32602`. See
-"Reading the state of your own approval request" below.
+`call_operation` accepts `approval_request_id` to read the state of the
+caller's own approval request (see "Reading the state of your own approval
+request" below). A call that must wait for approval reuses an identical
+waiting request for the same login in the same tenant, returning
+`approval_request_reused: true`, and both same-call reuse and
+`idempotency_key` retries write their own `approval.reuse` audit row whose
+id is returned as `audit_id`. See
+[approvals.md](approvals.md#the-same-call-without-the-same-key).
 
-A fourth switch changes an answer: `APPROVAL_SAME_CALL_REUSE` (on by
-default). With it on, a call that must wait for approval gets the request
-that already waits, when the same login in the same tenant sent the same
-call. The answer has that request's `approval_request_id` and
-`approval_request_reused: true`, with no key or with a different key. The
-acting agent must be the same too, and the check of a step of a
-multi-step operation never uses the reuse. A retry key that was linked to a
-request while the switch was on keeps finding that request after it is
-turned off. No tool and no input changes. See
-[approvals.md](approvals.md#the-same-call-without-the-same-key-approval_same_call_reuse-on-by-default).
-
-A fifth switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_ROW`
-(on by default). With it on, a retry with the same `idempotency_key` that
-gets the waiting request writes its own audit row, and the answer's
-`audit_id` is that row, not the first call's. No tool and no input changes.
-See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
-
-A sixth switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
+Another switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
 default). It decides only the answer of a change (PUT, POST, PATCH,
 DELETE) that ends on a redirect MEHO does not follow, and the error of a
 login that ends on such a redirect. With it off, the answer is the generic
@@ -2234,10 +2218,9 @@ call_operation(connector_id, op_id, run_approved_request)
   tenant, the same operation, once, within the time after the approval.
   Each try writes one `approval.requester_run` audit row.
 - The answer of the first call has `extras.requester_runs_once: true`, and
-  its `extras.next_step` names `run_approved_request`. The status read of
-  `MCP_OWN_REQUEST_STATUS` names the step only before the claim: once the
-  call of the one who asked runs, it says that only that call gets the
-  answer.
+  its `extras.next_step` names `run_approved_request`. The `approval_request_id`
+  status read names the step only before the claim: once the call of the one
+  who asked runs, it says that only that call gets the answer.
 - The answer goes through the response size limit of `call_operation`.
   Over it, the caller gets the fixed receipt (`delivery: "unavailable"`,
   no part of the answer) and a step that says to ask again with a new
@@ -2248,7 +2231,7 @@ call_operation(connector_id, op_id, run_approved_request)
   wait for the approval.
 - Tests: `tests/test_secret_broker_handoff.py`.
 
-## Reading the state of your own approval request (`MCP_OWN_REQUEST_STATUS`, off by default)
+## Reading the state of your own approval request
 
 A call that waits for approval answers `awaiting_approval` with
 `extras.approval_request_id`. On the default tool list there is no other way

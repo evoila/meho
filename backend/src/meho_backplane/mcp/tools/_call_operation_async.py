@@ -55,7 +55,6 @@ from meho_backplane.operations.operation_run_service import (
     run_result_visible_to,
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
-from meho_backplane.settings import get_settings
 
 __all__ = ["poll_call", "submit_async_call"]
 
@@ -322,10 +321,7 @@ async def _unknown_run_for(operator: Operator, run_id: uuid.UUID) -> McpInvalidP
     raw = str(run_id)
     if not await _owns_approval_request(operator, run_id):
         return _unknown_run(raw)
-    if get_settings().mcp_own_request_status:
-        way = f"send the same `connector_id` and `op_id` with `approval_request_id: {raw}`"
-    else:
-        way = f"use `meho approvals result {raw}` or `GET /api/v1/approvals/{raw}/result`"
+    way = f"send the same `connector_id` and `op_id` with `approval_request_id: {raw}`"
     return McpInvalidParamsError(
         f"{raw!r} is the id of your approval request, not of an async run. To read "
         f"the request and the outcome of its approved run, {way}.",

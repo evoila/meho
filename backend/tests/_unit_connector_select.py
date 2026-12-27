@@ -234,6 +234,7 @@ WALKS_SOMETHING_ELSE: dict[str, str] = {
     "tests/test_kb_write_secret_check.py": "the kb package source files",
     "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
     "tests/test_keycloak_login_theme.py": "the Keycloak subchart login theme folder",
+    "tests/test_mcp_call_operation_own_request_status.py": "retired switch names in backend/src",
     "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
     "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",

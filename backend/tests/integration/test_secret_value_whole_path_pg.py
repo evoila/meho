@@ -439,10 +439,10 @@ async def test_mcp_call_operation_gives_no_value(
     await whole_path.assert_value_nowhere(meho_logs.text())
 
 
-async def test_mcp_call_operation_with_an_approved_request_is_refused(
+async def test_mcp_call_operation_with_an_approved_plain_read_gives_no_value(
     whole_path: WholePath, meho_logs: Any
 ) -> None:
-    """MCP: ``call_operation`` with ``approval_request_id`` of an approved read is refused."""
+    """MCP: ``call_operation`` with ``approval_request_id`` of a plain read returns placeholders."""
     request_id = await whole_path.waiting_read()
     await whole_path.approve(request_id)
 
@@ -450,7 +450,37 @@ async def test_mcp_call_operation_with_an_approved_request_is_refused(
         whole_path.token(_PERSON, mcp=True), approval_request_id=request_id
     )
 
-    assert answer["error"]["code"] == -32602, answer
+    result = answer["result"]
+    assert result["isError"] is False, answer
+    content = result["structuredContent"]
+    assert content["status"] == "ok", answer
+    assert content["result"] == {
+        "data": {"password": SECRET_VALUE_PLACEHOLDER, "username": SECRET_VALUE_PLACEHOLDER},
+        "version": whole_path.version,
+    }
+    await whole_path.assert_value_nowhere(meho_logs.text())
+
+
+async def test_mcp_call_operation_with_an_approved_request_is_refused(
+    whole_path: WholePath, meho_logs: Any
+) -> None:
+    """MCP: ``call_operation`` with ``approval_request_id`` of a reveal read is refused."""
+    console = await _Console(whole_path, _PERSON, _TENANT_A).open()
+    request_id = await _console_request(console)
+    await whole_path.approve(request_id, _CONSOLE_READ)
+
+    answer = await whole_path.mcp_call(
+        whole_path.token(_PERSON, mcp=True), approval_request_id=request_id
+    )
+
+    result = answer["result"]
+    assert result["isError"] is True, answer
+    refusal = result["structuredContent"]
+    assert refusal["status"] == "denied", answer
+    assert refusal["extras"]["error_code"] == "reveal_console_only", answer
+    assert refusal["extras"]["approval_request_id"] == str(request_id), answer
+    assert refusal["error"] == f"reveal_console_only: {reveal_refusal_text()}", answer
+    assert refusal.get("result") is None, answer
     await whole_path.assert_value_nowhere(meho_logs.text())
 
 

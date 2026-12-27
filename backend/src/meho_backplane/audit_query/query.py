@@ -430,9 +430,8 @@ def is_withdraw_row(row: AuditLog) -> bool:
     return row.method == _WITHDRAW_METHOD and row.path == _WITHDRAW_PATH
 
 
-#: ``path`` of the row of a retry with the same ``idempotency_key`` that got
-#: an existing approval request (written with ``APPROVAL_RETRY_OWN_AUDIT_ROW``
-#: on; its method is ``APPROVAL`` too).
+#: ``path`` of the row of a retry with the same ``idempotency_key`` or a
+#: same-call reuse that got an existing approval request (method ``APPROVAL``).
 _REUSE_METHOD: Final[str] = "APPROVAL"
 _REUSE_PATH: Final[str] = "approval.reuse"
 

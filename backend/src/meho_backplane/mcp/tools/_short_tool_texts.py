@@ -293,15 +293,13 @@ BROADCAST_RECENT_SHORT: Final = ShortText(
 
 CALL_OPERATION_SHORT: Final = ShortText(
     description=(
-        "Run an operation. Only after `search_operations` gave the `op_id` and you "
-        "checked its `safety_level` and `requires_approval`. Returns `status` "
+        "Run an operation after `search_operations` gave `op_id` and you checked "
+        "`safety_level` and `requires_approval`. Returns `status` "
         '("ok", "error", "denied", "awaiting_approval", ...) and `result`.\n'
-        "Do not retry `invalid_params` unchanged: fix `params` from "
-        "`extras.validation_errors`. If `delivery` is `partial`, read the rest "
-        "with `result_query`; the operation already ran, do not call it again. "
-        'For a long call pass `async: true`: you get `status="pending"` and '
-        "`extras.run_id`; check it with the same `connector_id`, `op_id`, that "
-        "`run_id` and `wait_seconds`."
+        "Never retry `invalid_params` unchanged (fix from `extras.validation_errors`). "
+        "On `delivery='partial'`, read more via `result_query` (already ran). "
+        "For slow ops pass `async: true` (`extras.run_id`), then poll with `run_id` "
+        "and `wait_seconds`. Check a waiting approval with `approval_request_id`."
     ),
     inputs={
         "op_id": "Operation id from `search_operations`.",
@@ -318,6 +316,10 @@ CALL_OPERATION_SHORT: Final = ShortText(
         "async": "Run in background.",
         "run_id": "Check an `async` call. Nothing runs again.",
         "wait_seconds": "With `run_id`: max wait seconds.",
+        "approval_request_id": (
+            "Check your approval (`extras.approval_request_id`). "
+            "Send only `connector_id`, `op_id` and this. Nothing runs."
+        ),
     },
 )
 

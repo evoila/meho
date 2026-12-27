@@ -159,6 +159,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "approval_request_id": {
+            "format": "uuid",
+            "type": "string"
+          },
           "async": {
             "default": false,
             "type": "boolean"

@@ -2534,6 +2534,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#operator-console-estate-overview" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Operator Console estate overview
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#operator-console-graph-view-topology-ui-v2" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3600,6 +3611,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#operator-console-estate-overview" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Operator Console estate overview
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#operator-console-graph-view-topology-ui-v2" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3887,6 +3909,14 @@ rows); <code>diff</code> is the net per-resource delta between two timestamps
 (hard-capped at 1000 entries with a "narrow the window" hint); <code>history</code>
 carries the full <code>snapshot.before</code> / <code>snapshot.after</code> per row for
 forensic "what was the exact state before this change?" questions.</p>
+<h2 id="operator-console-estate-overview">Operator Console estate overview<a class="headerlink" href="#operator-console-estate-overview" title="Permanent link">&para;</a></h2>
+<p>In the web console, <strong>Topology</strong> in the side menu opens the whole estate on one
+page: a card for each target and the links between them. A card shows how many
+nodes the target has, their health, when MEHO last read the target, and what
+changed in the last 24 hours. A dashed border marks a failure that comes from
+another node. <strong>Show what is inside</strong> lists the nodes of a target, and a click
+on a node opens its details. Nothing can be changed on this page. <strong>Table</strong> and
+<strong>Graph</strong> at the top open the other two views.</p>
 <h2 id="operator-console-graph-view-topology-ui-v2">Operator Console graph view (Topology UI v2)<a class="headerlink" href="#operator-console-graph-view-topology-ui-v2" title="Permanent link">&para;</a></h2>
 <p>In the web console (<code>/ui/topology?view=graph</code>), the Cytoscape graph adds
 interactive controls for larger multi-target estates and visual drift:</p>

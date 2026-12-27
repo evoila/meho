@@ -4210,8 +4210,8 @@ service agent is an agent login, a service login or a hosted agent run.</p>
   refused on its next import, also when it did not change: lower the rule
   first.</li>
 <li>If MEHO cannot read the stored rules, no rule counts, and MEHO logs one
-  warning. Import the tenant's file again to fix it: the plan shows each
-  stored rule it cannot read as removed.</li>
+  warning. Import the tenant's file again to fix it: the plan says that it
+  cannot read the stored rules. It does not show them.</li>
 <li>Since release 0.50, the decision of every call reads the rules. With
   no rule, an agent runs only <code>safe</code> operations at once. An operation
   whose code leaves out one of its facts reads no rule: it runs as with

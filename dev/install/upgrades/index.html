@@ -6013,6 +6013,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.54.0</strong></td>
+<td>An import of a policy file now replaces a stored policy that MEHO cannot read, whatever the stored value is, for a tenant and for the install. Before, some damaged values stopped the import with an error, and others got the answer "No change.". The preview names the parts that MEHO cannot read, and no longer shows their stored values.</td>
+<td>Nothing while every stored policy can be read. If the Policy page says that a stored policy cannot be read, import a readable policy file.</td>
+</tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
 <td>A satellite runner can read the passwords of its site from a folder at that site. The target's <code>secret_ref</code> is <code>local:&lt;name&gt;</code>, and the runner reads the file <code>&lt;name&gt;</code> from the folder that <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> names. The central MEHO stores only the name. A runner without this setting works as before.</td>
 <td>Nothing, unless a check at a site needs a password. Then upgrade the central MEHO first and the runner after it, put the password file at the site, and set <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> on the runner. The steps are at https://evoila.github.io/meho/latest/guides/satellite-gateway/#passwords-kept-at-the-site.</td>
 </tr>

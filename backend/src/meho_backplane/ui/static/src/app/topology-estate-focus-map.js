@@ -8,7 +8,15 @@
 //
 // Names come from outside systems, so they go into the page as text only.
 
-import { button, cardSize, drawLines, LAYERED, putAt, setUpZoom } from "./topology-estate-draw.js";
+import {
+  asOnTheMap,
+  button,
+  cardSize,
+  drawLines,
+  LAYERED,
+  putAt,
+  setUpZoom,
+} from "./topology-estate-draw.js";
 import { showOnNode } from "./topology-estate-live.js";
 import { askWorker } from "./topology-estate-worker.js";
 
@@ -203,7 +211,12 @@ export function setUpFocusMap({ pick, pickLinks }) {
       // A margin, not a place: the title stays in view when the map scrolls down.
       columns.querySelector(`[data-column="${group.id}"] h3`).style.marginInlineStart = `${left}px`;
     }
-    const words = drawn.map(({ ids, label, arrowAt }) => ({ query: queryFor(ids), label, arrowAt }));
+    const words = drawn.map(({ start, end, ids, label, arrowAt }) => ({
+      query: queryFor(ids),
+      label,
+      ends: [start, end],
+      arrowAt,
+    }));
     drawLines(lines, laidOut.edges, words, pickLinks);
     canvas.style.width = `${laidOut.width}px`;
     canvas.style.height = `${laidOut.height}px`;
@@ -237,11 +250,7 @@ export function setUpFocusMap({ pick, pickLinks }) {
     try {
       await document.fonts.ready;
       if (mine !== newest) return;
-      // The cards must look as they will on the map to be measured.
-      canvas.classList.add("estate-canvas--map");
-      const graph = toGraph(focused, focused.lines);
-      canvas.classList.remove("estate-canvas--map");
-      const laidOut = await askWorker(graph);
+      const laidOut = await askWorker(asOnTheMap(canvas, () => toGraph(focused, focused.lines)));
       if (mine !== newest) return;
       draw(focused, laidOut);
       showAsMap(true);

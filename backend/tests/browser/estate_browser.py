@@ -15,6 +15,8 @@ changes" draws the map again when something came or went. A focused view shows
 one part of the estate instead of the map: what an asset can affect and what it
 depends on, the path between two assets, or only what needs a look. The marks say
 what changed since a time, and a removed node is a card that a person can only read.
+All of it works with the keyboard alone, and a card that is zoomed out far shows its
+name and its health only.
 """
 
 from __future__ import annotations
@@ -69,13 +71,26 @@ def _open_map(console: Console, layout: str = "done") -> Page:
     return console.page
 
 
+def _full_cards(page: Page) -> bool:
+    """Zoom in until the cards show all their details; say if that was needed."""
+    small = page.locator("#estate-canvas[data-compact]").count() > 0
+    while page.locator("#estate-canvas[data-compact]").count():
+        page.get_by_role("button", name="Zoom in").click()
+    return small
+
+
 def _low_contrast(page: Page) -> list[str]:
-    """Every text on the page that is hard to read, with the whole map in view."""
+    """Every text on the page that is hard to read, on small cards and on full ones."""
     page.set_viewport_size({"width": 2600, "height": 3000})
     page.get_by_role("button", name="Fit").click()
     # A colour that is still changing is not the one a person ends up with.
     page.evaluate("Promise.all(document.getAnimations().map(a => a.finished))")
     texts = page_text(page)
+    if _full_cards(page):
+        # Not all of the map is in view at this zoom.
+        for side in (0, 10_000):
+            page.locator("#estate-view").evaluate("(view, x) => view.scrollTo(x, 0)", side)
+            texts += page_text(page)
     shown = {measured.text for measured in texts}
     cards = page.locator(".estate-card__name").all_inner_texts()
     assert set(cards) <= shown, "a card is not in view, so its text was not checked"
@@ -3216,6 +3231,7 @@ def test_the_changes_are_readable_in_every_theme(
         expect(_drawer(page)).to_contain_text("Removed — historical view")
         page.set_viewport_size({"width": 2600, "height": 6000})
         page.get_by_role("button", name="Fit").click()
+        _full_cards(page)
         # So many cards are open that they do not all fit into the view at once.
         texts = []
         for part in (
@@ -3260,3 +3276,618 @@ def test_applying_changes_keeps_the_removed_nodes_open(
     _wait_for_changes(page)
     expect(_gone(page, "gone-vm")).to_be_visible()
     assert _query(page) == {"drift": "24h"}
+
+
+# ---- the keyboard, the zoom steps and the minimap ------------------------
+
+
+#: What has the focus: the kind of the element, and its name.
+_FOCUSED = """() => {
+  const on = document.activeElement;
+  const card = on.closest(".estate-card, .estate-node");
+  const kind = ["estate-line", "estate-expand", "estate-node__name"]
+    .find(name => on.classList.contains(name))
+    || (on.closest("h2.estate-card__name") ? "estate-card__name" : on.tagName.toLowerCase());
+  return [kind, on.getAttribute("aria-label")
+    || card?.querySelector(".estate-card__name, .estate-node__name").textContent || on.id];
+}"""
+
+_ZOOM = "Number(document.getElementById('estate-canvas').style.getPropertyValue('--estate-zoom'))"
+
+
+def _focused(page: Page) -> tuple[str, str]:
+    kind, name = page.evaluate(_FOCUSED)
+    return kind, name
+
+
+def _zoom_out(page: Page, below: float = 0.5) -> None:
+    while (now := page.evaluate(_ZOOM)) >= below:
+        page.keyboard.press("-")
+        assert page.evaluate(_ZOOM) < now
+
+
+def test_an_investigation_with_the_keyboard_alone(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path
+) -> None:
+    _change(tmp_path, _FEW_NODES)
+    page = _open_map(console)
+    # Escape goes back to where the search was started.
+    page.locator("#estate-view").focus()
+    page.keyboard.press("/")
+    page.keyboard.press("Escape")
+    expect(page.locator("#estate-view")).to_be_focused()
+
+    # Find a host, and see its details.
+    _search(page, "host-01-3")
+    with page.expect_response("**/ui/topology/node/*"):
+        page.keyboard.press("Enter")
+    name = _node(page, "host-01-3").locator(".estate-node__name")
+    expect(_drawer(page)).to_contain_text("host-01-3")
+    expect(name).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(_drawer(page)).to_contain_text("Pick a card")
+    expect(name).to_be_focused()
+    assert (_picked(page), _selected(page)) == ([], None)
+
+    # Into the details and out again.
+    with page.expect_response("**/ui/topology/node/*"):
+        page.keyboard.press("Enter")
+    expect(_drawer(page)).to_contain_text("host-01-3")
+    page.keyboard.press("d")
+    expect(_drawer(page)).to_be_focused()
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.closest('#node-drawer') !== null")
+    page.keyboard.press("Escape")
+    expect(_drawer(page)).to_contain_text("Pick a card")
+    expect(name).to_be_focused()
+
+    # To a line of a card, its evidence, and back step by step.
+    card = _card(page, "Unassigned").locator(".estate-card__name button")
+    card.focus()
+    page.keyboard.press("l")
+    kind, first = _focused(page)
+    assert kind == "estate-line" and "Unassigned" in first
+    page.keyboard.press("ArrowRight")
+    kind, second = _focused(page)
+    assert kind == "estate-line" and "Unassigned" in second and second != first
+    with page.expect_response("**/ui/topology/links?**"):
+        page.keyboard.press("Enter")
+    expect(_drawer(page).locator("[data-test=link]").first).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(_drawer(page)).to_contain_text("Pick a card")
+    assert _focused(page) == ("estate-line", second)
+    page.keyboard.press("Escape")
+    expect(card).to_be_focused()
+
+    # The mouse on Close leads back too.
+    card = _card(page, "site-01").locator(".estate-card__name button")
+    _pick(page, card)
+    _drawer(page).get_by_role("button", name="Close").click()
+    expect(card).to_be_focused()
+
+
+def test_tab_goes_through_the_cards_and_stops_once_at_all_lines(console: Console) -> None:
+    page = _open_map(console)
+    names = page.locator(".estate-card__name").all_inner_texts()
+    lines = page.locator("#estate-lines .estate-line")
+    assert lines.count() > 1
+    page.locator("#estate-view").focus()
+    walked = []
+    page.keyboard.press("Tab")
+    while (step := _focused(page))[0].startswith("estate-"):
+        walked.append(step)
+        page.keyboard.press("Tab")
+    assert [name for kind, name in walked if kind == "estate-card__name"] == names
+    assert {name for kind, name in walked if kind == "estate-expand"} <= set(names)
+    # One stop for all lines, after all cards.
+    assert [kind for kind, _ in walked].count("estate-line") == 1
+    assert walked[-1] == ("estate-line", lines.first.get_attribute("aria-label"))
+    # The arrow keys go to the others, and Tab comes back to the last one.
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("ArrowLeft")
+    last = lines.last.get_attribute("aria-label")
+    assert _focused(page) == ("estate-line", last)
+    page.keyboard.press("Tab")
+    page.keyboard.press("Shift+Tab")
+    assert _focused(page) == ("estate-line", last)
+    # The focus shows on a line as the mouse does, and more.
+    assert page.evaluate(
+        """() => {
+          const width = line => parseFloat(getComputedStyle(line.firstElementChild).strokeWidth);
+          return width(document.activeElement) > 3 * width(document.querySelector(".estate-line"));
+        }"""
+    )
+
+
+@pytest.mark.parametrize("leave", ["Escape", "Shift+Tab"])
+def test_the_keyboard_reaches_all_lines_after_those_of_one_card(
+    console: Console, leave: str
+) -> None:
+    page = _open_map(console)
+    ends = page.locator("#estate-lines .estate-line").evaluate_all(
+        "all => all.map(line => line.dataset.ends.split(' '))"
+    )
+    # A card with some of the lines, but not with all of them.
+    card = next(end for line in ends for end in line if not all(end in one for one in ends))
+    name = page.locator(f'.estate-card[data-group="{card}"] .estate-card__name button').first
+    name.focus()
+    page.keyboard.press("l")
+    on = "document.activeElement.dataset.ends?.split(' ') ?? null"
+    assert card in page.evaluate(on)
+    page.keyboard.press(leave)
+    if leave == "Escape":
+        expect(name).to_be_focused()
+    assert page.evaluate(on) is None
+    for _ in range(3 * (fixture.TARGET_COUNT + 1)):
+        page.keyboard.press("Tab")
+        if page.evaluate(on) is not None:
+            break
+    reached = []
+    for _ in ends:
+        page.keyboard.press("ArrowRight")
+        reached.append(page.evaluate(on))
+    assert sorted(reached) == sorted(ends)
+    assert any(card not in line for line in reached)
+
+
+def test_the_keyboard_works_in_a_browser_without_check_visibility(console: Console) -> None:
+    console.page.add_init_script("delete Element.prototype.checkVisibility")
+    page = _open_map(console)
+    assert page.evaluate("document.body.checkVisibility === undefined")
+    toggle = _toggle(_card(page, "site-05"))
+    toggle.focus()
+    _zoom_out(page)
+    name = _card(page, "site-05").locator(".estate-card__name button")
+    expect(name).to_be_focused()
+    page.keyboard.press("/")
+    page.keyboard.press("Escape")
+    expect(name).to_be_focused()
+    page.keyboard.press("m")
+    expect(page.locator("#estate-minimap")).to_be_visible()
+    _pick(page, name)
+    page.keyboard.press("Escape")
+    expect(_drawer(page)).to_contain_text("Pick a card")
+    expect(name).to_be_focused()
+
+
+@pytest.mark.parametrize("focused", [False, True])
+def test_the_arrow_keys_go_to_the_card_in_that_direction(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate], tmp_path: Path, focused: bool
+) -> None:
+    _change(tmp_path, _FEW_NODES)
+    if focused:
+        page = _open_focus(console, f"mode=impact&focus={_id(estates, 'host-01-0')}")
+        start = _in_focus(page, "host-01-0").locator("button")
+    else:
+        page = _open_map(console)
+        start = _card(page, "site-05").locator(".estate-card__name button")
+    middle = """() => {
+      const card = document.activeElement.closest(".estate-card, .estate-node");
+      const r = card.getBoundingClientRect();
+      const view = document.activeElement.closest(".estate-view");
+      return [r.left + r.width / 2 + view.scrollLeft, r.top + r.height / 2 + view.scrollTop];
+    }"""
+    start.focus()
+    moved = 0
+    for key, axis, sign in (
+        *(("ArrowRight", 0, 1), ("ArrowLeft", 0, -1)),
+        *(("ArrowDown", 1, 1), ("ArrowUp", 1, -1)),
+    ):
+        before, at = _focused(page), page.evaluate(middle)
+        page.keyboard.press(key)
+        after, now = _focused(page), page.evaluate(middle)
+        if after != before:
+            moved += 1
+            assert (now[axis] - at[axis]) * sign > 0, (key, before, after)
+            assert page.evaluate(
+                """() => {
+                  const name = document.activeElement.getBoundingClientRect();
+                  const map = document.activeElement.closest(".estate-view");
+                  const view = map.getBoundingClientRect();
+                  return name.top >= view.top && name.bottom <= view.bottom
+                    && name.left >= view.left && name.right <= view.right;
+                }"""
+            )
+    assert moved >= 2
+    # An arrow with Ctrl or Shift belongs to the browser.
+    before = _focused(page)
+    page.keyboard.press("Control+ArrowRight")
+    page.keyboard.press("Shift+ArrowLeft")
+    assert _focused(page) == before
+
+
+def test_the_keys_zoom_and_leave_a_field_alone(console: Console) -> None:
+    page = _open_map(console)
+    start = page.evaluate(_ZOOM)
+    field = page.locator("#estate-find-text")
+    field.focus()
+    page.keyboard.type("+-0ml")
+    expect(field).to_have_value("+-0ml")
+    assert page.evaluate(_ZOOM) == start
+    expect(page.locator("#estate-minimap")).to_be_hidden()
+    page.keyboard.press("Escape")  # the list
+    page.keyboard.press("Escape")  # the field
+    expect(field).not_to_be_focused()
+    page.keyboard.press("+")
+    assert page.evaluate(_ZOOM) > start
+    page.keyboard.press("Control+-")  # the zoom of the browser
+    assert page.evaluate(_ZOOM) > start
+    page.keyboard.press("-")
+    assert page.evaluate(_ZOOM) == pytest.approx(start)
+    page.keyboard.press("-")
+    page.keyboard.press("0")
+    fits = "e => e.scrollWidth <= e.clientWidth + 1"
+    assert page.locator("#estate-view").evaluate(fits)
+
+    # The person can look the keys up.
+    page.get_by_text("Keyboard", exact=True).focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("Go from a card to its lines, and back")).to_be_visible()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Escape")
+    expect(page.get_by_text("Go from a card to its lines, and back")).to_be_hidden()
+
+
+#: Card -> the classes of the parts with a text that a person sees.
+_SEEN = """() => Object.fromEntries(
+  [...document.querySelectorAll("#estate-canvas :is(.estate-card, .estate-node)")].map(card => {
+    const own = [...card.querySelectorAll("*")].filter(part =>
+      part.closest(".estate-card, .estate-node") === card && !part.closest(".estate-lines, svg")
+      && [...part.childNodes].some(one => one.nodeType === 3 && one.data.trim())
+      && !part.classList.contains("sr-only") && part.checkVisibility());
+    const name = card.querySelector(".estate-card__name button, .estate-node__name");
+    return [name.textContent, own.map(part => part === name ? "name" : part.classList[0] || "")];
+  }))"""
+
+
+def test_a_small_card_is_its_name_and_its_health(console: Console, tmp_path: Path) -> None:
+    _change(tmp_path, _FEW_NODES)
+    page = _open_map(console)
+    card = _card(page, "site-01")
+    _press(page, _toggle(card))
+    expect(card.get_by_text("Health not read yet")).to_have_count(0)
+    rich, places = page.evaluate(_SEEN), _places(page)
+    lines = page.locator(".estate-line__ink").evaluate_all("all => all.map(e => e.outerHTML)")
+    assert "estate-expand" not in rich["site-01"] and len(rich["site-05"]) > 4
+    assert not page.locator("#estate-canvas[data-compact]").count()
+
+    # At exactly half the size, a card still has all its details.
+    toggle = _toggle(_card(page, "site-05"))
+    toggle.focus()
+    page.evaluate("window.__layouts = 0")
+    page.evaluate(
+        """() => new MutationObserver(() => { window.__layouts += 1; }).observe(
+          document.getElementById("estate-canvas"), {attributeFilter: ["data-layout"]})"""
+    )
+    _zoom_out(page)
+    small = page.evaluate(_SEEN)
+    assert small.keys() == rich.keys()
+    assert small["site-05"] == ["name", "estate-pill"]
+    for name, parts in small.items():
+        assert parts in (["name", "estate-pill"], ["name", "estate-node__health"]), name
+    # Nothing moved, and nobody asked for a new layout.
+    assert _places(page) == places
+    assert page.evaluate("window.__layouts") == 0
+    assert lines == page.locator(".estate-line__ink").evaluate_all(
+        "all => all.map(e => e.outerHTML)"
+    )
+    # The button that had the focus is not there now.
+    expect(_card(page, "site-05").locator(".estate-card__name button")).to_be_focused()
+    # Large enough to read, and inside of the card.
+    for size, fits in page.evaluate(
+        """zoom => [...document.querySelectorAll("#estate-canvas > .estate-cards > .estate-card")]
+          .map(card => {
+            const name = card.querySelector("h2 button");
+            const pill = card.querySelector(".estate-pill").getBoundingClientRect();
+            const [own, all] = [name.getBoundingClientRect(), card.getBoundingClientRect()];
+            return [parseFloat(getComputedStyle(name).fontSize) * zoom,
+              own.top >= all.top && own.bottom <= pill.top + 1 && pill.bottom <= all.bottom
+                && own.right <= all.right && pill.right <= all.right];
+          })""",
+        page.evaluate(_ZOOM),
+    ):
+        assert size >= 11 and fits
+
+    # A card that opens now gets the same place as at the normal zoom.
+    page.get_by_role("button", name="Zoom in").click()
+    page.get_by_role("button", name="Zoom in").click()
+    assert page.evaluate(_SEEN) == rich
+    _press(page, _toggle(_card(page, "site-05")))
+    opened = _places(page)
+    _press(page, _toggle(_card(page, "site-05")))
+    assert _places(page) == places
+    _zoom_out(page)
+    _card(page, "site-05").locator(".estate-expand").first.evaluate("button => button.click()")
+    _settle(page)
+    assert _places(page) == opened
+
+
+def test_a_small_card_keeps_the_mark_of_a_change(console: Console, changes: str) -> None:
+    page = _open_changes(console)
+    card = _card(page, "site-01")
+    _show_removed(page, card)
+    _zoom_out(page)
+    gone = _gone(page, "gone-vm")
+    expect(gone.locator(".estate-badge")).to_be_visible()
+    expect(gone.locator(".estate-node__fields")).to_be_hidden()
+    expect(card.locator(".estate-changes__text")).to_be_hidden()
+    # Its button is not there, but the card still opens its details.
+    with page.expect_response("**/ui/topology/removed/**"):
+        gone.locator(".estate-node__name").press("Enter")
+    expect(_drawer(page)).to_contain_text("Removed — historical view")
+    page.keyboard.press("Escape")
+    expect(gone.locator(".estate-node__name")).to_be_focused()
+
+
+def _moves(page: Page) -> list[str]:
+    """How the page was asked to move since the last call."""
+    asked: list[str] = page.evaluate("window.__moves.splice(0)")
+    return asked
+
+
+def test_nothing_glides_for_a_person_who_asked_for_that(console: Console) -> None:
+    page = _open_map(console)
+    page.evaluate(
+        """() => {
+          window.__moves = [];
+          for (const name of ["scrollTo", "scrollIntoView"]) {
+            const real = Element.prototype[name];
+            Element.prototype[name] = function (how, ...more) {
+              if (how?.behavior) window.__moves.push(how.behavior);
+              return real.call(this, how, ...more);
+            };
+          }
+        }"""
+    )
+    page.keyboard.press("m")
+    _pick(page, _card(page, "site-01").locator(".estate-card__name button"))
+    _moves(page)
+    moving = """() => [...document.querySelectorAll(".estate-page, .estate-page *")].filter(e => {
+      const style = getComputedStyle(e);
+      return style.animationName !== "none"
+        || style.transitionDuration.split(",").some(time => parseFloat(time) > 0);
+    }).length"""
+
+    def go() -> list[str]:
+        _card(page, "site-05").locator(".estate-card__name button").focus()
+        page.keyboard.press("ArrowRight")
+        page.locator("#estate-minimap svg").click(position={"x": 20, "y": 20})
+        return _moves(page)
+
+    # The browser of these tests asks for no movement.
+    assert page.evaluate(moving) == 0
+    assert go() == ["instant", "instant"]
+    # The check works: without that wish the page glides.
+    page.emulate_media(reduced_motion="no-preference")
+    assert page.evaluate(moving) > 0
+    assert go() == ["smooth", "smooth"]
+
+
+#: The frame of the minimap and the part of the map in view, both as [x, y, width, height].
+_FRAMES = """() => {
+  const view = document.getElementById("estate-view");
+  const zoom = Number(document.getElementById("estate-canvas").style
+    .getPropertyValue("--estate-zoom"));
+  const frame = document.querySelector(".estate-minimap__view");
+  return [["x", "y", "width", "height"].map(name => Math.round(frame.getAttribute(name))),
+    [view.scrollLeft, view.scrollTop, view.clientWidth, view.clientHeight]
+      .map(length => Math.round(length / zoom))];
+}"""
+
+
+def _frame(page: Page) -> list[int]:
+    """The frame of the minimap, once it is around what is in view."""
+    page.wait_for_function(
+        f"""() => {{
+          const [frame, seen] = ({_FRAMES})();
+          return frame.every((length, i) => Math.abs(length - seen[i]) <= 1);
+        }}"""
+    )
+    frame: list[int] = page.evaluate(_FRAMES)[0]
+    return frame
+
+
+def test_the_minimap_shows_and_moves_what_is_in_view(console: Console) -> None:
+    page = _open_map(console)
+    toggle = page.get_by_role("button", name="Minimap")
+    small = page.locator("#estate-minimap")
+    expect(small).to_be_hidden()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    toggle.focus()
+    page.keyboard.press("Enter")
+    expect(small).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+
+    # A box for each target, where the layout put it.
+    boxes = small.locator("g rect").evaluate_all(
+        "all => all.map(e => ['x', 'y', 'width', 'height'].map(n => +e.getAttribute(n)))"
+    )
+    cards = page.locator(".estate-card").evaluate_all(
+        "all => all.map(e => [parseFloat(e.style.left), parseFloat(e.style.top),"
+        " e.offsetWidth, parseFloat(e.style.height)])"
+    )
+    assert len(boxes) == fixture.TARGET_COUNT + 1
+    for box, card in zip(boxes, cards, strict=True):
+        assert box == pytest.approx(card, abs=0.1)
+
+    # The frame follows the map, and a click and a drag move the map.
+    for _ in range(3):
+        page.keyboard.press("+")
+    page.locator("#estate-view").evaluate("view => view.scrollTo(300, 200)")
+    frame = _frame(page)
+    assert frame[1] > 0
+    card = _card(page, "site-05").locator(".estate-card__name button")
+    card.focus()
+    corner = small.locator("svg").bounding_box()
+    assert corner is not None
+    middle = (corner["x"] + corner["width"] / 2, corner["y"] + corner["height"] / 2)
+    page.mouse.click(*middle)
+    x, y, width, height = _frame(page)
+    box = small.locator("svg").get_attribute("viewBox") or ""
+    whole = [float(part) for part in box.split()]
+    assert (x + width / 2, y + height / 2) == pytest.approx((whole[2] / 2, whole[3] / 2), abs=3)
+    expect(card).to_be_focused()
+    page.mouse.down()
+    page.mouse.move(corner["x"] + 5, corner["y"] + 5, steps=4)
+    page.mouse.up()
+    assert _frame(page)[:2] == [0, 0]
+    page.mouse.move(*middle)  # the button is up, so this moves nothing
+    assert _frame(page)[:2] == [0, 0]
+    assert not [url for url in asked if "/api/status" not in url]
+
+    # It stays open on the next page, goes away with the map, and M closes it.
+    _open_map(console)
+    expect(small).to_be_visible()
+    page.get_by_role("button", name="Only unhealthy").click()
+    _wait_for_focus(page)
+    expect(small).to_be_hidden()
+    expect(toggle).to_be_hidden()
+    page.keyboard.press("m")
+    page.get_by_role("button", name="Back to estate map").click()
+    expect(small).to_be_visible()
+    page.keyboard.press("m")
+    expect(small).to_be_hidden()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+
+
+def test_the_minimap_works_when_the_browser_keeps_nothing(console: Console) -> None:
+    console.page.add_init_script(
+        """for (const name of ["getItem", "setItem"]) {
+          Storage.prototype[name] = () => { throw new DOMException("no", "SecurityError"); };
+        }"""
+    )
+    page = _open_map(console)
+    small = page.locator("#estate-minimap")
+    expect(small).to_be_hidden()
+    page.keyboard.press("m")
+    expect(small).to_be_visible()
+    page.keyboard.press("m")
+    expect(small).to_be_hidden()
+
+
+def test_the_minimap_stays_right_without_a_size_or_before_the_start(console: Console) -> None:
+    page = _open_map(console)
+    page.keyboard.press("m")
+    # Safari scrolls past the start for a moment.
+    x, y = page.evaluate(
+        """() => {
+          const view = document.getElementById("estate-view");
+          for (const name of ["scrollLeft", "scrollTop"]) {
+            Object.defineProperty(view, name, {get: () => -40, configurable: true});
+          }
+          view.dispatchEvent(new Event("scroll"));
+          delete view.scrollLeft;
+          delete view.scrollTop;
+          const frame = document.querySelector(".estate-minimap__view");
+          return ["x", "y"].map(name => Number(frame.getAttribute(name)));
+        }"""
+    )
+    assert (x, y) == (0, 0)
+    # A drawing without a size on the screen moves nothing; a script error fails the test.
+    drawing = page.locator("#estate-minimap svg")
+    for matrix in (
+        "null",
+        "new DOMMatrix([0, 0, 0, 0, 0, 0])",
+        "new DOMMatrix([NaN, 0, 0, 1, 0, 0])",
+    ):
+        drawing.evaluate(f"svg => {{ svg.getScreenCTM = () => {matrix}; }}")
+        drawing.click(position={"x": 20, "y": 20})
+    # A layout without a size gives no minimap.
+    for size in ("{width: 0, height: 10}", "{width: 10, height: NaN}", "{}"):
+        left = page.evaluate(
+            f"""async () => {{
+              const {{ setUpMinimap }} = await import(
+                "/ui/static/src/app/topology-estate-minimap.js");
+              const view = document.getElementById("estate-view");
+              setUpMinimap({{ view, zoom: () => 1 }}).draw({{ children: [], ...{size} }});
+              return document.querySelectorAll("#estate-minimap g rect").length;
+            }}"""
+        )
+        assert left == 0
+        expect(page.locator("#estate-minimap")).to_be_hidden()
+
+
+def test_a_card_with_the_focus_is_not_under_the_minimap(console: Console) -> None:
+    page = _open_map(console)
+    page.keyboard.press("m")
+    for button in page.locator(".estate-card__name button").all():
+        button.focus()
+        page.keyboard.press("Shift+Tab")
+        page.keyboard.press("Tab")
+        assert page.evaluate(
+            """() => {
+              const {x, y, width, height} = document.activeElement.getBoundingClientRect();
+              const at = document.elementFromPoint(x + width / 2, y + height / 2);
+              return document.activeElement.contains(at);
+            }"""
+        ), button.inner_text()
+
+
+def test_without_a_layout_there_is_no_minimap(console: Console) -> None:
+    console.page.route("**/elk-worker.min.js", lambda route: route.fulfill(body="throw 1"))
+    page = _open_map(console, layout="failed")
+    page.keyboard.press("m")
+    page.keyboard.press("-")
+    expect(page.locator("#estate-minimap")).to_be_hidden()
+    expect(page.get_by_role("button", name="Minimap")).to_be_hidden()
+    # The details of a link lead back to the link in the list.
+    link = page.locator(".estate-link button").first
+    _pick(page, link, key="Enter")
+    page.keyboard.press("Escape")
+    expect(link).to_be_focused()
+    console.problems.clear()  # the broken worker
+
+
+#: The contrast of what has the focus, or of a part of the minimap, with what is behind it.
+_RING = (
+    _COLOUR
+    + """
+  const [mark, behind] = argument;
+  const under = rgba(getComputedStyle(document.querySelector(behind)).backgroundColor);
+  const style = getComputedStyle(document.querySelector(mark.part) || document.activeElement);
+  const [r, g, b, a] = rgba(style[mark.colour]);
+  return [contrast(over([r, g, b], a, under), under), parseFloat(style[mark.width]) || 0];
+}"""
+)
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_focus_and_the_small_views_are_easy_to_see_in_every_theme(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], theme: str
+) -> None:
+    ring = {"part": "#none", "colour": "outlineColor", "width": "outlineWidth"}
+    with open_console(browser, base_url, sessions[_TENANT], theme) as console:
+        page = _open_map(console)
+        page.locator("#estate-view").focus()
+        page.keyboard.press("Tab")
+        for zoomed in (False, True):
+            if zoomed:
+                _zoom_out(page)
+            for behind in (".estate-card", ".estate-view"):
+                ratio, width = page.evaluate(_RING, [ring, behind])
+                assert ratio >= 4.5, behind
+                assert width * page.evaluate(_ZOOM) == pytest.approx(3, abs=0.6)
+        # The small cards.
+        texts = page_text(page)
+        assert "site-01" in {measured.text for measured in texts}
+        assert not too_low(texts)
+        page.keyboard.press("l")
+        line = {
+            "part": ".estate-line:focus .estate-line__ink",
+            "colour": "stroke",
+            "width": "strokeWidth",
+        }
+        assert page.evaluate(_RING, [line, ".estate-view"])[0] >= 4.5
+        # A button outside of the map, the list of the keys, and the minimap.
+        page.keyboard.press("m")
+        page.get_by_text("Keyboard", exact=True).focus()
+        page.keyboard.press("Enter")
+        assert page.evaluate(_RING, [ring, ".estate-card"])[0] >= 4.5
+        texts = page_text(page)
+        assert "Go to the details" in {measured.text for measured in texts}
+        assert not too_low(texts)
+        for part, colour in (("g", "fill"), (".estate-minimap__view", "stroke")):
+            mark = {"part": f"#estate-minimap {part}", "colour": colour, "width": "strokeWidth"}
+            assert page.evaluate(_RING, [mark, "#estate-minimap"])[0] >= _LINE_AA, part

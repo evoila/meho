@@ -223,8 +223,7 @@ close a card to make room. Nothing on the map can be moved or deleted.
 
 - **Details:** click a card to see the node, its links and its sensors next to
   the map. Click a line to see the links behind it: which node points to which,
-  who stated the link, when MEHO last saw it, and the evidence. With the
-  keyboard, use Tab to go to a card or a line and press Enter.
+  who stated the link, when MEHO last saw it, and the evidence.
 - **Search:** press `/` and type a name, an IP address, a MAC address or an id.
   Pick a match, and MEHO opens the cards down to it.
 - **Health:** the health on the cards updates by itself every 30 seconds while
@@ -256,6 +255,28 @@ close a card to make room. Nothing on the map can be moved or deleted.
 - **Share:** the address of the page has the selected node, the open view and the
   time of the changes. Send it to a colleague, and they see the same, if they
   may see it. **Back** and **Forward** in the browser work too.
+- **Zoom:** zoom out below half the normal size, and each card shows only its name
+  and its worst health, in letters that you can still read. Zoom in to see the rest
+  and to open a card.
+- **Minimap:** press **Minimap** above the map. A small drawing shows all targets
+  and a frame around the part you see. Click in it or drag the frame to move the
+  map. Your browser remembers if it is open.
+- **Less movement:** when your computer asks for less movement, the map jumps to a
+  place and does not glide.
+
+The whole page works with the keyboard. **Keyboard** above the map shows this list:
+
+| Key | What it does |
+|---|---|
+| Tab | Go to the next card or button. All lines together are one stop, so you do not have to go through them. |
+| Enter or Space | Show the details, or open and close a card. |
+| Arrow keys | Go to the card in that direction. On a line: go to the next line. |
+| L | Go from a card to its lines, and back. |
+| D | Go to the details. |
+| Esc | Close the details or the search, and go back to where you were. |
+| / | Find a node. |
+| +, - and 0 | Zoom in, zoom out, make the map fit. |
+| M | Show or hide the minimap. |
 
 **Table** and **Graph** at the top open the other two views. The selected node
 and the filters stay.

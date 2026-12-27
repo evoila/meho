@@ -3165,8 +3165,9 @@ has what both maps need: buttons, sizes, lines and zoom. The focused views are i
 `topology-estate-focus.js` (controls, reading, errors),
 `topology-estate-focus-views.js` (checks an answer and says it in words) and
 `topology-estate-focus-map.js` (cards, places and lines).
-`topology-estate-drift.js` marks what changed since a time. All are JavaScript
-modules.
+`topology-estate-drift.js` marks what changed since a time.
+`topology-estate-keys.js` has the keys and `topology-estate-minimap.js` the
+minimap. All are JavaScript modules.
 
 **What a card shows.**
 
@@ -3251,6 +3252,54 @@ search box (`role="status"`). The map does not change until the person presses
 it. Then the page loads again. The address keeps the selected node and the
 filters; the open cards, the zoom and the place on the map go along once in the
 state of the browser history. A selected node decides what is in view.
+
+**The keyboard.** Everything on the page works without a mouse. **Keyboard**
+above the map lists the keys (`#estate-keys`).
+
+| Key | What it does |
+|---|---|
+| Tab, Shift+Tab | The controls, then the map, then card after card. All lines of one drawing are one stop, after the cards they join. |
+| Enter, Space | Shows the details of a card or a line, or opens and closes a card. |
+| Arrow keys | On a card: the next card in that direction, in the same open card. On a line: the next line. On the map itself: scroll. |
+| `L` | From a card to the lines that end at it, and back. |
+| `D` | Into the details. |
+| Escape | Closes the list of keys, the search or the details. On a line, goes back to the card that `L` was pressed on. |
+| `/` | The search box. Escape there closes the matches, and again goes back to where the person was. |
+| `+`, `-`, `0` | Zoom in, zoom out, make the map fit. |
+| `M` | Shows or hides the minimap. |
+
+- A letter is only a letter in a field, and a key with Ctrl, Alt or Meta belongs
+  to the browser (`isForPage`).
+- The focus stays on the card or the line when its details open. When they close,
+  with Escape or with **Close**, it goes back there. When that card is not on the
+  map any more, it goes to the map.
+- One line of a drawing has `tabindex="0"`, the others have `-1`. The one with the
+  focus takes over the `0`, so Tab comes back to it.
+- The focus ring has the colour of the text, at least 4.5:1 in every theme, and is
+  as wide on the screen at every zoom (`--estate-zoom`).
+
+**Zoomed out.** Below half the normal size (`COMPACT_BELOW` in
+`topology-estate-draw.js`) the map has `data-compact`: a card shows only its name
+and its worst health, in larger letters. The card of a node keeps its mark
+(**Added**, **Changed**, **Removed**). That is CSS only. Each card keeps the
+size and the place of the layout, and nothing is measured or read again.
+`asOnTheMap` takes `data-compact` away while cards are measured, so a card that opens
+while the map is zoomed out gets the same place as always. The focused views do
+the same.
+
+**The minimap.** **Minimap** shows a small drawing in the corner of the estate map:
+a box for each target, and a frame around the part in view. A click or a drag
+moves the map. It is drawn from the last answer of elkjs, without a request. It
+starts closed, because it covers a corner of the map; the browser keeps the choice
+(`meho.topology.minimap` in `localStorage`). While it is open, the map can scroll
+further, so a card with the focus is never under it. The drawing is hidden from a
+screen reader, because the arrow keys do the same on the map itself. The focused
+views have none.
+
+**Movement.** The map glides to a card or to a place in the minimap. When the
+computer asks for less movement (`prefers-reduced-motion: reduce`), it is there at
+once, and nothing on the page has a transition or an animation. `motion()` asks for
+the scripts, the last rule for `.estate-page` in `styles.css` is for the rest.
 
 **Search.** `/` puts the cursor in the search box, unless it is in a field
 already. `/ui/topology/api/search` looks through the whole estate. A picked

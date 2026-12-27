@@ -3,11 +3,13 @@
 //
 // The search boxes of the estate page. Each searches the whole estate on the
 // server, also what no open card shows. The arrow keys and Enter pick a match,
-// Escape closes the list. "/" puts the cursor in the one above the map. The
-// other ones pick an asset for a focused view (topology-estate-focus.js).
+// Escape closes the list. "/" puts the cursor in the one above the map, and
+// Escape there goes back to where the person was. The other ones pick an asset for a focused view (topology-estate-focus.js).
 //
 // Names come from outside systems, so they go into the page as text only.
 
+import { isVisible } from "./topology-estate-draw.js";
+import { isForPage } from "./topology-estate-keys.js";
 import { readJson } from "./topology-estate-read.js";
 
 const MATCHES = 10;
@@ -148,13 +150,24 @@ export function setUpFind(pick, searched) {
   const input = setUpSearch(box, ({ id }) => pick(id), searched);
   box.hidden = false;
 
+  let cameFrom = null; // what had the focus when the person pressed "/"
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
-    if (event.target.closest?.("input, textarea, select, [contenteditable]")) return;
+    if (event.key !== "/" || !isForPage(event)) return;
     event.preventDefault(); // or the box would hold a "/"
+    cameFrom = document.activeElement;
     input.focus();
     input.select();
+  });
+  // The first Escape closes the list. This is the next one.
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault(); // the browser would clear the text
+    const back = cameFrom;
+    input.blur();
+    if (back?.isConnected && isVisible(back)) back.focus({ preventScroll: true });
+  });
+  input.addEventListener("blur", () => {
+    cameFrom = null;
   });
 
   return {

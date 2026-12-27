@@ -20,16 +20,19 @@
 //   * keeps the health on the cards up to date (topology-estate-live.js), and
 //     draws the map again when the person presses "Apply changes";
 //   * zooms. Moving around is the browser's own scrolling, so the keyboard
-//     and touch work without code here.
+//     and touch work without code here. topology-estate-keys.js has the keys that
+//     go from card to card, and topology-estate-minimap.js the minimap.
 //
 // It only reads. Names come from outside systems, so they go into the page
 // as text (textContent), never as HTML.
 
 import { closeDetails, loadDetails, sayInDetails } from "./topology-estate-details.js";
 import {
+  asOnTheMap,
   button,
   cardSize,
   drawLines,
+  isVisible,
   LAYERED,
   markLines,
   putAt,
@@ -38,7 +41,9 @@ import {
 import { setUpDrift } from "./topology-estate-drift.js";
 import { setUpFind } from "./topology-estate-find.js";
 import { readFocus, setUpFocus, writeFocus } from "./topology-estate-focus.js";
+import { setUpKeys } from "./topology-estate-keys.js";
 import { startLive } from "./topology-estate-live.js";
+import { setUpMinimap } from "./topology-estate-minimap.js";
 import { NotFound, readJson } from "./topology-estate-read.js";
 import { askWorker, stopWorker } from "./topology-estate-worker.js";
 
@@ -81,13 +86,15 @@ function start() {
   // Fixed now: the details panel makes the map narrower later, and that must
   // not move the cards.
   const mapRatio = view.clientWidth / Math.max(window.innerHeight * 0.7, 1);
-  const zoom = setUpZoom(canvas, view, zoomButtons);
+  const zoom = setUpZoom(canvas, view, zoomButtons, () => minimap.follow());
+  const minimap = setUpMinimap({ view, zoom: () => zoom.value });
 
   // What the details panel shows: the id of a node or of a target without a
   // node, or the query for the links of a line.
   let picked = null;
   let pickedLinks = null;
   let pickedRemoved = null; // the card, when it is a removed node
+  let pickedIn = null; // the button in the list of reasons, when it was that one
 
   // ---- cards -----------------------------------------------------------
 
@@ -189,6 +196,7 @@ function start() {
 
   function nodeBox(node, parent) {
     const element = nodeTemplate.content.firstElementChild.cloneNode(true);
+    element.dataset.node = node.id;
     const name = element.querySelector(".estate-node__name");
     name.textContent = node.name;
     element.querySelector(".estate-node__kind").textContent = node.kind;
@@ -400,6 +408,7 @@ function start() {
     return {
       query: query.toString(),
       label: `${ids.size} link${ids.size === 1 ? "" : "s"} between ${from.name} and ${to.name}`,
+      ends: [from.id, to.id],
     };
   }
 
@@ -407,6 +416,7 @@ function start() {
     return {
       query: new URLSearchParams({ a: link.dataset.a, b: link.dataset.b }).toString(),
       label: link.textContent.replace(/\s+/g, " ").trim(),
+      ends: [link.dataset.a, link.dataset.b],
     };
   }
 
@@ -421,6 +431,7 @@ function start() {
       view.tabIndex = 0; // so that the arrow keys can scroll it
       return;
     }
+    minimap.draw(null);
     view.removeAttribute("tabindex");
     canvas.removeAttribute("style");
     for (const element of canvas.querySelectorAll(".estate-card, .estate-node, .estate-link")) {
@@ -460,11 +471,8 @@ function start() {
   }
 
   function toGraph() {
-    // Cards and labels must look as they will on the map to be measured.
-    const before = canvas.classList.contains("estate-canvas--map");
-    canvas.classList.add("estate-canvas--map");
     const inner = findLines();
-    const graph = {
+    return {
       id: "estate",
       layoutOptions: {
         ...LAYERED,
@@ -490,8 +498,6 @@ function start() {
         ],
       })),
     };
-    canvas.classList.toggle("estate-canvas--map", before);
-    return graph;
   }
 
   function drawBoxes(boxes, laidOut, border) {
@@ -549,13 +555,14 @@ function start() {
     try {
       await document.fonts.ready;
       if (mine !== newest) return;
-      const laidOut = await askWorker(toGraph());
+      const laidOut = await askWorker(asOnTheMap(canvas, toGraph));
       if (mine !== newest) return; // a card changed since; the next answer counts
       late = view.hidden;
       if (late) return;
       const before = kept && kept.getBoundingClientRect();
       draw(laidOut);
       showAsMap(true);
+      minimap.draw(laidOut);
       zoom.set(zoom.value);
       if (first) {
         zoom.fit(FIRST_ZOOM);
@@ -622,6 +629,7 @@ function start() {
     picked = id;
     pickedLinks = query;
     pickedRemoved = null;
+    pickedIn = document.activeElement?.closest?.("#estate-focus-reasons button") || null;
     mark(element);
     markLines(canvas, query);
     focus.mark(id, query);
@@ -863,10 +871,41 @@ function start() {
   }
 
   window.addEventListener("popstate", followAddress);
-  document.addEventListener("meho:topology-drawer-closed", () => {
+
+  // The card or the line whose details are shown, or null when it is not on the
+  // map that the person sees.
+  function pickedOnPage() {
+    if (pickedIn?.isConnected) return pickedIn;
+    if (pickedLinks !== null) {
+      const lines = document.querySelectorAll(
+        focus.current ? "#estate-focus-canvas .estate-line" : "#estate-canvas .estate-line",
+      );
+      const link = links.find((one) => lineBetweenTargets(one).query === pickedLinks);
+      return (
+        [...lines].find((one) => one.dataset.links === pickedLinks) ||
+        (focus.current ? null : link?.querySelector("button")) ||
+        null
+      );
+    }
+    const box = focus.current
+      ? focus.boxes().find(({ id }) => id === picked)
+      : pickedRemoved || targets.find((one) => idOf(one) === picked) || shown.get(picked);
+    return box?.element.querySelector("button") || null;
+  }
+
+  // Closes the details, also those that are on their way. The focus goes back to
+  // what they were about, and never gets lost.
+  function leaveDetails() {
+    const back = pickedOnPage();
+    closeDetails();
     pickNothing();
     setAddress(null, null);
-  });
+    const map = document.getElementById(focus.current ? "estate-focus-view" : "estate-view");
+    const next = [back, map].find(isVisible);
+    next?.focus({ preventScroll: true });
+    if (next === back) back?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  document.addEventListener("meho:topology-drawer-closed", leaveDetails);
 
   // The ends of a link in the details are nodes of this map.
   document.addEventListener("click", (event) => {
@@ -898,7 +937,7 @@ function start() {
     if (on === !view.hidden) return;
     if (!on) place = { left: view.scrollLeft, top: view.scrollTop };
     view.hidden = !on;
-    for (const element of [zoomButtons, message, again, ...drift.parts]) element.classList.toggle("hidden", !on);
+    for (const element of [zoomButtons, minimap.button, message, again, ...drift.parts]) element.classList.toggle("hidden", !on);
     if (!on) return;
     view.scrollTo(place.left, place.top);
     if (takeFocus) view.focus({ preventScroll: true });
@@ -1061,6 +1100,14 @@ function start() {
     },
     layOut,
     applied: afterDrift,
+  });
+  setUpKeys({
+    leave: leaveDetails,
+    isPicked: () => picked !== null || pickedLinks !== null,
+    minimap,
+    say(text) {
+      pickMessage.textContent = text;
+    },
   });
   const { searchParams } = new URL(window.location.href);
   find.setText(searchParams.get("q") || "");

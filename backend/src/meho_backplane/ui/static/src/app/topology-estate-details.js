@@ -14,21 +14,38 @@ source?.addEventListener("htmx:afterRequest", (event) => {
   answer = event.detail;
 });
 
-function toDrawer(element) {
-  document.getElementById("node-drawer").replaceWith(element);
+const drawer = () => document.getElementById("node-drawer");
+
+// False while the panel only says that nothing is picked.
+export const detailsOpen = () => drawer().querySelector("[data-drawer-close]") !== null;
+
+export function focusDetails() {
+  drawer().tabIndex = -1;
+  drawer().focus();
+}
+
+// The panel is replaced as a whole. `keepFocus()` before that gives what to call
+// afterwards, so that a person who was in the panel stays in it.
+function keepFocus() {
+  const hadFocus = drawer().contains(document.activeElement);
+  return () => {
+    if (hadFocus && document.activeElement === document.body) focusDetails();
+  };
 }
 
 // Shows a text instead of details, never the details of the node before.
 export function sayInDetails(title, text, again) {
   newest += 1;
   window.htmx.trigger(source, "htmx:abort");
-  const drawer = template.content.firstElementChild.cloneNode(true);
-  drawer.querySelector("h2").textContent = title;
-  drawer.querySelector("p").textContent = text;
-  const button = drawer.querySelector(".estate-try-again");
+  const panel = template.content.firstElementChild.cloneNode(true);
+  panel.querySelector("h2").textContent = title;
+  panel.querySelector("p").textContent = text;
+  const button = panel.querySelector(".estate-try-again");
   if (again) button.addEventListener("click", again);
   else button.remove();
-  toDrawer(drawer);
+  const goBack = keepFocus();
+  drawer().replaceWith(panel);
+  goBack();
 }
 
 export function closeDetails() {
@@ -40,6 +57,7 @@ export function closeDetails() {
 // Gives false when something else was asked for in the meantime.
 export async function loadDetails(path) {
   const mine = ++newest;
+  const goBack = keepFocus();
   answer = null;
   try {
     // A new request from the same source stops the one before (hx-sync).
@@ -55,5 +73,6 @@ export async function loadDetails(path) {
       loadDetails(path),
     );
   }
+  goBack();
   return true;
 }

@@ -35,7 +35,7 @@ def reads_back(scope: Scope, stored: Any) -> bool:
     """
     if not isinstance(stored, dict):
         return False
-    if scope == "install" and "agents" in stored:
+    if scope == "install" and (not stored or "agents" in stored):
         return False
     try:
         model = PolicyFile.model_validate({"policy": POLICY_VERSION, **stored})

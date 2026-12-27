@@ -3851,12 +3851,12 @@ part that starts with an underscore is private by its name too.</p>
 <tr>
 <td>Register</td>
 <td><code>SWITCH_MARKER</code></td>
-<td>The schema keyword <code>x-meho-switch</code>. Put <code>SWITCH_MARKER: FILE_REF_PARAMS_SWITCH</code> on an input that stays hidden until a MEHO switch is on. While the switch is off, MEHO shows no trace of the input and refuses a call that gives it, like any unknown input.</td>
+<td>The schema keyword <code>x-meho-switch</code>. Put <code>SWITCH_MARKER: FILE_REF_PARAMS_SWITCH</code> on a file-ref input (now always on; kept for connector kit compatibility).</td>
 </tr>
 <tr>
 <td>Register</td>
 <td><code>FILE_REF_PARAMS_SWITCH</code></td>
-<td>The name of the switch for the file inputs. It is the only switch name MEHO knows today. A keyword with another name stops the operation from registering.</td>
+<td>The name <code>file_ref_params</code> (now always on; kept for connector kit compatibility). A keyword with an unknown name stops the operation from registering.</td>
 </tr>
 <tr>
 <td>Register</td>
@@ -4562,14 +4562,12 @@ yourself too, so your code says what MEHO does. Do not mark an input
 that only stores or names an address and never connects to it, for
 example a host name written into an inventory record. MEHO's sensors run
 only <code>safe</code> operations, so a sensor cannot use a marked operation.</p>
-<p><strong>An input that waits behind a switch.</strong> Some inputs ship before MEHO
-shows them to agents. Mark such an input with
-<code>kit.SWITCH_MARKER: kit.FILE_REF_PARAMS_SWITCH</code>. While the switch is off,
-MEHO leaves the input out of every place that shows the operation and
-refuses a call that gives it, like any unknown input. When the switch is
-on, the input shows and works as usual. Any other switch name, or the
-keyword on something that is not an input (for example on <code>items</code>),
-stops the operation from registering. This needs kit 1.5 or higher:
+<p><strong>An input marked with <code>x-meho-switch</code>.</strong> Older connectors may mark
+file-ref inputs with <code>kit.SWITCH_MARKER: kit.FILE_REF_PARAMS_SWITCH</code>.
+That switch is now always on, so marked inputs are always visible and
+accepted. Any unknown switch name, or the keyword on something that is
+not an input (for example on <code>items</code>), still stops the operation from
+registering. This needs kit 1.5 or higher:
 <code>meho-connector-kit&gt;=1.5,&lt;2</code>.</p>
 <p><strong>A preview for a change.</strong> Register a preview with
 <code>kit.register_preview_builder</code>. It shows the person who approves what the

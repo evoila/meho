@@ -5743,6 +5743,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Four switches and one chart key are gone and their behaviour is now always on: <code>K8S_NODE_LIST_RESOURCES</code> (<code>k8s.node.list</code> always includes <code>capacity</code>, <code>allocatable</code>, <code>requested</code>, and <code>requests_error</code>), <code>KEYCLOAK_ANSWER_REALM</code> (Keycloak answers always include <code>managed_realm</code>, probes include <code>realm_name_differs</code> on mismatch, and approval reads show <code>target_realm</code> and realm delete <code>id</code>), <code>FILE_REF_PARAMS</code> and Helm key <code>config.fileRefParams</code> (file-reference parameters marked with <code>x-meho-switch: "file_ref_params"</code> are always visible and accepted), and <code>EMBEDDING_MODEL_HEALTH_CHECK</code> (startup always registers the advisory <code>embedding_model</code> readiness check when stored vectors come from another model).</td>
+<td>Remove <code>config.fileRefParams</code> from your values file and remove <code>K8S_NODE_LIST_RESOURCES</code>, <code>KEYCLOAK_ANSWER_REALM</code>, <code>FILE_REF_PARAMS</code>, and <code>EMBEDDING_MODEL_HEALTH_CHECK</code> from <code>extraEnv</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A target page of the web console has a new address: <code>/ui/connectors/target/&lt;name&gt;</code> instead of <code>/ui/connectors/&lt;name&gt;</code>. A target named <code>create</code>, <code>import</code>, <code>overrides</code> or <code>registry</code> now opens its own page too. The old address of any other target page redirects to the new one.</td>
 <td>Reload console pages that were open during the upgrade; the buttons of an old target page use the old address. If a proxy or a monitor names the old address of a part of a target page (for example <code>/probe</code>), change it to the new one.</td>
 </tr>

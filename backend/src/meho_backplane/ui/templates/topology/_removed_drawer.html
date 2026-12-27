@@ -1,0 +1,74 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The last known state of a removed node, for #node-drawer. Served by
+  ui/routes/topology/estate_drift.py. ``found`` is none when this person can see
+  no such removed node: one of another tenant looks the same as one that never
+  existed, so this text does not repeat the id.
+
+  Read only, on purpose: the node is not there any more, so nothing can be done
+  with it. No form, no hx- attribute, and no button but Close. Names and
+  properties come from outside, so everything is escaped.
+-#}
+{% macro row(label, value) -%}
+  <dt class="text-subtle">{{ label }}</dt>
+  <dd class="[overflow-wrap:anywhere]">{{ value }}</dd>
+{%- endmacro %}
+{% macro time_row(label, at) -%}
+  <dt class="text-subtle">{{ label }}</dt>
+  <dd>
+    {%- if at %}<time datetime="{{ at.isoformat() }}">{{ at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+    {%- else %}Not known
+    {%- endif -%}
+  </dd>
+{%- endmacro %}
+<aside
+  id="node-drawer"
+  class="card bg-base-100 border-base-300 border shadow-sm self-start"
+  aria-live="polite"
+  aria-label="Details of a removed node"
+>
+  <div class="card-body space-y-3">
+    <header class="flex items-start justify-between gap-2">
+      <h2 class="card-title text-base [overflow-wrap:anywhere]">
+        {%- if found %}{{ found.detail.name or "Name not known" }}{% else %}Removed node not found{% endif -%}
+      </h2>
+      <button type="button" class="btn btn-ghost btn-xs" data-drawer-close>Close</button>
+    </header>
+    {% if not found %}
+      <p class="text-sm text-muted">
+        MEHO has no removed node like this for the time you picked, or you may not see it. It can
+        also be back in the estate. Load the page again to see the estate as it is now.
+      </p>
+    {% else %}
+      <p class="estate-history-label" data-test="removed-label">Removed &mdash; historical view</p>
+      <p class="text-sm text-muted">
+        This is the last state MEHO knows. The node is not in the estate any more, so you can only
+        read this.
+      </p>
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm" data-test="removed-facts">
+        {{ time_row("Removed", found.detail.removed_at) }}
+        {{ row("Kind", found.detail.kind) }}
+        {{ row("Was in", found.group_label) }}
+        {{ time_row("Last seen", last_seen) }}
+        {{ time_row("First seen", first_seen) }}
+        {{ row("Found by", found.detail.discovered_by or "Not known") }}
+        {{ row("Id", found.detail.id) }}
+      </dl>
+      <section class="space-y-1">
+        <h3 class="text-sm font-semibold">Last known properties</h3>
+        {% if properties %}
+          <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm" data-test="removed-properties">
+            {% for label, value in properties %}
+              {{ row(label, value) }}
+            {% endfor %}
+          </dl>
+          <p class="text-xs text-muted">MEHO hides secrets here, and it leaves out nested values.</p>
+        {% else %}
+          <p class="text-sm text-muted">MEHO has no properties to show.</p>
+        {% endif %}
+      </section>
+    {% endif %}
+  </div>
+</aside>

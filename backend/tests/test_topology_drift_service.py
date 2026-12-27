@@ -384,11 +384,11 @@ async def test_capped_window_keeps_the_newest_and_says_so(monkeypatch: pytest.Mo
         e.node_change(None, "removed", node(node_id), hours=age)
     await e.save()
 
-    monkeypatch.setattr(drift_mod, "_MAX_CHANGED", 4)
+    monkeypatch.setattr(drift_mod, "MAX_CHANGED", 4)
     exact = await e.drift()
     assert (exact.window_state, exact.node_counts["removed"]) == ("complete", 4)
 
-    monkeypatch.setattr(drift_mod, "_MAX_CHANGED", 3)
+    monkeypatch.setattr(drift_mod, "MAX_CHANGED", 3)
     capped = await e.drift()
     assert (capped.window_state, capped.capped) == ("capped", True)
     assert [n.id for n in capped.nodes] == gone[:3]
@@ -401,7 +401,7 @@ async def test_edges_alone_can_cap_the_window(monkeypatch: pytest.MonkeyPatch) -
     for _ in range(2):
         e.edge_change(None, "removed", edge(uuid.uuid4(), uuid.uuid4(), uuid.uuid4()))
     await e.save()
-    monkeypatch.setattr(drift_mod, "_MAX_CHANGED", 1)
+    monkeypatch.setattr(drift_mod, "MAX_CHANGED", 1)
     assert (await e.drift()).window_state == "capped"
 
 
@@ -427,7 +427,7 @@ async def test_window_older_than_the_kept_history(
 async def test_both_limits_stay_readable_together(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TOPOLOGY_HISTORY_RETENTION_DAYS", "1")
     get_settings.cache_clear()
-    monkeypatch.setattr(drift_mod, "_MAX_CHANGED", 1)
+    monkeypatch.setattr(drift_mod, "MAX_CHANGED", 1)
     e = Estate()
     for _ in range(2):
         e.node_change(None, "removed", node(uuid.uuid4()))

@@ -233,6 +233,14 @@ close a card to make room. Nothing on the map can be moved or deleted.
 - **Apply changes:** when targets, nodes or links came or went, MEHO tells you
   above the map. The map stays as it is until you press **Apply changes**. Your
   open cards, your selection and the zoom stay.
+- **Changes:** pick a time in the list **Changes** above the map, for example
+  **Last 24 hours**, or **Since a time…** for your own (in UTC). Each target shows
+  how many nodes were added, changed and removed. An open card shows which nodes
+  these are and which fields changed.
+- **Removed nodes:** press **Show … removed** on a target. A removed node has a
+  dashed edge. Click it to see the last state MEHO knows. You can only read it.
+  MEHO looks back 30 days at most. When it does not have all changes, it says so
+  above the map. "Changes not known" does not mean that nothing changed.
 - **Impact:** what a failure of one asset can reach. The map shows three
   columns: what the asset depends on, the asset, and the systems it affects.
 - **Root cause:** the same columns, for the other question: which of the things
@@ -245,9 +253,9 @@ close a card to make room. Nothing on the map can be moved or deleted.
   sensors give no answer, and what they run on.
 - **Back to estate map** closes these views. You can also open them from the
   details of an asset. MEHO tells you when a view does not show everything.
-- **Share:** the address of the page has the selected node or the open view. Send it to a
-  colleague, and they see the same, if they may see it. **Back** and
-  **Forward** in the browser work too.
+- **Share:** the address of the page has the selected node, the open view and the
+  time of the changes. Send it to a colleague, and they see the same, if they
+  may see it. **Back** and **Forward** in the browser work too.
 
 **Table** and **Graph** at the top open the other two views. The selected node
 and the filters stay.

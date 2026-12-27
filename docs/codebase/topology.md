@@ -2142,8 +2142,8 @@ Surfaces:
 
 `backend/src/meho_backplane/topology/drift.py` answers "what is different now
 from how it was at `since`" for one tenant. It returns plain values and knows
-nothing about a renderer. Nothing but the console graph view uses it today; it
-has no REST, CLI or MCP surface.
+nothing about a renderer. The graph view and the estate page of the console use
+it; it has no REST, CLI or MCP surface.
 
 * `compute_drift` returns a `DriftReport`: changed nodes and edges, newest first,
   with counts. One SQL statement per side reads only the first and the last
@@ -2168,7 +2168,7 @@ hide stitched edges while `TOPOLOGY_ESTATE_GRAPH` is off. So `created` and
 **How complete the window is.** `DriftReport.window_state` is one of:
 
 * `complete`: every change in the window is counted.
-* `capped`: more than `_MAX_CHANGED` (5000) nodes or edges changed. The newest
+* `capped`: more than `MAX_CHANGED` (5000) nodes or edges changed. The newest
   are kept. The limit applies before the filters, so a filter never turns a
   capped report into a complete one.
 * `older_than_history`: the window starts before the point up to which
@@ -2178,6 +2178,20 @@ hide stitched edges while `TOPOLOGY_ESTATE_GRAPH` is off. So `created` and
 
 When both limits apply, the state is `older_than_history`, and the two flags
 `capped` and `older_than_history` are both set.
+
+**Drift for one caller.** The drift service reads a whole tenant and does not know
+who asks. `topology/estate_drift.py` does. The estate page uses it:
+
+* `read_estate_drift` keeps the changed nodes whose target is in the bound view of
+  the targets and in the read scope of a service login. It also gives the time of
+  the oldest change on record.
+* `read_removed_asset` checks the same for one removed node. A hidden node, a live
+  one, one of another tenant and an unknown id all raise
+  `RemovedAssetNotFoundError`.
+* A history row can name a target that MEHO has no row of. Only a caller who may
+  see every target gets such a node.
+
+The routes and their words are in [ui.md](ui.md#estate-overview-uitopologyestate).
 
 ## REST API surface (T5, #453 + G9.2-T5 #597 + G9.3-T5 #861 + G9.3-T4 #860 + G9.3-T3 #859)
 
@@ -2881,7 +2895,7 @@ layer large-estate usability and visual drift onto `GET /ui/topology?view=graph`
   refreshes; **Export PNG** downloads `cy.png({full: true, scale: 2})`.
 - **Visual drift overlay (`drift.py`, `graph.py`):** Enabled when `?drift=`
   matches `1h` / `24h` / `7d` / `30d` or a non-future ISO-8601 timestamp
-  (clamped to `_MAX_DRIFT_LOOKBACK = 30d`). The console module only draws; what
+  (clamped to `MAX_DRIFT_LOOKBACK = 30d`). The console module only draws; what
   changed comes from [the drift service](#drift-service). The banner counts
   every changed asset that matches `?kind=` / `?q=`, also those the 500-node page
   leaves out. At most `_MAX_GHOST_NODES` (100) removed nodes and

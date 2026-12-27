@@ -4,7 +4,8 @@
 // What the three topology views (estate, table, graph) have in common:
 //
 //   * the links from one view to another keep the filters and the selected
-//     node of the address;
+//     node of the address. A link to another page of the same view keeps only
+//     the time of the changes: the selected node would lead back;
 //   * [data-drawer-close] puts the page's own empty #node-drawer back;
 //   * "node not found" is shown in the drawer. By itself htmx throws the
 //     answer of a 404 away, and the drawer would still show the node before.
@@ -30,6 +31,13 @@
         if (value && value.length <= longest && fits) url.searchParams.set(name, value);
         else url.searchParams.delete(name);
       }
+      link.href = url.pathname + url.search;
+    }
+    const drift = here.get("drift");
+    for (const link of document.querySelectorAll("a[data-topology-page]")) {
+      const url = new URL(link.href);
+      if (drift && drift.length <= CARRIED.drift) url.searchParams.set("drift", drift);
+      else url.searchParams.delete("drift");
       link.href = url.pathname + url.search;
     }
   }

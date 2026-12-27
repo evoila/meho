@@ -57,6 +57,10 @@ Module layout:
 * :mod:`~meho_backplane.ui.routes.topology.search` -- the JSON routes
   ``GET /ui/topology/api/search`` (find a node in the whole estate) and
   ``GET /ui/topology/api/branch`` (the branch down to one node).
+* :mod:`~meho_backplane.ui.routes.topology.estate_drift` -- the
+  ``GET /ui/topology/api/drift`` JSON route with what changed on the estate
+  map, and ``GET /ui/topology/removed/{node_id}``, the read-only drawer of a
+  removed node.
 * :mod:`~meho_backplane.ui.routes.topology.status` -- the
   ``GET /ui/topology/api/status`` JSON route a view polls for the health
   and freshness of the nodes and groups it shows.
@@ -79,6 +83,7 @@ from meho_backplane.ui.routes.topology.batch import build_batch_router
 from meho_backplane.ui.routes.topology.detail import build_detail_router
 from meho_backplane.ui.routes.topology.edges import build_edges_router
 from meho_backplane.ui.routes.topology.estate import build_estate_router
+from meho_backplane.ui.routes.topology.estate_drift import build_estate_drift_router
 from meho_backplane.ui.routes.topology.expand import build_expand_router
 from meho_backplane.ui.routes.topology.focus import build_focus_router
 from meho_backplane.ui.routes.topology.links import build_links_router
@@ -103,6 +108,7 @@ def build_router() -> APIRouter:
     router = APIRouter()
     router.include_router(build_table_router())
     router.include_router(build_estate_router())
+    router.include_router(build_estate_drift_router())
     router.include_router(build_expand_router())
     router.include_router(build_focus_router())
     router.include_router(build_links_router())

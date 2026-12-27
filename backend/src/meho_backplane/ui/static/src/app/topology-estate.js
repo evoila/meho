@@ -15,6 +15,8 @@
 //     address names (?selected=). Back and Forward follow the address;
 //   * changes to a focused view of one part of the estate and back
 //     (topology-estate-focus.js). The map stays as it was meanwhile;
+//   * marks what changed since a time (?drift=) and shows removed nodes
+//     (topology-estate-drift.js);
 //   * keeps the health on the cards up to date (topology-estate-live.js), and
 //     draws the map again when the person presses "Apply changes";
 //   * zooms. Moving around is the browser's own scrolling, so the keyboard
@@ -33,6 +35,7 @@ import {
   putAt,
   setUpZoom,
 } from "./topology-estate-draw.js";
+import { setUpDrift } from "./topology-estate-drift.js";
 import { setUpFind } from "./topology-estate-find.js";
 import { readFocus, setUpFocus, writeFocus } from "./topology-estate-focus.js";
 import { startLive } from "./topology-estate-live.js";
@@ -84,6 +87,7 @@ function start() {
   // node, or the query for the links of a line.
   let picked = null;
   let pickedLinks = null;
+  let pickedRemoved = null; // the card, when it is a removed node
 
   // ---- cards -----------------------------------------------------------
 
@@ -112,6 +116,7 @@ function start() {
       toggle: element.querySelector(".estate-expand"),
       visit: null, // set while the box is open; a new one each time
       children: new Map(),
+      removed: new Map(), // the cards of removed nodes; only a target has some
       edges: new Map(),
       others: new Map(), // the ends of those edges that came without a card
       edgesCut: false,
@@ -209,6 +214,7 @@ function start() {
     const box = makeBox(node.id, node.id, node.name, element, "parent", parent);
     name.addEventListener("click", () => pick(box));
     if (picked === node.id && !canvas.querySelector("li[data-picked]")) mark(element);
+    drift.mark(box);
     return box;
   }
 
@@ -423,11 +429,15 @@ function start() {
     for (const drawing of canvas.querySelectorAll(".estate-lines")) drawing.replaceChildren();
   }
 
+  // All cards that stand in the card of this box.
+  const cardsIn = (box) => [...box.children.values(), ...(box.removed?.values() || [])];
+
   function toElk(box, inner) {
     box.border = { x: box.element.clientLeft, y: box.element.clientTop };
     const { width, height } = cardSize(box, box.parent ? "node" : "target");
     const node = { id: box.id, width, height };
-    if (!box.children.size) return node;
+    const inside = cardsIn(box);
+    if (!inside.length) return node;
     return {
       ...node,
       layoutOptions: {
@@ -440,7 +450,7 @@ function start() {
         "elk.spacing.componentComponent": "16",
         "elk.layered.spacing.nodeNodeBetweenLayers": "32",
       },
-      children: [...box.children.values()].map((child) => toElk(child, inner)),
+      children: inside.map((child) => toElk(child, inner)),
       edges: (box.drawn = inner.get(box) || []).map(({ from, to }, i) => ({
         id: `inside-${box.id}-${i}`,
         sources: [from.id],
@@ -489,12 +499,14 @@ function start() {
     for (const box of boxes) {
       const place = places.get(box.id);
       putAt(box.element, place, border);
-      const full = box.children.size > 0;
+      const inside = cardsIn(box);
+      const full = inside.length > 0;
       box.element.style.width = full ? `${place.width}px` : "";
       // Also when it is closed: the lines end where the layout sees its edge.
       box.element.style.height = `${place.height}px`;
       if (!full) continue;
-      drawBoxes(box.children.values(), place, box.border);
+      drawBoxes(inside, place, box.border);
+      if (!box.lines) continue; // nothing in it but removed nodes
       drawLines(box.lines, place.edges || [], box.drawn.map(lineBetweenCards), pickLinks, box.border);
     }
   }
@@ -594,7 +606,10 @@ function start() {
   }
 
   function mark(element) {
-    for (const old of canvas.querySelectorAll("li[data-picked]")) {
+    const marked = "li[data-picked]";
+    for (const old of document.querySelectorAll(
+      `#estate-canvas ${marked}, #estate-removed-elsewhere ${marked}`,
+    )) {
       old.removeAttribute("data-picked");
       old.removeAttribute("aria-current");
     }
@@ -606,6 +621,7 @@ function start() {
   function setPicked(id, query, element) {
     picked = id;
     pickedLinks = query;
+    pickedRemoved = null;
     mark(element);
     markLines(canvas, query);
     focus.mark(id, query);
@@ -649,9 +665,24 @@ function start() {
     showNextToDetails(box.head);
   }
 
+  // The last known state of a removed node. Its details only read.
+  async function showRemoved(card) {
+    setPicked(card.node.id, null, card.element);
+    pickedRemoved = card;
+    const query = new URLSearchParams({ since: drift.since });
+    const path = `/ui/topology/removed/${encodeURIComponent(card.node.id)}?${query}`;
+    if (await loadDetails(path)) showNextToDetails(card.head);
+  }
+
   // A node of a focused view.
   async function showNode(id) {
     if (!window.mehoTopology.NODE_ID.test(id)) return sayNotFound();
+    if (drift.on) {
+      const mine = turn;
+      await drift.ready;
+      if (mine !== turn) return;
+      if (drift.removed(id)) return showRemoved(drift.removed(id));
+    }
     setPicked(id, null, null);
     if (await loadDetails("/ui/topology/node/" + encodeURIComponent(id))) {
       document.getElementById("node-drawer").scrollIntoView({ block: "nearest" });
@@ -703,6 +734,12 @@ function start() {
     if (!box) {
       setPicked(id, null, null);
       pickMessage.textContent = "Looking for the node…";
+      if (drift.on) {
+        await drift.ready;
+        if (mine !== turn) return;
+        const card = drift.removed(id);
+        if (card) return revealRemoved(card, mine);
+      }
       let why;
       try {
         box = await openBranch(id, () => mine === turn);
@@ -710,7 +747,14 @@ function start() {
         why = "The map is older than this node. Load the page again.";
       } catch (error) {
         if (mine !== turn) return;
-        if (error instanceof NotFound) return sayNotFound();
+        if (error instanceof NotFound && !drift.failed) return sayNotFound();
+        if (error instanceof NotFound) {
+          // It may be a removed one. Nobody can tell now, so the address stays.
+          pickMessage.textContent =
+            "The selected node is not in the estate now. MEHO cannot tell if it was removed.";
+          closeDetails();
+          return;
+        }
         if (!(error instanceof MapFull)) {
           // Not known is not the same as not there: the address stays.
           pickMessage.replaceChildren(
@@ -732,6 +776,15 @@ function start() {
     box.head.scrollIntoView({ block: "center", inline: "center" });
     box.element.querySelector("button").focus({ preventScroll: true });
     await showCard(box);
+  }
+
+  async function revealRemoved(card, mine) {
+    pickMessage.textContent = "";
+    await drift.show(card);
+    if (mine !== turn) return;
+    card.head.scrollIntoView({ block: "center", inline: "center" });
+    card.element.querySelector("button").focus({ preventScroll: true });
+    await showRemoved(card);
   }
 
   // Gives the box of the node, or null when it has no place on this map.
@@ -786,6 +839,7 @@ function start() {
   async function followAddress() {
     const { searchParams } = new URL(window.location.href);
     find.setText(searchParams.get("q") || "");
+    drift.follow(searchParams);
     const selected = searchParams.get("selected");
     const query = window.history.state?.links;
     const focused = focus.follow(searchParams);
@@ -844,7 +898,7 @@ function start() {
     if (on === !view.hidden) return;
     if (!on) place = { left: view.scrollLeft, top: view.scrollTop };
     view.hidden = !on;
-    for (const element of [zoomButtons, message, again]) element.classList.toggle("hidden", !on);
+    for (const element of [zoomButtons, message, again, ...drift.parts]) element.classList.toggle("hidden", !on);
     if (!on) return;
     view.scrollTo(place.left, place.top);
     if (takeFocus) view.focus({ preventScroll: true });
@@ -860,8 +914,9 @@ function start() {
   const focus = setUpFocus({
     go: goFocus,
     showMap,
-    // A target without a node has details, but no place in the graph.
-    selected: () => (targets.some(({ id }) => id === picked) ? null : picked),
+    // A target without a node and a removed node have details, but no place in
+    // the graph.
+    selected: () => (pickedRemoved || targets.some(({ id }) => id === picked) ? null : picked),
     pick(id) {
       stopLooking();
       setAddress(id, null);
@@ -894,6 +949,38 @@ function start() {
     window.mehoTopology.syncViewLinks();
   });
 
+  // ---- what changed since a time ------------------------------------------
+
+  function goDrift(value) {
+    const url = new URL(window.location.href);
+    if (value) url.searchParams.set("drift", value);
+    else url.searchParams.delete("drift");
+    if (url.href !== window.location.href) {
+      window.history.pushState(window.history.state, "", url);
+    }
+    window.mehoTopology.syncViewLinks();
+    drift.follow(url.searchParams);
+  }
+
+  // All marks are new, and so are the cards of the removed nodes. `known` is
+  // false when the changes cannot be read.
+  function afterDrift(known) {
+    if (!pickedRemoved) return;
+    const card = drift.removed(picked);
+    if (card) {
+      pickedRemoved = card;
+      mark(card.element);
+      return;
+    }
+    pickNothing();
+    closeDetails();
+    if (!known) return; // it may still be a removed one: the address stays
+    const url = new URL(window.location.href);
+    url.searchParams.delete("selected");
+    window.history.replaceState(window.history.state, "", url);
+    window.mehoTopology.syncViewLinks();
+  }
+
   // ---- "Apply changes" --------------------------------------------------
 
   // Loads the page again. The address keeps what is selected and the filters.
@@ -907,7 +994,7 @@ function start() {
     };
     targets.forEach(visit);
     const { left, top } = view.hidden ? place : { left: view.scrollLeft, top: view.scrollTop };
-    const map = { open, zoom: zoom.value, left, top };
+    const map = { open, removed: drift.open(), zoom: zoom.value, left, top };
     window.history.replaceState({ ...window.history.state, map }, "");
     window.location.reload();
   });
@@ -961,8 +1048,23 @@ function start() {
   });
   let kept = takeKept();
   let ready = Promise.resolve(); // ends when the map is drawn
+  const drift = setUpDrift({
+    canvas,
+    targets,
+    boxes: () => [...shown.values()],
+    openWith: kept?.removed || [],
+    go: goDrift,
+    pick(card) {
+      stopLooking();
+      setAddress(card.node.id, null);
+      showRemoved(card);
+    },
+    layOut,
+    applied: afterDrift,
+  });
   const { searchParams } = new URL(window.location.href);
   find.setText(searchParams.get("q") || "");
+  drift.follow(searchParams);
   if (readFocus(searchParams)) {
     followAddress();
   } else {

@@ -34,14 +34,15 @@ export function button(content, onClick) {
 // The size of a card without what is inside it. The head has a fixed width, so
 // the size does not depend on what is inside the card or on what was open
 // before. The health changes later and can then need more lines. The room for
-// them is there from the start, so no card moves or covers another one.
+// them is there from the start, so no card moves or covers another one. A
+// removed node has no health, and so no `live`.
 export function cardSize({ element, head, live }, kind) {
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
   return {
     width: head.offsetWidth + element.offsetWidth - element.clientWidth,
     height:
       head.offsetHeight +
-      Math.max(0, LIVE_ROOM[kind] * rem - live.offsetHeight) +
+      (live ? Math.max(0, LIVE_ROOM[kind] * rem - live.offsetHeight) : 0) +
       element.offsetHeight -
       element.clientHeight,
   };

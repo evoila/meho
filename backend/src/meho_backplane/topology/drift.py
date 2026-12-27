@@ -32,7 +32,7 @@ How complete the answer is
 
 The counts cover every changed asset of the tenant, not the nodes a page shows.
 Two facts can still make them incomplete, and :class:`DriftReport` carries both:
-``capped`` (more than :data:`_MAX_CHANGED` assets changed on one side; the newest
+``capped`` (more than :data:`MAX_CHANGED` assets changed on one side; the newest
 are kept) and ``older_than_history`` (the window starts before the point up to
 which the retention setting keeps history). The second fact reads the setting
 only: when the retention was raised lately, rows deleted under the old value are
@@ -65,6 +65,7 @@ from meho_backplane.topology._query_helpers import (
 from meho_backplane.topology.query import _estate_graph_enabled
 
 __all__ = [
+    "MAX_CHANGED",
     "DriftReport",
     "EdgeDrift",
     "NodeDrift",
@@ -79,7 +80,7 @@ type WindowState = Literal["complete", "capped", "older_than_history"]
 #: Most changed nodes, and most changed edges, one report reads. Each costs one
 #: result row with two snapshots, so the bound keeps a first discovery of a very
 #: large estate from filling memory.
-_MAX_CHANGED: Final[int] = 5000
+MAX_CHANGED: Final[int] = 5000
 
 #: Ids per ``IN (...)`` list when the ends of changed edges are looked up.
 _LOOKUP_BATCH: Final[int] = 500
@@ -367,10 +368,10 @@ async def _read_net_changes(
     since: datetime,
 ) -> tuple[list[_Net], bool]:
     """The net changes of one side, and whether the limit cut them."""
-    statement = _net_rows(source, tenant_id=tenant_id, since=since).limit(_MAX_CHANGED + 1)
+    statement = _net_rows(source, tenant_id=tenant_id, since=since).limit(MAX_CHANGED + 1)
     rows = (await session.execute(statement)).all()
-    nets = [net for net in map(_net_change, rows[:_MAX_CHANGED]) if net is not None]
-    return nets, len(rows) > _MAX_CHANGED
+    nets = [net for net in map(_net_change, rows[:MAX_CHANGED]) if net is not None]
+    return nets, len(rows) > MAX_CHANGED
 
 
 async def _read_ends(

@@ -9,6 +9,7 @@ const LIMIT_MS = 20000;
 export class NotFound extends Error {}
 export class TenantChanged extends Error {}
 export class NotAllowed extends Error {}
+export class BadQuestion extends Error {}
 // `signIn` is where the server wants the browser to go, if it said so.
 export class SignedOut extends Error {
   constructor(signIn = null) {
@@ -44,6 +45,7 @@ export async function askServer(path, query, signal) {
     throw new TenantChanged("the tenant changed");
   }
   if (answer.status === 404) throw new NotFound("the server does not know it");
+  if (answer.status === 422) throw new BadQuestion("the server does not take this question");
   if (answer.status !== 200) throw new Error(`the server answered ${answer.status}`);
   // A page instead of data: something in front of MEHO asks for a sign-in.
   const type = answer.headers.get("Content-Type") || "";

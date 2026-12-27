@@ -8,7 +8,8 @@
   Everything is in the page as plain, escaped HTML. Without the script the
   cards stand in a grid and the links are a list with names. The script
   (topology-estate.js) places the cards, draws the lines and turns the list
-  into small labels on the lines. It creates no HTML from text.
+  into small labels on the lines. It opens a card too: it copies
+  #estate-node-template for each node and fills in text only.
 
   Nothing here changes data: no form, no drag, no delete.
 -#}
@@ -25,6 +26,16 @@
       {% endfor %}
     </ul>
   {% endif %}
+{%- endmacro %}
+
+{# What an open card holds. The script fills it. #}
+{% macro inside(name="", id="") -%}
+  <div class="estate-inside"{% if id %} id="{{ id }}"{% endif %} hidden>
+    <div class="estate-inside__status"></div>
+    <p class="estate-inside__links" hidden></p>
+    <svg class="estate-lines" aria-hidden="true"></svg>
+    <ul class="estate-nodes" aria-label="Inside {{ name }}"></ul>
+  </div>
 {%- endmacro %}
 
 {% block content %}
@@ -82,7 +93,11 @@
     {% endif %}
 
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <p id="estate-message" class="text-sm text-muted" role="status"></p>
+      <div class="flex flex-wrap items-center gap-3">
+        <p id="estate-message" class="text-sm text-muted" role="status"></p>
+        {# The script shows this when the map cannot be drawn. #}
+        <button type="button" id="estate-again" class="btn btn-sm" hidden>Draw the map again</button>
+      </div>
       {# The script shows these when the map is drawn. #}
       <div id="estate-zoom" class="join" role="group" aria-label="Zoom" hidden>
         <button type="button" class="btn btn-sm join-item" data-zoom="out" aria-label="Zoom out">&minus;</button>
@@ -98,47 +113,49 @@
           <ul class="estate-cards" aria-label="Targets">
             {% for card in page.cards %}
               <li class="estate-card" data-group="{{ card.id }}" data-state="{{ card.worst }}">
-                <div class="flex items-start gap-3">
-                  <span class="estate-card__icon">{{ icon(card.icon, class="size-5") }}</span>
-                  <div class="min-w-0 flex-1">
-                    <h2 class="estate-card__name">{{ card.name }}</h2>
-                    <p class="text-xs text-muted">{{ card.product }}{% if card.removed %} &middot; target deleted{% endif %}</p>
+                <div class="estate-head">
+                  <div class="flex items-start gap-3">
+                    <span class="estate-card__icon">{{ icon(card.icon, class="size-5") }}</span>
+                    <div class="min-w-0 flex-1">
+                      <h2 class="estate-card__name">{{ card.name }}</h2>
+                      <p class="text-xs text-muted">{{ card.product }}{% if card.removed %} &middot; target deleted{% endif %}</p>
+                    </div>
                   </div>
-                </div>
-                <p class="text-sm" data-test="count">
-                  <strong>{{ "{:,}".format(card.node_count) }}</strong> node{{ "" if card.node_count == 1 else "s" }}
-                  {%- if card.asset_count != card.node_count %}
-                    <span class="text-muted">({{ "{:,}".format(card.asset_count) }} asset{{ "" if card.asset_count == 1 else "s" }})</span>
-                  {%- endif %}
-                </p>
-                {{ pills(card.direct, "Health of " ~ card.name, "direct") }}
-                {{ pills(card.propagated, "Failures that reach " ~ card.name ~ " from other nodes", "propagated") }}
-                <p class="estate-note" data-test="freshness" data-state="{{ card.freshness.state }}">
-                  {{ icon("clock", class="size-3.5 shrink-0") }}
-                  {% if card.freshness_at %}
-                    <time datetime="{{ card.freshness_at.isoformat() }}" title="{{ card.freshness_at.strftime("%Y-%m-%d %H:%M UTC") }}">{{ card.freshness.text }}</time>
-                  {% else %}
-                    <span>{{ card.freshness.text }}</span>
+                  <p class="text-sm" data-test="count">
+                    <strong>{{ "{:,}".format(card.node_count) }}</strong> node{{ "" if card.node_count == 1 else "s" }}
+                    {%- if card.asset_count != card.node_count %}
+                      <span class="text-muted">({{ "{:,}".format(card.asset_count) }} asset{{ "" if card.asset_count == 1 else "s" }})</span>
+                    {%- endif %}
+                  </p>
+                  {{ pills(card.direct, "Health of " ~ card.name, "direct") }}
+                  {{ pills(card.propagated, "Failures that reach " ~ card.name ~ " from other nodes", "propagated") }}
+                  <p class="estate-note" data-test="freshness" data-state="{{ card.freshness.state }}">
+                    {{ icon("clock", class="size-3.5 shrink-0") }}
+                    {% if card.freshness_at %}
+                      <time datetime="{{ card.freshness_at.isoformat() }}" title="{{ card.freshness_at.strftime("%Y-%m-%d %H:%M UTC") }}">{{ card.freshness.text }}</time>
+                    {% else %}
+                      <span>{{ card.freshness.text }}</span>
+                    {% endif %}
+                  </p>
+                  <p class="estate-note" data-test="drift" data-state="{{ card.drift.state }}">
+                    {{ icon("activity", class="size-3.5 shrink-0") }}
+                    <span>{{ card.drift.text }}</span>
+                  </p>
+                  {% if card.node_count %}
+                    <button
+                      type="button"
+                      class="estate-expand"
+                      aria-expanded="false"
+                      aria-controls="estate-inside-{{ card.id }}"
+                      hidden
+                    >
+                      {{ icon("chevron-down", class="size-4 shrink-0") }}
+                      <span>Show what is inside</span>
+                      <span class="sr-only">{{ card.name }}</span>
+                    </button>
+                    {{ inside(card.name, "estate-inside-" ~ card.id) }}
                   {% endif %}
-                </p>
-                <p class="estate-note" data-test="drift" data-state="{{ card.drift.state }}">
-                  {{ icon("activity", class="size-3.5 shrink-0") }}
-                  <span>{{ card.drift.text }}</span>
-                </p>
-                {% if card.node_count %}
-                  <button
-                    type="button"
-                    class="estate-expand"
-                    aria-expanded="false"
-                    aria-controls="estate-inside-{{ card.id }}"
-                    hidden
-                  >
-                    {{ icon("chevron-down", class="size-4 shrink-0") }}
-                    <span>Show what is inside</span>
-                    <span class="sr-only">{{ card.name }}</span>
-                  </button>
-                  <div id="estate-inside-{{ card.id }}" class="estate-inside" hidden></div>
-                {% endif %}
+                </div>
               </li>
             {% endfor %}
           </ul>
@@ -156,6 +173,22 @@
           {% endif %}
         </div>
       </div>
+
+      <template id="estate-node-template">
+        <li class="estate-node">
+          <div class="estate-head">
+            <button type="button" class="estate-node__name"></button>
+            <p class="estate-node__kind"></p>
+            <p class="estate-node__note"></p>
+            <button type="button" class="estate-expand" aria-expanded="false">
+              {{ icon("chevron-down", class="size-4 shrink-0") }}
+              <span>Show <span class="estate-expand__count"></span> inside</span>
+              <span class="sr-only"></span>
+            </button>
+            {{ inside() }}
+          </div>
+        </li>
+      </template>
 
       <aside
         id="node-drawer"
@@ -175,5 +208,5 @@
 {% endblock %}
 
 {% block scripts %}
-  <script src="/ui/static/src/app/topology-estate.js" defer></script>
+  <script type="module" src="/ui/static/src/app/topology-estate.js"></script>
 {% endblock %}

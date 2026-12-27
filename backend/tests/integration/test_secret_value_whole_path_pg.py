@@ -452,7 +452,7 @@ async def test_mcp_call_operation_with_an_approved_plain_read_gives_no_value(
 
     result = answer["result"]
     assert result["isError"] is False, answer
-    content = result["structuredContent"]
+    content = json.loads(result["content"][0]["text"])
     assert content["status"] == "ok", answer
     assert content["result"] == {
         "data": {"password": SECRET_VALUE_PLACEHOLDER, "username": SECRET_VALUE_PLACEHOLDER},
@@ -475,7 +475,7 @@ async def test_mcp_call_operation_with_an_approved_request_is_refused(
 
     result = answer["result"]
     assert result["isError"] is True, answer
-    refusal = result["structuredContent"]
+    refusal = json.loads(result["content"][0]["text"])
     assert refusal["status"] == "denied", answer
     assert refusal["extras"]["error_code"] == "reveal_console_only", answer
     assert refusal["extras"]["approval_request_id"] == str(request_id), answer

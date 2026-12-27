@@ -3894,26 +3894,18 @@ read the would-be effect of, say, <code>msad.user.delete</code> or
 <code>guest.file.write</code> before you submit it. A destructive delete such as
 <code>windns.record.remove</code> is previewable too; the exact record set it
 would remove is enumerated when it parks for approval.</p>
-<p>A credential operation such as <code>msad.user.set-password</code> stays
-<code>unavailable</code>. So does <code>guest.program.run</code>.
-Because its <code>arguments</code> and <code>env</code> can carry a secret, it is treated as
-a credential-class write and does not synthesize a preview — the
-approver sees its redacted summary (program path, argument size,
-env-var names) at approval time instead.</p>
-<p>With the backplane switch <code>PREVIEW_TYPED_WRITES</code> on (off by default),
-every write previews, also one that runs without approval. A
-credential operation with its own safe preview gives a
-<code>preview_hash</code> and never copies the params. It shows the plan only
-when that preview builds one; otherwise <code>plan_shown</code> is <code>false</code>.
-Without its own safe preview, a destructive one shows the redacted
-params and a <code>preview_hash</code>; any other stays <code>unavailable</code>.
+<p>A credential operation with no safe preview of its own (such as
+<code>msad.user.set-password</code>) stays <code>unavailable</code>, unless it is destructive
+(in which case it shows redacted params and a <code>preview_hash</code>). Every
+other write previews, even one that runs without approval. A credential
+operation with its own safe preview gives a <code>preview_hash</code> and never
+copies the params, showing the plan only when that preview builds one
+(otherwise <code>plan_shown</code> is <code>false</code>).
 <code>guest.program.run</code> has its own safe preview in the VMware connector
-package. With the switch off (the default) it stays <code>unavailable</code>.
-With the switch on, <code>preview_operation</code> answers <code>ok</code> with a
-<code>preview_hash</code> and a plan. The plan names the VM, the program path,
-the size of the arguments and the names of the environment variables.
-It never shows an argument value or the value of an environment
-variable.</p>
+package: <code>preview_operation</code> answers <code>ok</code> with a <code>preview_hash</code> and a
+plan naming the VM, the program path, the size of the arguments, and
+the names of the environment variables, never showing any argument or
+environment variable value.</p>
 </div>
 <h2 id="safety-tiers-of-the-write-operations">Safety tiers of the write operations<a class="headerlink" href="#safety-tiers-of-the-write-operations" title="Permanent link">&para;</a></h2>
 <p>Every operation carries a <code>safety_level</code>, set when the connector is

@@ -5858,6 +5858,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Three switches are gone and their behaviour is now always on: <code>PREVIEW_TYPED_WRITES</code> (<code>preview_operation</code> always previews typed/composite writes that are not <code>safe</code>, including credential writes with their own safe preview and <code>targets.register</code>, and always shows effect sentences and <code>targets.update</code> change diffs), <code>KEYCLOAK_RIGHTS_CHANGE_CARDS</code> (<code>preview_operation</code>, <code>meho_approvals_get</code>, and <code>meho_approvals_list</code> always include the Keycloak rights-change cards, current-state blocks, and <code>grant</code> facts), and <code>SECRET_MOVE_LINUX_TARGET_CARD</code> (<code>preview_operation</code> and approval reads always show the <code>linux:</code> side target, host, and SSH port fields on <code>secret.move</code> and <code>secret.handoff.export</code>).</td>
+<td>Remove <code>PREVIEW_TYPED_WRITES</code>, <code>KEYCLOAK_RIGHTS_CHANGE_CARDS</code>, and <code>SECRET_MOVE_LINUX_TARGET_CARD</code> from <code>extraEnv</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>More probe texts name an address only by its host name. In <code>net.http_probe</code>, the <code>link</code> and <code>refresh</code> header values hold only the host name of each address (a <code>link</code> entry keeps its <code>rel</code>, a <code>refresh</code> value keeps its delay). The <code>reason</code> of a failed probe of a profiled connector, Harbor, Hetzner Robot and Google Cloud names only the host names when the answer was a redirect MEHO did not follow, or an error after a redirect it followed.</td>
 <td>None. A script that read the path of a <code>link</code> or <code>refresh</code> header from <code>net.http_probe</code> reads only the host name now.</td>
 </tr>

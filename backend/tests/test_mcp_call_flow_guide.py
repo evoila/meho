@@ -182,6 +182,9 @@ async def test_the_approval_step_says_a_reveal_call_is_refused() -> None:
     assert "gets the value" not in step
     assert "approval_request_id` to" not in step
     assert instructions.startswith(call_flow_guide(ALL_GUIDE_TOOLS))
-    # The tool has no input that fetches a value.
+    # Neither approval input on call_operation fetches a revealed secret value.
     call_tool = next(defn for defn in all_tools_for(operator) if defn.name == "call_operation")
-    assert "approval_request_id" not in call_tool.inputSchema["properties"]
+    for prop in ("approval_request_id", "run_approved_request"):
+        desc = call_tool.inputSchema["properties"][prop].get("description", "")
+        assert "secret value" not in desc.lower()
+        assert "reveal_secret" not in desc.lower()

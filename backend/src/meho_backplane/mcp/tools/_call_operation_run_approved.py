@@ -74,11 +74,9 @@ _PROPERTY: Final[dict[str, Any]] = {
 }
 
 _TOOL_TEXT: Final[str] = (
-    "\n\nSome operations give a field of their answer only to the caller; "
-    "while they wait for approval, it has "
-    "`extras.requester_runs_once: true`. The approval runs nothing. After it, "
-    "call again with `run_approved_request`: the request runs once and only "
-    "you get the answer."
+    "\n\nWhen an awaiting approval has `extras.requester_runs_once: true`, "
+    "approval runs nothing; call again with `run_approved_request` to run it "
+    "once for your answer."
 )
 
 

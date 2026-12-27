@@ -383,13 +383,14 @@ async def test_second_move_that_reads_a_deleted_secret_leaves_its_reuse_row_empt
 
 
 @pytest.mark.asyncio
-async def test_retry_of_a_move_with_the_same_key_and_the_switch_off_writes_no_reuse_row(
+async def test_retry_of_a_move_with_the_same_key_writes_a_reuse_row_with_switch_retired(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
     login = await _move_twice(monkeypatch, embedding, switch_on=None, key="made-up-key")
     (request_row,) = await _rows("approval.request")
+    (reuse_row,) = await _rows("approval.reuse")
     assert request_row.secret_read_as == login
-    assert await _rows("approval.reuse") == []
+    assert reuse_row.secret_read_as == login
 
 
 @pytest.mark.asyncio

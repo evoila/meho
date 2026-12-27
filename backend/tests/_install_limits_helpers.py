@@ -138,7 +138,8 @@ async def setup_ops(embedding: AsyncMock) -> None:
 
 def token(key: Any, *, sub: str = "admin-a", platform_admin: bool = True, **claims: Any) -> str:
     claims.setdefault("tenant_role", TenantRole.TENANT_ADMIN.value)
-    return mint_token(key, sub=sub, tenant_id=str(TENANT), platform_admin=platform_admin, **claims)
+    claims.setdefault("tenant_id", str(TENANT))
+    return mint_token(key, sub=sub, platform_admin=platform_admin, **claims)
 
 
 def post(client: TestClient, path: str, bearer: str, content: str, **params: str) -> Any:
@@ -169,16 +170,18 @@ async def console_approve(
     reason: str = "checked",
     signed_in_ago: int = 0,
     tenant_role: TenantRole = TenantRole.TENANT_ADMIN,
+    tenant_id: uuid.UUID = TENANT,
 ) -> Any:
     """Click Approve (or *action*) in the web console as *sub*, after a fresh console sign-in.
 
-    *tenant_role* is the role group of *sub* in the tenant.
+    *tenant_role* is the role group of *sub* in the tenant *tenant_id*.
     """
     signed_in = token(
         key,
         sub=sub,
         platform_admin=platform_admin,
         tenant_role=tenant_role.value,
+        tenant_id=str(tenant_id),
         extra_claims={
             "auth_time": int(time.time()) - signed_in_ago,
             "acr": "1",
@@ -190,7 +193,7 @@ async def console_approve(
         web = await create_session(
             session,
             operator_sub=sub,
-            tenant_id=TENANT,
+            tenant_id=tenant_id,
             access_token=signed_in,
             refresh_token="refresh-token",
             lifetime=timedelta(hours=1),

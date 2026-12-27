@@ -25,6 +25,7 @@ from meho_backplane.policy.approvals_part import not_readable_in
 from meho_backplane.policy.classification import Scope, entries_from_document
 from meho_backplane.policy.document import (
     GROUP_KINDS,
+    POLICY_PARTS,
     POLICY_VERSION,
     PolicyFile,
     canonical_sha256,
@@ -39,11 +40,11 @@ __all__ = [
     "same_meaning",
 ]
 
-#: The parts a stored policy can hold.
-_PARTS: Final[frozenset[str]] = frozenset(PolicyFile.model_fields) - {"policy"}
-
 #: The parts that are lists of entries, each read on its own.
 _LIST_PARTS: Final[frozenset[str]] = frozenset({"classifications", "routing", "bindings"})
+
+#: The part that belongs only to the policy of the other scope, also when it is empty.
+_FOREIGN_PART: Final[dict[Scope, str]] = {"install": "agents", "tenant": "limits"}
 
 #: Group kinds that an older version stored. A file cannot name them now, but
 #: MEHO knows them, so a stored entry with one is shown as written.
@@ -70,11 +71,12 @@ def reads_back(scope: Scope, stored: Any) -> bool:
     """True when MEHO reads every part of the *stored* policy of *scope*.
 
     The model of the file keeps a wrong agent rule as written, so the rules
-    are checked on their own. The install's policy never holds ``agents``.
+    are checked on their own. The install's policy never holds ``agents``,
+    and the policy of a tenant never holds ``limits``.
     """
     if not isinstance(stored, dict):
         return False
-    if scope == "install" and (not stored or "agents" in stored):
+    if _FOREIGN_PART[scope] in stored or (scope == "install" and not stored):
         return False
     try:
         model = PolicyFile.model_validate({"policy": POLICY_VERSION, **stored})
@@ -93,7 +95,7 @@ def readable_parts(scope: Scope, stored: Any) -> StoredParts:
         return StoredParts({}, "it", hides_rules=True)
     document: dict[str, Any] = {}
     places: list[str] = []
-    for key in sorted(_PARTS & stored.keys()):
+    for key in sorted(POLICY_PARTS & stored.keys()):
         value = stored[key]
         if key in _LIST_PARTS and isinstance(value, list):
             read = [_part_is_readable(scope, key, [_kinds_of_today(entry)]) for entry in value]
@@ -103,7 +105,7 @@ def readable_parts(scope: Scope, stored: Any) -> StoredParts:
             document[key] = value
         else:
             places.append(f"`{key}`")
-    unknown = bool(stored.keys() - _PARTS)
+    unknown = bool(stored.keys() - POLICY_PARTS)
     if unknown:
         places.insert(0, "a part with a name that MEHO does not know")
     hides_rules = unknown or "`limits`" in places or "`agents`" in places
@@ -129,7 +131,7 @@ def _kinds_of_today(entry: Any) -> Any:
 def _part_is_readable(scope: Scope, key: str, value: Any) -> bool:
     """True when MEHO reads the part *key* with *value* in a stored policy of *scope*."""
     part = {key: value}
-    if key == "agents" and (scope == "install" or not rules_are_readable(part)):
+    if key == _FOREIGN_PART[scope] or (key == "agents" and not rules_are_readable(part)):
         return False
     try:
         PolicyFile.model_validate({"policy": POLICY_VERSION, **part})

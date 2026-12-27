@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Iterator
@@ -24,12 +25,14 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy import validate as validate_module
+from meho_backplane.policy.approvals_part import PolicyApprovals
 from meho_backplane.policy.classification import (
     OpCoordinates,
     Taxonomy,
@@ -37,11 +40,16 @@ from meho_backplane.policy.classification import (
     taxonomy_from_documents,
 )
 from meho_backplane.policy.document import (
+    POLICY_PARTS,
+    PolicyFile,
+    PolicyTaxonomy,
     canonical_sha256,
     document_of,
     file_sha256,
+    normalise_document,
     parse_policy_file,
 )
+from meho_backplane.policy.limits import PolicyLimits
 from meho_backplane.policy.service import (
     KEEP_REVISIONS,
     NO_CHANGE,
@@ -50,6 +58,7 @@ from meho_backplane.policy.service import (
     apply_policy,
     build_plan,
     export_policy,
+    limits_sha256_of,
     list_history,
 )
 from meho_backplane.policy.store import load_classification
@@ -237,6 +246,69 @@ def test_each_value_that_is_not_a_mapping_has_its_own_sha() -> None:
     hashes = [canonical_sha256(value) for value in values]
     assert len(set(hashes)) == len(values)
     assert hashes == [canonical_sha256(value) for value in values]
+
+
+def test_each_mapping_with_a_damaged_empty_value_has_its_own_sha() -> None:
+    values: list[dict[str, Any]] = [
+        {},
+        {"unknown": None},
+        {"unknown": ""},
+        {"limits": []},
+        {"limits": ""},
+        {"limits": {"personal_agent": ""}},
+        {"limits": {"unknown": None}},
+        {"agents": {}},
+        {"approvals": ""},
+        {"approvals": {"levels": []}},
+        {"approvals": {"operations": {}}},
+        {"approvals": {"levels": {"dangerous": None}}},
+        {"approvals": {"levels": {"safe": None}}},
+        {"taxonomy": {"categories": None}},
+        {"taxonomy": {"categories": {"network": None}}},
+        {"classifications": None},
+        {"description": "Before"},
+        {"description": "Before", "classifications": None},
+        {"description": "Before", "unknown": []},
+    ]
+    assert len({canonical_sha256(value) for value in values}) == len(values)
+
+
+#: Each place of a stored policy that is a key of its own, as in the model of the file.
+_PLACES = [
+    *((key,) for key in sorted(POLICY_PARTS)),
+    *(("taxonomy", key) for key in PolicyTaxonomy.model_fields),
+    *(("limits", key) for key in PolicyLimits.model_fields),
+    *(("approvals", key) for key in PolicyApprovals.model_fields),
+]
+
+
+@pytest.mark.parametrize("empty", [None, "", [], {}], ids=["null", "text", "list", "map"])
+@pytest.mark.parametrize("place", _PLACES, ids=".".join)
+def test_an_empty_value_counts_only_where_the_file_may_not_hold_it(
+    place: tuple[str, ...], empty: Any
+) -> None:
+    """An empty value the file may hold keeps the hash of the meaning; any other is damage."""
+    document: dict[str, Any] = {place[-1]: empty}
+    if len(place) == 2:
+        document = {place[0]: document}
+    try:
+        PolicyFile.model_validate({"policy": "v1", **document})
+        hashed: dict[str, Any] = normalise_document(document)
+    except ValidationError:
+        hashed = document
+    text = json.dumps(hashed, sort_keys=True, separators=(",", ":"))
+    assert canonical_sha256(document) == file_sha256(text.encode())
+
+
+def test_the_hash_of_the_limits_tells_a_missing_part_from_a_damaged_one() -> None:
+    entry = {"match": {"op": "x"}, "category": "network"}
+    without = limits_sha256_of({"description": "Before"})
+    assert without == limits_sha256_of({"limits": None, "classifications": []})
+    assert without != limits_sha256_of({"description": "Before", "classifications": None})
+    assert without != limits_sha256_of({"limits": []})
+    assert limits_sha256_of({"classifications": [entry]}) == limits_sha256_of(
+        {"limits": {}, "classifications": [entry]}
+    )
 
 
 @pytest.mark.parametrize("categories", [7, True, "network", {"network": 1}])

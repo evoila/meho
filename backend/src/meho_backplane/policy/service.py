@@ -34,7 +34,7 @@ import copy
 import functools
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -218,10 +218,12 @@ def limits_sha256_of(install: Any) -> str:
     """The hash of the ``limits`` and ``classifications`` of the install's policy *install*.
 
     A stored value that is not a mapping has no parts: its hash is the one of the value.
+    A part that is not stored is left out, so it never looks like a stored ``null``.
     """
-    if not isinstance(install, dict):
+    if not isinstance(install, Mapping):
         return canonical_sha256(install)
-    return canonical_sha256({key: install.get(key) for key in ("limits", "classifications")})
+    parts = {key: install[key] for key in ("limits", "classifications") if key in install}
+    return canonical_sha256(parts)
 
 
 def _stored_name(scope: Scope, tenant_id: uuid.UUID | None) -> str:

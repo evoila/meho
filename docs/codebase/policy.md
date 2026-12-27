@@ -1194,7 +1194,8 @@ text as the import refusal. The entries are data: no call reads them
   own), so two different matches never share one line. `operations_changed` counts all operations whose values change.
   `based_on` is the SHA-256 of the meaning of the stored policy (key order,
   comments and empty keys do not count). A stored value that is not a
-  mapping has the SHA-256 of the value itself. It covers only the stored policy
+  mapping, or a mapping with an unknown key or an empty value of the wrong
+  type (`limits: []`), has the SHA-256 of the value itself. It covers only the stored policy
   of the import's own scope. A tenant import does not notice a change to
   the install's policy, or to the category and labels of a single
   operation (`operation_policy_override`), made after the plan. The run
@@ -1556,6 +1557,8 @@ or a mapping with parts MEHO cannot read. This is the repair that
 
 - The diff compares only with those. A warning names the other places, for
   example `classifications[3]`, and never a stored value or an unknown key.
+- `agents` in the policy of the install and `limits` in the policy of a tenant
+  count as not readable, also when the part is empty.
 - When the whole document, `limits`, `agents` or an unknown part cannot be
   read, `loosening` starts with `stored_rules_not_readable`: MEHO cannot tell
   everything that the file loosens. For `approvals` it holds

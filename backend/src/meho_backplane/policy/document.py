@@ -86,6 +86,7 @@ __all__ = [
     "BINDING_PRINCIPALS",
     "GROUP_KINDS",
     "MAX_POLICY_BYTES",
+    "POLICY_PARTS",
     "POLICY_VERSION",
     "RESERVED_KEYS",
     "ParsedPolicy",
@@ -495,6 +496,42 @@ def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+#: The parts a stored policy can hold.
+POLICY_PARTS: Final[frozenset[str]] = frozenset(PolicyFile.model_fields) - {"policy"}
+
+#: The empty values that MEHO reads at each place of a stored policy: the ones that
+#: the model of the file accepts there. An empty value anywhere else is damage.
+_READABLE_EMPTY: Final[dict[tuple[str, ...], tuple[Any, ...]]] = {
+    ("description",): (None, ""),
+    ("taxonomy",): (None, {}),
+    ("taxonomy", "default"): (None, ""),
+    ("taxonomy", "categories"): ([],),
+    ("classifications",): ([],),
+    ("routing",): ([],),
+    ("bindings",): ([],),
+    ("limits",): (None, {}),
+    ("limits", "personal_agent"): (None,),
+    ("limits", "service_agent"): (None,),
+    ("limits", "personal_agent_up_to"): (None,),
+    ("agents",): (None, []),
+    ("approvals",): (None, {}),
+    ("approvals", "levels"): (None, {}),
+    ("approvals", "operations"): (None, []),
+}
+
+
+def _empty_values_are_readable(document: dict[str, Any], place: tuple[str, ...] = ()) -> bool:
+    """True when each empty value that :func:`normalise_document` drops is one MEHO reads."""
+    for key, value in document.items():
+        here = (*place, key)
+        if value in (None, "", [], {}):
+            if value not in _READABLE_EMPTY.get(here, ()):
+                return False
+        elif isinstance(value, dict) and not _empty_values_are_readable(value, here):
+            return False
+    return True
+
+
 def canonical_sha256(document: Any) -> str:
     """The SHA-256 of *document*'s meaning.
 
@@ -508,12 +545,18 @@ def canonical_sha256(document: Any) -> str:
     the order of the ``approvals.operations`` entries: each names its own
     operation.
 
-    "No policy" is ``{}``. A stored value that is not a mapping (also JSON
-    ``null``) is no policy MEHO can read. Its hash is the one of the value as
-    stored, so it never equals the hash of a mapping, and a change of the
-    value changes the hash.
+    "No policy" is ``{}``. Some stored values are damage: one that is not a
+    mapping (also JSON ``null``), one with a key that is no part of a policy,
+    and one with an empty value of the wrong type, for example ``limits: []``.
+    The hash of such a value is the one of the value as stored. So it never
+    equals the hash of a policy that MEHO reads, and a change of the value
+    changes the hash.
     """
-    if not isinstance(document, dict):
+    if (
+        not isinstance(document, dict)
+        or not document.keys() <= POLICY_PARTS
+        or not _empty_values_are_readable(document)
+    ):
         return hashlib.sha256(_json(document).encode()).hexdigest()
     meaning = normalise_document(document)
     for key in ("classifications", "bindings", "agents"):

@@ -28,6 +28,7 @@ import respx
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
+from meho_backplane.connectors.policy.apply import PLAN_NOT_THE_SAME
 from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.service import INSTALL_POLICY_UNREADABLE, POLICY_CHANGED
 
@@ -57,6 +58,7 @@ from ._targets_helpers import (
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("switch_on")]
 
 _SCOPES = ("install", "tenant")
+_OTHER_TENANT = uuid.UUID("99999999-9999-4999-8999-999999999999")
 #: Each damaged value by scope. An empty mapping is no policy only for the install.
 _DAMAGED = [
     pytest.param(scope, value, id=f"{scope}-{name}")
@@ -197,6 +199,108 @@ async def test_an_import_does_not_run_after_the_damaged_value_changed(
     assert POLICY_CHANGED in clicked.text
     assert SECRET not in clicked.text
     assert await stored(_row(scope)) == now
+
+
+@pytest.mark.parametrize(
+    ("scope", "before", "now"),
+    [
+        ("install", {}, {"limits": []}),
+        ("tenant", {"limits": []}, {"agents": {}}),
+        ("tenant", {"approvals": {"levels": []}}, {"approvals": {"operations": {}}}),
+        *(
+            (scope, {"description": "Before"}, {"description": "Before", "classifications": None})
+            for scope in _SCOPES
+        ),
+    ],
+)
+async def test_an_import_does_not_run_after_only_an_empty_value_changed(
+    client: TestClient, embedding: AsyncMock, key: Any, scope: str, before: Any, now: Any
+) -> None:
+    await h.setup_ops(embedding)
+    await store(_row(scope), before)
+    asked = h.post(client, "import", _token(key, scope), REPAIR, scope=scope)
+    await store(_row(scope), now)
+    # Only a Platform Admin approves while the approvals part cannot be read.
+    clicked = await _approve(client, key, "install" if "approvals" in now else scope, asked)
+    assert POLICY_CHANGED in clicked.text
+    assert await stored(_row(scope)) == now
+
+
+@pytest.mark.parametrize(
+    ("now", "refusal"),
+    [({"agents": {}}, POLICY_CHANGED), ({"limits": {}}, PLAN_NOT_THE_SAME)],
+    ids=["wrong type", "part of the install"],
+)
+async def test_an_import_planned_without_a_policy_does_not_run_after_a_damaged_one_came(
+    client: TestClient, embedding: AsyncMock, key: Any, now: Any, refusal: str
+) -> None:
+    await h.setup_ops(embedding)
+    asked = h.post(client, "import", _token(key, "tenant"), REPAIR)
+    await store(h.TENANT, now)
+    clicked = await _approve(client, key, "tenant", asked)
+    assert refusal in clicked.text
+    assert await stored(h.TENANT) == now
+
+
+@pytest.mark.parametrize(
+    ("scope", "damaged"),
+    [("tenant", {"limits": {}}), ("tenant", {"limits": None}), ("install", {"agents": []})],
+)
+async def test_an_empty_part_of_the_other_scope_is_repaired(
+    client: TestClient, embedding: AsyncMock, key: Any, scope: str, damaged: Any
+) -> None:
+    """The part has no meaning, but it may not be there: an empty file still replaces it."""
+    await h.setup_ops(embedding)
+    await store(_row(scope), damaged)
+    token = _token(key, scope)
+    preview = h.post(client, "import", token, "policy: v1\n", scope=scope, preview="true")
+    plan = preview.json()
+    assert (plan["ok"], plan["no_change"]) == (True, False), plan
+    (warning,) = plan["warnings"]
+    assert f"MEHO cannot read `{next(iter(damaged))}`. The import replaces it." in warning
+    asked = h.post(client, "import", token, "policy: v1\n", scope=scope)
+    clicked = await _approve(client, key, scope, asked)
+    assert clicked.status_code == 200, clicked.text
+    assert await stored(_row(scope)) == {"classifications": []}
+
+
+async def test_the_repair_of_one_tenant_stays_in_that_tenant(
+    client: TestClient, embedding: AsyncMock, key: Any
+) -> None:
+    """An Admin of another tenant plans only the own policy, and cannot approve this repair."""
+    await h.setup_ops(embedding)
+    await store(h.TENANT, SECRET)
+    await store(_OTHER_TENANT, [SECRET])
+    other = _token(key, "tenant", sub="admin-other", tenant_id=str(_OTHER_TENANT))
+    asked = h.post(client, "import", _token(key, "tenant"), REPAIR)
+    assert asked.status_code == 202, asked.text
+    request_id = asked.json()["approval_request_id"]
+
+    # The preview of the other Admin is the plan of the other tenant.
+    preview = h.post(client, "import", other, REPAIR, preview="true")
+    assert preview.json()["based_on"] == canonical_sha256([SECRET])
+    assert str(h.TENANT) not in preview.text
+
+    # The other Admin does not see the request, and a click changes nothing.
+    listed = client.get("/api/v1/approvals", headers={"Authorization": f"Bearer {other}"})
+    assert listed.status_code == 200, listed.text
+    assert request_id not in listed.text
+    refused = await h.console_approve(
+        client,
+        key,
+        uuid.UUID(request_id),
+        sub="admin-other",
+        platform_admin=False,
+        tenant_id=_OTHER_TENANT,
+    )
+    assert refused.status_code == 404, refused.text
+    assert [str(row.id) for row in await h.pending_requests()] == [request_id]
+    assert await stored(h.TENANT) == SECRET
+
+    clicked = await _approve(client, key, "tenant", asked)
+    assert clicked.status_code == 200, clicked.text
+    assert await stored(h.TENANT) == REPAIRED
+    assert await stored(_OTHER_TENANT) == [SECRET]
 
 
 @pytest.mark.parametrize("damaged", [None, SECRET, {}], ids=["null", "text", "empty map"])

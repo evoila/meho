@@ -11,6 +11,7 @@
   into small labels on the lines. It opens a card too: it copies
   #estate-node-template for each node and fills in text only. The names of
   the cards and the links become buttons that show details in #node-drawer.
+  topology-estate-live.js keeps .estate-live of each card up to date.
 
   Nothing here changes data: no form, no drag, no delete.
 -#}
@@ -19,14 +20,13 @@
 
 {% block page_title %}Topology &middot; MEHO Operator Console{% endblock %}
 
+{# Always there, also when empty: the script fills it when the health changes. #}
 {% macro pills(items, label, kind) -%}
-  {% if items %}
-    <ul class="estate-pills" aria-label="{{ label }}" data-test="{{ kind }}">
-      {% for pill in items %}
-        <li class="estate-pill estate-pill--{{ kind }}" data-state="{{ pill.state }}">{{ pill.text }}</li>
-      {% endfor %}
-    </ul>
-  {% endif %}
+  <ul class="estate-pills" aria-label="{{ label }}" data-test="{{ kind }}"{% if not items %} hidden{% endif %}>
+    {%- for pill in items %}
+      <li class="estate-pill estate-pill--{{ kind }}" data-state="{{ pill.state }}">{{ pill.text }}</li>
+    {%- endfor %}
+  </ul>
 {%- endmacro %}
 
 {# What an open card holds. The script fills it. #}
@@ -93,30 +93,39 @@
       </p>
     {% endif %}
 
-    {# Works with the script only, so the script shows it. #}
-    <div id="estate-find" class="estate-find" role="search" hidden>
-      <label class="text-sm font-medium" for="estate-find-text">Find a node</label>
-      <div class="estate-find__field">
-        <input
-          type="search"
-          id="estate-find-text"
-          class="input input-sm w-full"
-          placeholder="Name, IP, MAC or id"
-          maxlength="255"
-          autocomplete="off"
-          spellcheck="false"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded="false"
-          aria-controls="estate-found-list"
-          aria-keyshortcuts="/"
-        />
-        <div class="estate-found" hidden>
-          <ul id="estate-found-list" role="listbox" aria-label="Nodes found"></ul>
-          <p class="estate-found__status" role="status"></p>
+    <div class="estate-bar">
+      {# Works with the script only, so the script shows it. #}
+      <div id="estate-find" class="estate-find" role="search" hidden>
+        <label class="text-sm font-medium" for="estate-find-text">Find a node</label>
+        <div class="estate-find__field">
+          <input
+            type="search"
+            id="estate-find-text"
+            class="input input-sm w-full"
+            placeholder="Name, IP, MAC or id"
+            maxlength="255"
+            autocomplete="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+            aria-controls="estate-found-list"
+            aria-keyshortcuts="/"
+          />
+          <div class="estate-found" hidden>
+            <ul id="estate-found-list" role="listbox" aria-label="Nodes found"></ul>
+            <p class="estate-found__status" role="status"></p>
+          </div>
+        </div>
+        <span class="text-xs text-muted">Press <kbd class="kbd kbd-xs">/</kbd> to search.</span>
+      </div>
+      {# The map never adds, moves or removes a card by itself. #}
+      <div id="estate-changed" role="status" aria-live="polite">
+        <div class="estate-changed" hidden>
+          <span>The estate changed after this map was drawn.</span>
+          <button type="button" id="estate-apply" class="btn btn-sm btn-primary">Apply changes</button>
         </div>
       </div>
-      <span class="text-xs text-muted">Press <kbd class="kbd kbd-xs">/</kbd> to search.</span>
     </div>
     <template id="estate-found-template">
       <li class="estate-found__row" role="option" aria-selected="false">
@@ -126,8 +135,15 @@
     </template>
     <p id="estate-pick-message" class="estate-pick-message" role="status"></p>
 
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-3">
+    <div class="estate-bar">
+      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+        {# How old the health on the map is. The script shows one of these two.
+           The first changes all the time, so a screen reader does not say it. #}
+        <p id="estate-health" class="text-sm text-muted" hidden>
+          Health from <time datetime="{{ page.as_of.isoformat() }}"></time>.
+          MEHO checks it every {{ check_seconds }} seconds.
+        </p>
+        <div id="estate-health-problem" class="estate-health-problem" role="status"></div>
         <p id="estate-message" class="text-sm text-muted" role="status"></p>
         {# The script shows this when the map cannot be drawn. #}
         <button type="button" id="estate-again" class="btn btn-sm" hidden>Draw the map again</button>
@@ -142,7 +158,7 @@
 
     <div class="estate-split">
       <div id="estate-view" class="estate-view" role="region" aria-label="Estate map">
-        <div id="estate-canvas" class="estate-canvas"{% if page.paged %} data-paged{% endif %}>
+        <div id="estate-canvas" class="estate-canvas" data-structure="{{ page.structure }}" data-check-seconds="{{ check_seconds }}"{% if page.paged %} data-paged{% endif %}>
           <ul class="estate-cards" aria-label="Targets">
             {% for card in page.cards %}
               <li class="estate-card" data-group="{{ card.id }}"{% if card.node_id %} data-node="{{ card.node_id }}"{% endif %} data-state="{{ card.worst }}">
@@ -160,16 +176,18 @@
                       <span class="text-muted">({{ "{:,}".format(card.asset_count) }} asset{{ "" if card.asset_count == 1 else "s" }})</span>
                     {%- endif %}
                   </p>
-                  {{ pills(card.direct, "Health of " ~ card.name, "direct") }}
-                  {{ pills(card.propagated, "Failures that reach " ~ card.name ~ " from other nodes", "propagated") }}
-                  <p class="estate-note" data-test="freshness" data-state="{{ card.freshness.state }}">
-                    {{ icon("clock", class="size-3.5 shrink-0") }}
-                    {% if card.freshness_at %}
-                      <time datetime="{{ card.freshness_at.isoformat() }}" title="{{ card.freshness_at.strftime("%Y-%m-%d %H:%M UTC") }}">{{ card.freshness.text }}</time>
-                    {% else %}
-                      <span>{{ card.freshness.text }}</span>
-                    {% endif %}
-                  </p>
+                  <div class="estate-live">
+                    {{ pills(card.direct, "Health of " ~ card.name, "direct") }}
+                    {{ pills(card.propagated, "Failures that reach " ~ card.name ~ " from other nodes", "propagated") }}
+                    <p class="estate-note" data-test="freshness" data-state="{{ card.freshness.state }}">
+                      {{ icon("clock", class="size-3.5 shrink-0") }}
+                      {% if card.freshness_at %}
+                        <time datetime="{{ card.freshness_at.isoformat() }}" title="{{ card.freshness_at.strftime("%Y-%m-%d %H:%M UTC") }}">{{ card.freshness.text }}</time>
+                      {% else %}
+                        <span>{{ card.freshness.text }}</span>
+                      {% endif %}
+                    </p>
+                  </div>
                   <p class="estate-note" data-test="drift" data-state="{{ card.drift.state }}">
                     {{ icon("activity", class="size-3.5 shrink-0") }}
                     <span>{{ card.drift.text }}</span>
@@ -214,6 +232,11 @@
             <button type="button" class="estate-node__name"></button>
             <p class="estate-node__kind"></p>
             <p class="estate-node__note"></p>
+            <div class="estate-live">
+              <p class="estate-node__health" data-state="unknown">Health not read yet</p>
+              <p class="estate-node__impact" hidden></p>
+              <p class="estate-node__seen" hidden>Not seen lately</p>
+            </div>
             <button type="button" class="estate-expand" aria-expanded="false">
               {{ icon("chevron-down", class="size-4 shrink-0") }}
               <span>Show <span class="estate-expand__count"></span> inside</span>

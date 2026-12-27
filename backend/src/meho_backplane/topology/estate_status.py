@@ -185,6 +185,10 @@ class TopologyStatus(_Answer):
     missing_nodes: list[uuid.UUID] = Field(
         description="Asked for, but not a live node of this tenant."
     )
+    structure: str | None = Field(
+        default=None,
+        description="Changes when a target, a node or a link comes or goes. Null when not asked.",
+    )
 
 
 @dataclass(frozen=True, slots=True)

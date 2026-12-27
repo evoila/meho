@@ -13,6 +13,8 @@
 //     the links behind a line. topology-estate-details.js fills the panel;
 //   * opens the branch down to a node that the person searched, or that the
 //     address names (?selected=). Back and Forward follow the address;
+//   * keeps the health on the cards up to date (topology-estate-live.js), and
+//     draws the map again when the person presses "Apply changes";
 //   * zooms. Moving around is the browser's own scrolling, so the keyboard
 //     and touch work without code here.
 //
@@ -21,6 +23,7 @@
 
 import { closeDetails, loadDetails, sayInDetails } from "./topology-estate-details.js";
 import { setUpFind } from "./topology-estate-find.js";
+import { LIVE_ROOM, startLive } from "./topology-estate-live.js";
 import { NotFound, readJson } from "./topology-estate-read.js";
 import { askWorker, stopWorker } from "./topology-estate-worker.js";
 
@@ -72,6 +75,7 @@ function start() {
   // Fixed now: the details panel makes the map narrower later, and that must
   // not move the cards.
   const mapRatio = view.clientWidth / Math.max(window.innerHeight * 0.7, 1);
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
 
   // What the details panel shows: the id of a node or of a target without a
   // node, or the query for the links of a line.
@@ -100,6 +104,8 @@ function start() {
       asks, // the name of the id in a request for what is inside
       parent,
       head: element.querySelector(".estate-head"),
+      live: element.querySelector(".estate-live"),
+      checked: false, // its health was read
       toggle: element.querySelector(".estate-expand"),
       visit: null, // set while the box is open; a new one each time
       children: new Map(),
@@ -112,9 +118,10 @@ function start() {
       reading: null, // ends when that page is there
     };
     // The free space of a card works like its name.
-    box.head.addEventListener("click", (event) => {
+    element.addEventListener("click", (event) => {
       const on = event.target;
-      if (on.closest(".estate-card, .estate-node") === element && !on.closest("button")) pick(box);
+      if (on.closest("button, .estate-line")) return;
+      if (on.closest(".estate-card, .estate-node") === element) pick(box);
     });
     if (box.toggle) {
       box.inside = element.querySelector(".estate-inside");
@@ -249,6 +256,7 @@ function start() {
     for (const [id, node] of others) box.others.set(id, node);
     box.edgesCut ||= page.edges_complete !== true;
     box.list.append(...added.map((child) => child.element));
+    live.lookAtNew();
     return added;
   }
 
@@ -427,7 +435,14 @@ function start() {
     // inside the card or on what was open before.
     box.border = { x: element.clientLeft, y: element.clientTop };
     const width = head.offsetWidth + element.offsetWidth - element.clientWidth;
-    const height = head.offsetHeight + element.offsetHeight - element.clientHeight;
+    // The health changes later and can then need more lines. The room for them
+    // is there from the start, so no card moves or covers another one.
+    const longest = LIVE_ROOM[box.parent ? "node" : "target"] * rem;
+    const height =
+      head.offsetHeight +
+      Math.max(0, longest - box.live.offsetHeight) +
+      element.offsetHeight -
+      element.clientHeight;
     const node = { id: box.id, width, height };
     if (!box.children.size) return node;
     return {
@@ -538,7 +553,8 @@ function start() {
       putAt(box.element, place, border);
       const full = box.children.size > 0;
       box.element.style.width = full ? `${place.width}px` : "";
-      box.element.style.height = full ? `${place.height}px` : "";
+      // Also when it is closed: the lines end where the layout sees its edge.
+      box.element.style.height = `${place.height}px`;
       if (!full) continue;
       drawBoxes(box.children.values(), place, box.border);
       drawLines(box.lines, place.edges || [], box.drawn.map(lineBetweenCards), box.border);
@@ -874,8 +890,58 @@ function start() {
     window.mehoTopology.syncViewLinks();
   });
 
+  // ---- "Apply changes" --------------------------------------------------
+
+  // Loads the page again. The address keeps what is selected and the filters.
+  // What it does not have goes along in the state of the browser history.
+  document.getElementById("estate-apply").addEventListener("click", () => {
+    const open = [];
+    const visit = (box) => {
+      if (!box.visit) return;
+      open.push([box.id, box.children.size]);
+      box.children.forEach(visit);
+    };
+    targets.forEach(visit);
+    const map = { open, zoom, left: view.scrollLeft, top: view.scrollTop };
+    window.history.replaceState({ ...window.history.state, map }, "");
+    window.location.reload();
+  });
+
+  // Gives what "Apply changes" kept, once.
+  function takeKept() {
+    const { map = null, links = null } = window.history.state || {};
+    if (map) window.history.replaceState(links && { links }, "");
+    return map;
+  }
+
+  // Opens the cards that were open, with as many nodes as they had. A card
+  // that is gone is left out. Stops when the person does something else.
+  async function reopen({ open: wasOpen, zoom: before, left, top }) {
+    setZoom(before);
+    for (const [id, count] of wasOpen) {
+      const box = targets.find((target) => target.id === id) || shown.get(id);
+      if (!box?.toggle || box.visit) continue;
+      open(box);
+      const { visit } = box;
+      await box.reading;
+      while (turn === 0 && box.visit === visit && box.children.size < count && !box.failure) {
+        if (!box.page?.next_cursor) break;
+        box.reading = addPage(box, box.page.next_cursor);
+        await box.reading;
+      }
+      if (turn !== 0) return;
+    }
+    await layOut();
+    if (turn !== 0) return;
+    view.scrollTo(left, top);
+    view.focus({ preventScroll: true });
+  }
+
+  const live = startLive({ canvas, targets, shown, view });
+  const kept = takeKept();
   find.setText(new URL(window.location.href).searchParams.get("q") || "");
-  layOut().then(() => {
+  layOut().then(async () => {
+    if (kept && !failed) await reopen(kept);
     const { searchParams } = new URL(window.location.href);
     if (turn === 0 && (searchParams.has("selected") || window.history.state?.links)) {
       followAddress();

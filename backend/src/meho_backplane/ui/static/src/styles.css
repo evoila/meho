@@ -655,6 +655,17 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   color: var(--color-primary);
 }
 
+/* What changes on a card while the page is open. The map keeps room for it. */
+.estate-live {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.estate-node .estate-live {
+  gap: 0;
+}
+
 /* A very long name wraps; it never widens the card. */
 .estate-card__name {
   font-weight: 600;
@@ -760,9 +771,56 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
 }
 
 .estate-node__kind,
-.estate-node__note {
+.estate-node__note,
+.estate-live p {
   font-size: 0.75rem;
   color: var(--meho-text-muted);
+}
+
+.estate-node__health[data-state="critical"] { color: var(--meho-error-text); font-weight: 600; }
+.estate-node__health[data-state="warning"] { color: var(--meho-warning-text); font-weight: 600; }
+.estate-node__health[data-state="healthy"] { color: var(--meho-success-text); }
+
+/* MEHO cannot say how things are now. So no card has the colour of a health
+   that may be over; the words and the message above the map stay. */
+.estate-canvas[data-health="old"] .estate-card { border-inline-start-color: var(--meho-text-subtle); }
+
+.estate-canvas[data-health="old"] :is(.estate-pill, .estate-live p) {
+  color: var(--meho-text-muted);
+}
+
+/* The two rows above the map: the search with "Apply changes", and how old the
+   health is with the zoom. As high as a button, so the map does not move when
+   one comes. */
+.estate-bar {
+  min-height: 2rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.estate-health-problem {
+  font-size: 0.875rem;
+  color: var(--meho-warning-text);
+}
+
+.estate-health-problem:empty {
+  display: none;
+}
+
+.estate-health-problem :is(a, button) {
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.estate-changed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
 }
 
 /* Without the map an open card is a list that scrolls. */
@@ -809,6 +867,7 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
 /* ---- the search box ---- */
 
 .estate-find {
+  flex: 1 1 24rem;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

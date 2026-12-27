@@ -227,6 +227,12 @@ close a card to make room. Nothing on the map can be moved or deleted.
   keyboard, use Tab to go to a card or a line and press Enter.
 - **Search:** press `/` and type a name, an IP address, a MAC address or an id.
   Pick a match, and MEHO opens the cards down to it.
+- **Health:** the health on the cards updates by itself every 30 seconds while
+  you look at the page. Nothing moves. When MEHO cannot read the health, the
+  cards lose their colours and a message says how old it is.
+- **Apply changes:** when targets, nodes or links came or went, MEHO tells you
+  above the map. The map stays as it is until you press **Apply changes**. Your
+  open cards, your selection and the zoom stay.
 - **Share:** the address of the page has the selected node. Send it to a
   colleague, and the same node opens for them, if they may see it. **Back** and
   **Forward** in the browser work too.

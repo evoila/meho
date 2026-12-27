@@ -33,6 +33,7 @@ from meho_backplane.db.models import (
     TenantPolicy,
 )
 from meho_backplane.policy.document import canonical_sha256
+from meho_backplane.policy.service import INSTALL_POLICY_UNREADABLE
 from meho_backplane.policy.tenant_edit import (
     CHANGED_SINCE_PAGE,
     NO_SUCH_RULE,
@@ -46,6 +47,7 @@ from meho_backplane.policy.tenant_edit import (
     without_operation,
     without_rule,
 )
+from meho_backplane.ui.routes.policy.tenant_edit import _UNKNOWN_OPERATION
 from tests import _install_limits_helpers as h
 from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the autouse fixture applies by import
     _OP_OPERATOR,
@@ -60,6 +62,7 @@ from tests.test_ui_policy_editor import (
     _hidden,
     _run,
     _store_tenant_policy,
+    _upload,
 )
 from tests.test_ui_policy_install_limits import _change_install, _stored
 from tests.test_ui_policy_loosening import _change_policy, _import
@@ -174,6 +177,33 @@ def _document() -> dict[str, Any]:
 
 def _without(document: dict[str, Any], key: str) -> dict[str, Any]:
     return {name: part for name, part in document.items() if name != key}
+
+
+def _seed_own_operations() -> None:
+    """One operation that only tenant A has, ``GET:/mine``, and one of tenant B, ``GET:/theirs``."""
+
+    async def _seed() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            for tenant, impl in ((_TENANT_A, "mine"), (_TENANT_B, "theirs")):
+                session.add(
+                    EndpointDescriptor(
+                        tenant_id=tenant,
+                        product=impl,
+                        version="1",
+                        impl_id=impl,
+                        op_id=f"GET:/{impl}",
+                        source_kind="ingested",
+                        method="GET",
+                        path=f"/{impl}",
+                        summary="made up",
+                        description="made up",
+                        parameter_schema={},
+                        safety_level="safe",
+                        is_enabled=True,
+                    )
+                )
+
+    _run(_seed())
 
 
 # --- From the form to the stored policy ----------------------------------------------------
@@ -548,6 +578,8 @@ def test_with_no_fresh_sign_in_nothing_is_asked(monkeypatch: pytest.MonkeyPatch)
         (_APPROVALS, {"action": "levels", "safe": ""}, "The form is not complete"),
         (_APPROVALS, {**_OPERATION, "op_id": _SECRET}, "no operation with this id"),
         (_APPROVALS, {**_OPERATION, "approver": "Reader"}, "Choose who approves"),
+        (_APPROVALS, {**_OPERATION, "preview": _SECRET}, "The form is not complete"),
+        (_APPROVALS, {**_OPERATION, "preview": ["yes", "yes"]}, "The form is not complete"),
         (_APPROVALS, {"action": "remove_operation", "op_id": _SECRET}, "has no such rule"),
         (_APPROVALS, {}, "The form is not complete"),
     ],
@@ -582,24 +614,6 @@ def test_the_picker_offers_the_connectors_of_this_tenant_that_are_on(
 
     async def _seed() -> None:
         async with get_sessionmaker()() as session, session.begin():
-            for tenant, impl in ((_TENANT_A, "mine"), (_TENANT_B, "theirs")):
-                session.add(
-                    EndpointDescriptor(
-                        tenant_id=tenant,
-                        product=impl,
-                        version="1",
-                        impl_id=impl,
-                        op_id=f"GET:/{impl}",
-                        source_kind="ingested",
-                        method="GET",
-                        path=f"/{impl}",
-                        summary="made up",
-                        description="made up",
-                        parameter_schema={},
-                        safety_level="safe",
-                        is_enabled=True,
-                    )
-                )
             for op_id in ("inslim.vm.list", "inslim.vm.restart"):
                 session.add(
                     TenantOperationSetting(
@@ -614,6 +628,7 @@ def test_the_picker_offers_the_connectors_of_this_tenant_that_are_on(
                     )
                 )
 
+    _seed_own_operations()
     _run(_seed())
     _store_tenant_policy(_TENANT_A, _FULL)
     change = {**_RULE_ADD, "action": "change", "rule": "helper", "name": "helper"}
@@ -632,6 +647,33 @@ def test_the_picker_offers_the_connectors_of_this_tenant_that_are_on(
     for refused in (add_off, add_theirs):
         assert "Choose the connectors from the list" in refused
     assert "data-policy-file-import" in keep
+
+
+def test_an_operation_of_another_tenant_is_unknown_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_own_operations()
+    _store_tenant_policy(_TENANT_A, _FULL)
+    with _admin(monkeypatch) as (client, csrf):
+        mine, theirs = (
+            _post(client, csrf, _APPROVALS, {**_OPERATION, "op_id": op_id, **_based_on()})
+            for op_id in ("GET:/mine", "GET:/theirs")
+        )
+    assert "data-policy-file-import" in mine, mine
+    assert _UNKNOWN_OPERATION in theirs, theirs
+    assert "data-policy-file-import" not in theirs and "GET:/theirs" not in theirs
+    assert _approval_requests() == []
+
+
+def test_a_rule_that_loses_its_last_connector_never_becomes_a_rule_for_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_tenant_policy(_TENANT_A, _FULL)
+    change = {**_RULE_ADD, "action": "change", "rule": "helper", "name": "helper", "connectors": []}
+    with _admin(monkeypatch) as (client, csrf):
+        answer = _post(client, csrf, _RULE, {**change, **_based_on()})
+    assert "Choose at least one connector" in answer, answer
+    assert "data-policy-file-import" not in answer
+    assert _approval_requests() == []
+    assert _document() == _FULL
 
 
 @pytest.mark.parametrize("name", _UNREADABLE)
@@ -676,13 +718,28 @@ def test_an_unreadable_policy_stays_as_stored_and_leaks_nothing(
     )
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {**_INSTALL, "approvals": {"levels": {"dangerous": _SECRET}}},
+        {**_INSTALL, "zzunknown": _SECRET},
+        None,
+        False,
+        0,
+        [],
+        _SECRET,
+        [_SECRET],
+    ],
+    ids=["approvals", "unknown part", "null", "false", "zero", "list", "text", "list of text"],
+)
 def test_unreadable_approvals_of_the_install_offer_no_form_and_no_change(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stored: Any
 ) -> None:
     """MEHO does not know who approves, so it never shows the default role."""
-    _change_install({**_INSTALL, "approvals": {"levels": {"dangerous": _SECRET}}})
-    with _admin(monkeypatch) as (client, csrf):
-        page = client.get("/ui/policy").text
+    _change_install(stored)
+    caplog.set_level(logging.DEBUG)
+    with _admin(monkeypatch) as (client, csrf), capture_logs() as logs:
+        page = client.get("/ui/policy")
         answers = [
             _post(client, csrf, path, {**fields, **_based_on({})})
             for path, fields in (
@@ -691,13 +748,29 @@ def test_unreadable_approvals_of_the_install_offer_no_form_and_no_change(
                 (_RULE, _RULE_ADD),
             )
         ]
-    assert "MEHO cannot read the stored approvals of the install" in page
-    assert _APPROVALS not in page
-    assert "Operator or higher" not in page
+        file = client.post(
+            "/ui/policy/file/preview",
+            headers=_edit_headers(csrf),
+            **_upload("policy: v1\nclassifications: []\ndescription: made up\n"),
+        )
+    assert page.status_code == 200, page.text
+    assert "MEHO cannot read the whole stored policy of the install" in page.text
+    assert _APPROVALS not in page.text
+    assert "Operator or higher" not in page.text
     for answer in answers:
-        assert "data-policy-file-mistake" in answer
+        assert INSTALL_POLICY_UNREADABLE in answer
         assert "data-policy-file-import" not in answer
-    assert _SECRET not in "".join((page, *answers))
+    assert file.status_code == 200, file.text
+    if not isinstance(stored, dict):
+        # Also a whole file is refused, not checked against the defaults.
+        assert INSTALL_POLICY_UNREADABLE in file.text
+        assert "data-policy-file-import" not in file.text
+    assert _approval_requests() == []
+    assert _stored(TenantPolicy, _TENANT_A) == []
+    audit = [row.payload for row in _stored(AuditLog, _TENANT_A)]
+    assert _SECRET not in "".join(
+        (page.text, file.text, *answers, repr(logs), caplog.text, repr(audit))
+    )
 
 
 # --- The page, and the change itself --------------------------------------------------------

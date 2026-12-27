@@ -10,8 +10,10 @@ one part and plans the import of the whole policy
 stays as stored. Nothing is written here: the file goes through
 ``policy.apply``, with every check of an imported file.
 
-Nothing is planned when the stored policy cannot be read in full
-(:class:`TenantPolicyNotReadableError`), or when it is no longer the one the
+Nothing is planned when the stored policy of the tenant
+(:class:`TenantPolicyNotReadableError`) or of the install
+(:data:`~meho_backplane.policy.service.INSTALL_POLICY_UNREADABLE`) cannot be
+read in full, or when it is no longer the one the
 person had on the page (:data:`CHANGED_SINCE_PAGE`). No refusal here repeats
 a value that the person sent.
 """
@@ -37,7 +39,12 @@ from meho_backplane.operations._lookup import (
 from meho_backplane.policy.agent_rules import PolicyAgentRule, rules_are_readable
 from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.named_actions import NAMED_ACTIONS
-from meho_backplane.policy.service import PolicyPlan, _stored_row
+from meho_backplane.policy.service import (
+    INSTALL_POLICY_UNREADABLE,
+    PolicyPlan,
+    _stored_document,
+    _stored_row,
+)
 from meho_backplane.policy.stored_edit import plan_document, reads_back
 
 __all__ = [
@@ -250,8 +257,11 @@ async def plan_edit(
 
     *based_on* is the hash of the stored policy that the person's page
     showed. Raises :class:`PolicyEditError` when it is not the one of now, when the
-    change cannot be made, or when the stored policy cannot be read in full.
+    change cannot be made, or when the stored policy of the tenant or of the
+    install cannot be read in full.
     """
+    if not reads_back("install", await _stored_document(session, "install", None)):
+        raise PolicyEditError(INSTALL_POLICY_UNREADABLE)
     stored = await stored_tenant_document(session, tenant_id)
     if canonical_sha256(stored) != based_on:
         raise PolicyEditError(CHANGED_SINCE_PAGE)

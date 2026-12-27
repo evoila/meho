@@ -28,7 +28,7 @@
     * ``tenant_based_on`` -- str: the hash of the stored policy that the page shows.
     * ``approver_choices`` -- list[dict]: for each risk level ``lowest`` (who approves
                   with no rule here), the stricter ``roles``, and the ``chosen`` one. Empty when the
-                  install's part cannot be read.
+                  install's stored policy cannot be read in full.
     * ``approver_roles`` -- the roles that can approve an operation.
     * ``operation_rules`` -- list[dict]: the ``approvals.operations`` of the tenant's file.
     * ``agent_rules`` -- list[AgentRule]: the rules of the tenant's file.

@@ -1422,9 +1422,13 @@ the same fresh sign-in, and the same approval.
   (`readable_tenant_document`, with `reads_back` in `policy/stored_edit.py`,
   which the form of the outer limits uses too). The page then shows the
   reason in place of the forms, and each route answers with that reason.
-- When the approvals part of the install cannot be read, MEHO does not know
-  who approves. The page says so and offers no form for the approvals
-  (`approver_choices` is empty), and each preview is a mistake.
+- When the stored policy of the install cannot be read in full, MEHO does not
+  know who approves. The page says so and offers no form for the approvals
+  (`approver_choices` is empty), and `plan_edit` refuses each preview. When
+  that stored policy is not a map at all (for example `null` or a text),
+  `build_plan` refuses every file of a tenant too
+  (`INSTALL_POLICY_UNREADABLE`). It never counts as "no rules". An install
+  with no stored policy is not such a case: the shipped file counts.
 - The file that MEHO writes has no comments and no `risk_levels` part. The
   comments of an older file stay in the history.
 - A refusal of these routes repeats no value that the person sent.

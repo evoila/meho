@@ -34,7 +34,7 @@ import copy
 import functools
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -85,6 +85,7 @@ from meho_backplane.policy.validate import (
 )
 
 __all__ = [
+    "INSTALL_POLICY_UNREADABLE",
     "KEEP_REVISIONS",
     "NO_CHANGE",
     "POLICY_CHANGED",
@@ -109,6 +110,13 @@ NO_CHANGE: Final[str] = "No change."
 #: Why an approved import did not run: the stored policy moved after the plan.
 POLICY_CHANGED: Final[str] = (
     "The policy changed after this import was planned. Run the preview again."
+)
+
+#: Why nothing is planned for a tenant while the install's stored policy cannot be read.
+INSTALL_POLICY_UNREADABLE: Final[str] = (
+    "MEHO cannot read the stored policy of the install, so it cannot tell what the policy of "
+    "a tenant may change. Nothing changed. A Platform Admin must import a readable policy file "
+    "for the install first."
 )
 
 #: How many imported files MEHO keeps per tenant (and for the install).
@@ -514,6 +522,10 @@ async def _build_plan_now(
     other: list[ClassificationEntry] = []
     if scope == "tenant":
         install_document = await _stored_document(session, "install", None)
+        # A stored value that is not a map says nothing. It never counts as "no rules".
+        if not isinstance(install_document, Mapping):
+            plan.mistakes = [INSTALL_POLICY_UNREADABLE, *part_mistakes]
+            return plan
         if tenant_id is not None:
             other = await _override_entries_for(session, tenant_id)
     ops = await load_known_ops(session, scope=scope, tenant_id=tenant_id)

@@ -25,6 +25,7 @@ everyone else gets 403.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import partial
 from typing import Any, Final
 
@@ -44,6 +45,7 @@ from meho_backplane.policy.approvals_part import (
 )
 from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.limits import LIMIT_LEVELS
+from meho_backplane.policy.stored_edit import reads_back
 from meho_backplane.policy.tenant_edit import (
     NO_SUCH_RULE,
     Change,
@@ -218,12 +220,12 @@ def approver_choices(
 
     A stored role that is no longer stricter than the install stays in the
     list, so the form always shows what is stored. The answer is empty when
-    MEHO cannot read the approvals part of the install: it then does not know
+    MEHO cannot read the whole policy of the install: it then does not know
     who approves, and the page says so and offers no form.
     """
-    install = stricter_approvals(install_document, None)
-    if install.not_readable:
+    if not isinstance(install_document, Mapping) or not reads_back("install", install_document):
         return []
+    install = stricter_approvals(install_document, None)
     stored = (tenant_document.get("approvals") or {}).get("levels") or {}
     choices = []
     for level in LEVELS:
@@ -256,10 +258,13 @@ async def _approvals_change(form: FormData, operator: Operator) -> Change:
     approver = _one(form, "approver")
     if approver not in APPROVER_ROLES:
         raise PolicyEditError(_CHOOSE_APPROVER)
+    preview = _all(form, "preview")
+    if preview not in ([], ["yes"]):
+        raise PolicyEditError(_FILL_IN)
     async with get_sessionmaker()() as session:
         if not await knows_operation(session, operator.tenant_id, op_id):
             raise PolicyEditError(_UNKNOWN_OPERATION)
-    entry = {"op_id": op_id, "approver": approver, "preview": _all(form, "preview") == ["yes"]}
+    entry = {"op_id": op_id, "approver": approver, "preview": preview == ["yes"]}
     return partial(with_operation, entry=entry)
 
 

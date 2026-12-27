@@ -154,7 +154,7 @@ function start() {
     name.addEventListener("click", () => openDetails(node.id, element));
     element.querySelector(".estate-node__kind").textContent = node.kind;
     const note = element.querySelector(".estate-node__note");
-    note.textContent = PARENT_NOTES[node.parent_state] ?? "Its place is not known";
+    note.textContent = Object.hasOwn(PARENT_NOTES, node.parent_state) ? PARENT_NOTES[node.parent_state] : "Its place is not known";
     note.hidden = !note.textContent;
     const toggle = element.querySelector(".estate-expand");
     const inside = element.querySelector(".estate-inside");
@@ -177,13 +177,21 @@ function start() {
     if (cursor) query.set("cursor", cursor);
     // With this header an ended session answers 204 and says where to sign in.
     const answer = await fetch(`/ui/topology/api/expand?${query}`, {
-      headers: { "HX-Request": "true", Accept: "application/json" },
+      headers: {
+        "HX-Request": "true",
+        Accept: "application/json",
+        "Meho-Tenant": document.body.dataset.mehoTenant || "",
+      },
       credentials: "same-origin",
     });
     const signIn = answer.headers.get("HX-Redirect");
     if (answer.status === 204 && signIn) {
       window.location.assign(signIn);
       return null;
+    }
+    if (answer.status === 409 && answer.headers.get("x-meho-tenant-changed")) {
+      window.mehoPageTenant?.probeTenantChanged?.();
+      throw new Error("the tenant changed");
     }
     if (answer.status !== 200) throw new Error(`the server answered ${answer.status}`);
     const page = await answer.json();
@@ -198,6 +206,11 @@ function start() {
 
   // Makes the cards first and keeps them last: a bad page adds nothing.
   function addNodes(box, page) {
+    for (const node of page.nodes) {
+      if (typeof node?.id !== "string" || typeof node.name !== "string" || typeof node.kind !== "string") {
+        throw new Error("the server sent a bad node");
+      }
+    }
     // A node that moved between two reads stays where it is.
     const added = page.nodes.filter(({ id }) => !shown.has(id)).map((node) => nodeBox(node, box));
     const edges = page.edges.map((edge) => [edge.id, [edge.from_node_id, edge.to_node_id]]);
@@ -275,8 +288,8 @@ function start() {
     const visit = (box, target) => {
       let left = 0;
       for (const [from, to] of box.edges.values()) {
-        const group = box.others.get(from)?.group ?? box.others.get(to)?.group;
-        if (group !== undefined && group !== target.id) continue;
+        const groups = [box.others.get(from)?.group, box.others.get(to)?.group];
+        if (groups.some((group) => group !== undefined && group !== target.id)) continue;
         const [a, b] = [pathTo(from, box.others), pathTo(to, box.others)];
         let split = 0;
         while (split < a.length && a[split] === b[split]) split += 1;
@@ -422,7 +435,7 @@ function start() {
       box.element.style.height = full ? `${place.height}px` : "";
       if (!full) continue;
       drawBoxes(box.children.values(), place, box.border);
-      drawLines(box.lines, place.edges, box.border);
+      drawLines(box.lines, place.edges || [], box.border);
     }
   }
 

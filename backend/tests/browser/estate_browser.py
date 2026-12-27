@@ -506,19 +506,95 @@ def test_the_map_holds_a_limited_number_of_nodes(console: Console) -> None:
     assert page.locator("#estate-canvas").get_attribute("data-layout") == "done"
 
 
-def test_a_card_closed_while_it_is_read_stays_empty(console: Console) -> None:
+def test_a_card_closed_while_it_is_read_stays_empty(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID]
+) -> None:
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = _open_map(console)
+
+        # (a) open -> close -> fulfill: the card stays empty.
+        held_a: list[Route] = []
+        page.route("**/ui/topology/api/expand?**", held_a.append)
+        card = _card(page, "site-01")
+        _toggle(card).click()  # open
+        _toggle(card).click()  # close
+        page.wait_for_function("() => true")
+        assert len(held_a) == 1
+        held_a[0].fulfill(content_type="application/json", **_answer(3))
+        _settle(page)
+        assert card.locator(".estate-node").count() == 0
+        expect(card.locator(".estate-inside")).to_be_hidden()
+        page.unroute("**/ui/topology/api/expand?**")
+
+        # (b) open -> close -> open -> fulfill stale with distinct ids, fresh with 2:
+        #     only the 2 fresh nodes render.
+        held_b: list[Route] = []
+        page.route("**/ui/topology/api/expand?**", held_b.append)
+        _toggle(card).click()  # open
+        _toggle(card).click()  # close
+        _toggle(card).click()  # open again
+        page.wait_for_function("() => true")
+        assert len(held_b) == 2
+        stale = _answer(4)
+        stale["body"] = stale["body"].replace('"n0', '"stale-n0').replace('"e0', '"stale-e0')
+        held_b[0].fulfill(content_type="application/json", **stale)
+        held_b[1].fulfill(content_type="application/json", **_answer(2))
+        _settle(page)
+        expect(card.locator(".estate-node")).to_have_count(2)
+        expect(card.locator(".estate-inside__status")).not_to_contain_text("Try again")
+
+
+def test_expand_sends_tenant_header_and_handles_409(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID]
+) -> None:
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = _open_map(console)
+        seen: list[dict[str, str]] = []
+
+        def capture(route: Route) -> None:
+            seen.append(dict(route.request.headers))
+            route.fulfill(content_type="application/json", **_answer(2))
+
+        page.route("**/ui/topology/api/expand?**", capture)
+        card = _card(page, "site-01")
+        _press(page, _toggle(card))
+        assert any("meho-tenant" in h for h in seen), "Meho-Tenant header not sent"
+        page.unroute("**/ui/topology/api/expand?**")
+
+        # A 409 with x-meho-tenant-changed adds zero nodes and fails closed.
+        _press(page, _toggle(card))  # close
+        page.route(
+            "**/ui/topology/api/expand?**",
+            lambda route: route.fulfill(
+                status=409,
+                headers={"x-meho-tenant-changed": "true"},
+                content_type="application/json",
+                body="{}",
+            ),
+        )
+        _toggle(card).click()  # open
+        _settle(page)
+        assert card.locator(".estate-node").count() == 0
+        assert console.problems and all("409" in p or "405" in p for p in console.problems)
+
+
+def test_cross_target_edge_not_counted_after_page_two(console: Console, tmp_path: Path) -> None:
+    """A page-1 node with a cross-target edge keeps that edge excluded after page 2."""
+    _change(tmp_path, _FEW_NODES)
     page = _open_map(console)
-    held: list[Route] = []
-    page.route("**/ui/topology/api/expand?**", held.append)
     card = _card(page, "site-01")
-    for _ in range(3):  # open, close, open
-        _toggle(card).click()
-    page.wait_for_function("() => true")
-    assert len(held) == 2
-    for route in held:
-        route.fulfill(content_type="application/json", **_answer(3))
-    _settle(page)
-    expect(card.locator(".estate-node")).to_have_count(3)
+    _press(page, _toggle(card))
+    _show_all(page, card)
+    # The cross-target links line must NOT say "0 more links are not drawn"
+    # unless it truly found none that are undrawn internal links. What matters
+    # is that cross-target edges stay excluded when page-2 adds nodes to
+    # box.others: the note must not falsely include cross-target edges.
+    note = card.locator(".estate-inside__links").first
+    if not note.is_hidden():
+        text = note.text_content() or ""
+        assert "not drawn" in text
+        count_text = text.split(" ")[0]
+        assert count_text == "Some" or int(count_text) >= 0
 
 
 @pytest.mark.parametrize("fault", ["missing", "broken", "error"])

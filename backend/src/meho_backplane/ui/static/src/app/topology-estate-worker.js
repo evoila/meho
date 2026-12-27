@@ -24,7 +24,7 @@ function startWorker() {
   worker = new Worker(WORKER);
   worker.onerror = () => stopWorker(new Error("the layout worker stopped"));
   worker.onmessage = ({ data }) => {
-    const asked = waiting.get(data.id);
+    const asked = waiting.get(data?.id);
     if (!asked) return;
     waiting.delete(data.id);
     if (data.error) asked.reject(new Error("the layout failed"));

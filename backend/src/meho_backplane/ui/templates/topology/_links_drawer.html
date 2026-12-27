@@ -1,0 +1,123 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The evidence behind one line of the estate map, for #node-drawer. Served by
+  ui/routes/topology/links.py. ``found`` is none when no such link exists for
+  this person: one of another tenant looks the same as one that never existed.
+
+  Read only: no form, and no button that changes something. Names, notes and
+  addresses come from outside, so everything is escaped, and an address is a
+  link only when topology/link_evidence.py let it through.
+-#}
+{% from "_components.html" import badge %}
+{% macro end(node) -%}
+  <a class="link font-mono [overflow-wrap:anywhere]" href="/ui/topology/estate?selected={{ node.id }}" data-select-node="{{ node.id }}">{{ node.name }}</a>
+  <span class="text-xs text-muted">({{ node.kind }} in {{ node.group_label }})</span>
+{%- endmacro %}
+{% macro when(at) -%}
+  <time datetime="{{ at.isoformat() }}">{{ at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+{%- endmacro %}
+<aside
+  id="node-drawer"
+  class="card bg-base-100 border-base-300 border shadow-sm self-start"
+  aria-live="polite"
+  aria-label="Link details"
+>
+  <div class="card-body space-y-3">
+    <header class="flex items-start justify-between gap-2">
+      <div>
+        <h2 class="card-title text-base [overflow-wrap:anywhere]">
+          {%- if not found %}Link not found
+          {%- elif found.group_labels %}{{ found.group_labels[0] }} and {{ found.group_labels[1] }}
+          {%- else %}Links on this line
+          {%- endif -%}
+        </h2>
+        {% if found %}
+          <p class="text-xs text-muted" data-test="links-count">
+            {{ "{:,}".format(found.link_count) }} link{{ "" if found.link_count == 1 else "s" }}
+            {%- if found.replaced_count %}, and {{ "{:,}".format(found.replaced_count) }} replaced{% endif %}
+          </p>
+        {% endif %}
+      </div>
+      <button type="button" class="btn btn-ghost btn-xs" data-drawer-close>Close</button>
+    </header>
+
+    {% if not found %}
+      <p class="text-sm text-muted">
+        This link is not on the map any more, or you may not see it. Load the page again to see
+        the links there are now.
+      </p>
+    {% else %}
+      {% if gone %}
+        <p class="text-sm text-warning" data-test="links-gone">
+          {{ gone }} link{{ " is" if gone == 1 else "s are" }} not there any more.
+        </p>
+      {% endif %}
+      <ul class="space-y-3 text-sm" aria-label="Links">
+        {% for link in found.links %}
+          <li class="rounded-box border border-base-300 p-3 space-y-2" data-test="link" data-link-id="{{ link.id }}">
+            <p class="font-medium" data-test="link-direction">
+              {{ end(link.start) }}
+              <span aria-hidden="true">&rarr;</span>
+              {{ badge(link.kind, variant="outline", size="xs") }}
+              <span aria-hidden="true">&rarr;</span>
+              {{ end(link.end) }}
+            </p>
+            <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+              <dt class="text-subtle">Meaning</dt>
+              <dd>
+                {%- if link.relation_class == "containment" %}Part of
+                {%- elif link.relation_class == "placement" %}Runs on
+                {%- elif link.relation_class == "dependency" %}Depends on
+                {%- else %}Not reviewed: MEHO does not guess what it means
+                {%- endif -%}
+              </dd>
+              <dt class="text-subtle">Status</dt>
+              <dd data-test="link-status">
+                {%- if link.replaced %}Replaced by a link that a person added. The map does not draw it.
+                {%- elif link.origin == "person" %}Added by a person
+                {%- elif link.origin == "same_identity" %}Found by MEHO: both nodes are the same thing
+                {%- else %}Found by MEHO
+                {%- endif -%}
+                {%- if link.conflicts %} Another link between the same nodes says something else.{% endif -%}
+              </dd>
+              {% if link.discovered_by %}
+                <dt class="text-subtle">Source</dt>
+                <dd class="[overflow-wrap:anywhere]">{{ link.discovered_by }}</dd>
+              {% endif %}
+              <dt class="text-subtle">Last seen</dt>
+              <dd data-test="link-last-seen">{{ when(link.last_seen) }}. {{ freshness_words[link.freshness] }}.</dd>
+              <dt class="text-subtle">First seen</dt>
+              <dd>{{ when(link.first_seen) }}</dd>
+              <dt class="text-subtle">Evidence</dt>
+              <dd class="[overflow-wrap:anywhere]" data-test="link-evidence">
+                {% if link.shared_identity %}
+                  Both nodes have the same {{ link.shared_identity[0] }}:
+                  <span class="font-mono">{{ link.shared_identity[1] }}</span>
+                {% elif link.note or link.evidence_url %}
+                  {% if link.note %}<span class="whitespace-pre-line">{{ link.note }}</span>{% endif %}
+                  {% if link.evidence_url %}
+                    <a class="link block" href="{{ link.evidence_url }}" target="_blank" rel="noopener noreferrer">{{ link.evidence_url }}</a>
+                  {% endif %}
+                {% elif link.origin == "person" %}
+                  No note and no web address.
+                {% elif link.origin == "same_identity" %}
+                  Both nodes have the same identity.
+                {% else %}
+                  {{ link.discovered_by }} reported it.
+                {% endif %}
+              </dd>
+            </dl>
+          </li>
+        {% endfor %}
+      </ul>
+      {% if unlisted %}
+        <p class="text-sm text-muted" data-test="links-unlisted">
+          {{ "{:,}".format(unlisted) }} more link{{ " is" if unlisted == 1 else "s are" }} not listed here.
+          The details of a node list its links.
+        </p>
+      {% endif %}
+    {% endif %}
+  </div>
+</aside>

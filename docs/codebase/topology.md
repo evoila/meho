@@ -1567,6 +1567,23 @@ the nodes with a failure and what each of them is on.
 - **Errors:** 503 `topology_health_unavailable` when the sensor health cannot
   be read, `topology_focus_unavailable` for any other failed read.
 
+### The links behind one line (`topology/link_evidence.py`)
+
+`GET /ui/topology/links` shows what is behind a line of the estate map. It uses
+`read_links_between` (all links between two groups) or `read_links` (up to 100
+links by id).
+
+- **Which links:** live ones between live nodes, and those that a person
+  replaced. The replaced ones are marked, come last, and have their own count.
+- **How many:** 100 are listed, `unlisted_count` says how many are not.
+- **Evidence:** who stated the link (a person, a refresh, or MEHO because both
+  nodes have the same identity), when it was first and last seen, and its
+  `freshness`. From `properties` only the note, the web address and the shared
+  identity leave. An address must be `http` or `https`, without a password.
+- **Who sees what:** the bound view of the targets and the read scope of a
+  service login both apply, to both ends. A hidden link, one of another tenant
+  and one that never existed look the same (`LinksNotFoundError`, 404).
+
 ## Annotation control flow (write half — G9.2-T3 #595)
 
 ### `annotate_edge`

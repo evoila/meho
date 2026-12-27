@@ -95,6 +95,7 @@ from tests._route_tree_helpers import iter_routes
 _BACKPLANE_URL = "https://meho.test"
 
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
+_TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
 _OP_OPERATOR = "op-operator"
 
@@ -464,6 +465,32 @@ def test_topology_ui_history_ambiguous_name_renders_409_banner_with_kinds() -> N
     # The re-submit hint links each candidate kind with ``?kind=``.
     assert "?kind=target" in body
     assert "?kind=vm" in body
+
+
+def test_topology_ui_history_by_id_and_the_way_back() -> None:
+    """The link from the drawer names the node by its id and keeps the filters."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_tenant_row(_TENANT_B, "tenant-b")
+    node = _seed_node(tenant_id=_TENANT_A, kind="vm", name="app")
+    other = _seed_node(tenant_id=_TENANT_A, kind="target", name="app")
+    foreign = _seed_node(tenant_id=_TENANT_B, kind="vm", name="app")
+    base = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    _seed_history_rows(tenant_id=_TENANT_A, node_id=node, count=3, base_ts=base)
+
+    client, mock = _authenticated_operator_client(tenant_id=_TENANT_A)
+    try:
+        url = "/ui/topology/history/app"
+        found = client.get(f"{url}?node_id={node}&filter_kind=vm&q=a%26b")
+        refused = [client.get(f"{url}?node_id={other_id}") for other_id in (foreign, uuid.uuid4())]
+        wrong_kind = client.get(f"{url}?kind=vm&node_id={other}")
+    finally:
+        mock.stop()
+    assert found.status_code == 200
+    assert found.text.count('data-test="history-row"') == 3
+    assert f'href="/ui/topology?kind=vm&amp;q=a%26b&amp;selected={node}"' in found.text
+    assert [answer.status_code for answer in refused] == [404, 404]
+    assert refused[0].text == refused[1].text
+    assert wrong_kind.status_code == 404
 
 
 def test_topology_ui_history_ambiguous_resolves_with_kind_pin() -> None:

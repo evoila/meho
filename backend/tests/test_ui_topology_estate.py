@@ -87,6 +87,42 @@ def test_nothing_but_names_and_counts_leaves_meho(two_tenants: None) -> None:
     assert "example.test" not in html
 
 
+def test_a_card_names_the_own_node_of_its_target(two_tenants: None) -> None:
+    """The one with the name of the target, not an old, gone or foreign one."""
+
+    async def _seed() -> dict[str, uuid.UUID]:
+        async with get_sessionmaker()() as session, session.begin():
+            targets = {
+                row.name: row.id for row in await session.execute(sa.select(Target.name, Target.id))
+            }
+            nodes = {}
+            for tenant_id, target, name, seen in (
+                (_TENANT_A, "alpha", "alpha", _NOW - timedelta(days=1)),
+                (_TENANT_A, "alpha", "alpha-before", _NOW),
+                (_TENANT_A, "beta", "beta", None),
+                (_TENANT_B, "alpha", "alpha", _NOW),
+            ):
+                node = GraphNode(
+                    id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    kind="target",
+                    name=name,
+                    target_id=targets[target],
+                    source="auto",
+                    properties={},
+                    discovered_by="test",
+                    first_seen=_NOW,
+                    last_seen=seen,
+                )
+                session.add(node)
+                nodes[f"{tenant_id}/{name}"] = node.id
+            return nodes
+
+    nodes = asyncio.run(_seed())
+    html = _get(_TENANT_A).text
+    assert re.findall(r'data-node="(.*?)"', html) == [str(nodes[f"{_TENANT_A}/alpha"])]
+
+
 def test_a_second_tenant_gets_only_its_own(two_tenants: None) -> None:
     first, second = _get(_TENANT_A).text, _get(_TENANT_B).text
     assert (_names(first), _names(second)) == (["alpha", "beta"], ["gamma"])

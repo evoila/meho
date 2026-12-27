@@ -48,6 +48,9 @@ Module layout:
 * :mod:`~meho_backplane.ui.routes.topology.focus` -- the
   ``GET /ui/topology/api/focus`` JSON route: what one node depends on and
   what depends on it, how two nodes are connected, or only what fails.
+* :mod:`~meho_backplane.ui.routes.topology.links` -- the
+  ``GET /ui/topology/links`` drawer fragment: the evidence behind one line
+  of the estate map. Read only.
 * :mod:`~meho_backplane.ui.routes.topology.overview` -- the
   ``GET /ui/topology/api/overview`` JSON route: exact totals of the whole
   estate and the links between targets.
@@ -78,6 +81,7 @@ from meho_backplane.ui.routes.topology.edges import build_edges_router
 from meho_backplane.ui.routes.topology.estate import build_estate_router
 from meho_backplane.ui.routes.topology.expand import build_expand_router
 from meho_backplane.ui.routes.topology.focus import build_focus_router
+from meho_backplane.ui.routes.topology.links import build_links_router
 from meho_backplane.ui.routes.topology.overview import build_overview_router
 from meho_backplane.ui.routes.topology.search import build_search_router
 from meho_backplane.ui.routes.topology.status import build_status_router
@@ -101,6 +105,7 @@ def build_router() -> APIRouter:
     router.include_router(build_estate_router())
     router.include_router(build_expand_router())
     router.include_router(build_focus_router())
+    router.include_router(build_links_router())
     router.include_router(build_overview_router())
     router.include_router(build_search_router())
     router.include_router(build_status_router())

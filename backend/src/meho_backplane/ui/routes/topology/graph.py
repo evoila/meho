@@ -60,6 +60,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Final
+from urllib.parse import urlencode
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse
@@ -514,6 +515,7 @@ def _build_refresh_url(
     name_contains: str | None,
     selected_id: uuid.UUID | None,
     drift: str | None = None,
+    root_id: uuid.UUID | None = None,
 ) -> str:
     """Build the URL HTMX polls every 30s to re-fetch this view.
 
@@ -524,42 +526,24 @@ def _build_refresh_url(
     to match the same posture the detail drawer's
     ``dependents_href`` uses.
     """
-    # Local import keeps the helper near the consumer; avoids
-    # pulling the urllib name into the module-level namespace where
-    # the rest of the module does not use it.
-    from urllib.parse import urlencode
-
-    params: list[tuple[str, str]] = [("view", "graph")]
+    wanted: dict[str, object]
     if overlay_mode in ("dependents", "dependencies"):
         # Subgraph overlay -- carry the anchor + direction + depth.
-        if root_name is not None:
-            params.append(("from", root_name))
-        if root_kind:
-            params.append(("from_kind", root_kind))
-        if direction is not None:
-            params.append(("direction", direction.value))
-        if depth is not None:
-            params.append(("depth", str(depth)))
+        wanted = {
+            "from": root_name,
+            "from_kind": root_kind,
+            "from_id": root_id,
+            "direction": direction.value if direction is not None else None,
+            "depth": depth,
+        }
     elif overlay_mode == "path":
         # Path overlay -- carry both endpoints.
-        if root_name is not None:
-            params.append(("from", root_name))
-        if root_kind:
-            params.append(("from_kind", root_kind))
-        if to_name:
-            params.append(("to", to_name))
-        if to_kind:
-            params.append(("to_kind", to_kind))
+        wanted = {"from": root_name, "from_kind": root_kind, "to": to_name, "to_kind": to_kind}
     else:
         # Full inventory -- carry the kind + name filters + selection.
-        if kind:
-            params.append(("kind", kind))
-        if name_contains:
-            params.append(("q", name_contains))
-        if selected_id is not None:
-            params.append(("selected", str(selected_id)))
-        if drift:
-            params.append(("drift", drift))
+        wanted = {"kind": kind, "q": name_contains, "selected": selected_id, "drift": drift}
+    given = {name: str(value) for name, value in wanted.items() if value not in (None, "")}
+    params = {"view": "graph"} | given
     return f"/ui/topology?{urlencode(params)}"
 
 
@@ -573,6 +557,10 @@ def _is_htmx_request(request: Request) -> bool:
     (see https://htmx.org/reference/#request_headers).
     """
     return request.headers.get("hx-request", "").lower() == "true"
+
+
+#: The counts of the drift summary; all are 0 on an overlay.
+_DRIFT_COUNTS: Final = ("added", "modified", "removed", "edges_added", "edges_removed", "total")
 
 
 def _build_overlay_template_context(
@@ -592,6 +580,7 @@ def _build_overlay_template_context(
     total_hops: int | None,
     path_node_ids: tuple[uuid.UUID, ...],
     csrf_token: str,
+    root_id: uuid.UUID | None = None,
 ) -> dict[str, object]:
     """Assemble the Jinja2 context for an overlay graph render.
 
@@ -646,14 +635,7 @@ def _build_overlay_template_context(
         "overlay_path_node_ids": [str(nid) for nid in path_node_ids],
         "health_summary": _empty_health_summary(node_count),
         "drift_window": "",
-        "drift_summary": {
-            "added": 0,
-            "modified": 0,
-            "removed": 0,
-            "edges_added": 0,
-            "edges_removed": 0,
-            "total": 0,
-        },
+        "drift_summary": dict.fromkeys(_DRIFT_COUNTS, 0),
         "drift_truncated": False,
         "drift_scope_capped": False,
         "drift_older_than_history": False,
@@ -665,6 +647,7 @@ def _build_overlay_template_context(
             overlay_mode=overlay_mode,
             root_name=root_name,
             root_kind=root_kind,
+            root_id=root_id,
             direction=direction,
             depth=depth,
             to_name=to_name,
@@ -858,6 +841,7 @@ async def _render_dependents_or_dependencies_overlay(
     db_session: AsyncSession,
     from_name: str,
     from_kind: str | None,
+    from_id: uuid.UUID | None,
     direction: OverlayDirection,
     depth: int,
     htmx_fragment: bool,
@@ -874,6 +858,7 @@ async def _render_dependents_or_dependencies_overlay(
             tenant_id=session_ctx.tenant_id,
             name=from_name,
             kind=from_kind,
+            node_id=from_id,
             depth=depth,
             max_nodes=GRAPH_NODE_CAP,
         )
@@ -904,6 +889,7 @@ async def _render_dependents_or_dependencies_overlay(
         overlay_mode=direction.value,
         root_name=result.root_name,
         root_kind=result.root_kind,
+        root_id=from_id,
         direction=direction,
         depth=depth,
         to_name=None,
@@ -1070,6 +1056,7 @@ async def render_graph(
     selected_id: uuid.UUID | None,
     from_name: str | None = None,
     from_kind: str | None = None,
+    from_id: uuid.UUID | None = None,
     to_name: str | None = None,
     to_kind: str | None = None,
     direction: OverlayDirection | None = None,
@@ -1129,6 +1116,7 @@ async def render_graph(
             db_session=db_session,
             from_name=from_name,
             from_kind=from_kind,
+            from_id=from_id,
             direction=active_direction,
             depth=_clamp_depth(depth),
             htmx_fragment=htmx_fragment,

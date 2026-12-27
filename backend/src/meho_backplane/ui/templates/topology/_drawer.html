@@ -8,8 +8,8 @@
   outerHTML on a row's "View" button click.
 
   Sections:
-    1. Header -- node identity (kind badge + name) + a close button
-       that empties the drawer client-side (no extra round trip).
+    1. Header -- node identity (kind badge + name) + a close button.
+       topology-views.js puts the page's own empty drawer back.
     2. Properties -- key fields rendered as a description list, plus
        the raw JSON properties bag in a <pre> for forensic shape.
     3. Outgoing + incoming edges -- per-direction list with edge
@@ -72,16 +72,6 @@
         </h2>
         <p class="text-xs text-muted">Node detail</p>
       </div>
-      {#-
-        Close button -- pure client-side reset of the drawer slot. We
-        intentionally do NOT use HTMX here: ``return false;`` in an
-        inline ``onclick`` does not cancel HTMX's separately-registered
-        click listener, so declaring both an ``hx-get`` and an inline
-        ``onclick`` fired two click handlers (a phantom GET to an
-        undefined endpoint plus the local DOM swap). Dropping the
-        ``hx-*`` attributes leaves the inline ``onclick`` as the sole
-        handler -- no network round trip required for a Close.
-      -#}
       <div class="flex items-center gap-1">
         {#-
           Annotate-edge affordance -- soft-hidden for non-admins. The
@@ -133,13 +123,7 @@
           type="button"
           class="btn btn-ghost btn-xs"
           aria-label="Close node detail drawer"
-          onclick="
-            const el = document.getElementById('node-drawer');
-            if (el) {
-              el.outerHTML = '<aside id=\'node-drawer\' class=\'card bg-base-100 border-base-300 border shadow-sm\' aria-live=\'polite\' aria-label=\'Node detail drawer\'><div class=\'card-body text-sm text-muted\'>Click <strong>View</strong> on any row for details.</div></aside>';
-            }
-            return false;
-          "
+          data-drawer-close
         >
           Close
         </button>

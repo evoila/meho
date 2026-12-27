@@ -17784,6 +17784,19 @@
             }
           },
           {
+            "name": "from_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "Id of the ``from`` node, when several have its name and kind.",
+              "title": "From Id"
+            },
+            "description": "Id of the ``from`` node, when several have its name and kind."
+          },
+          {
             "name": "to",
             "in": "query",
             "required": false,
@@ -18178,6 +18191,122 @@
           },
           "404": {
             "description": "A node is not in this tenant's live graph."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/topology/links": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Links",
+        "description": "Each link behind one line: type, direction, source, last seen and evidence.",
+        "operationId": "ui_topology_links_ui_topology_links_get",
+        "parameters": [
+          {
+            "name": "a",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "const": "unassigned",
+                  "type": "string"
+                }
+              ],
+              "nullable": true,
+              "description": "One group. Needs `b`.",
+              "title": "A"
+            },
+            "description": "One group. Needs `b`."
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "const": "unassigned",
+                  "type": "string"
+                }
+              ],
+              "nullable": true,
+              "description": "The other group.",
+              "title": "B"
+            },
+            "description": "The other group."
+          },
+          {
+            "name": "edge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "maxItems": 100,
+              "nullable": true,
+              "description": "Id of a link. Repeat it for more.",
+              "title": "Edge"
+            },
+            "description": "Id of a link. Repeat it for more."
+          },
+          {
+            "name": "left_out",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 0,
+              "description": "Links of the line that are not named.",
+              "default": 0,
+              "title": "Left Out"
+            },
+            "description": "Links of the line that are not named."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such link in the live graph this caller may see.",
+            "content": {
+              "text/html": {}
+            }
           },
           "503": {
             "description": "The database cannot answer. Nothing is known."
@@ -18848,6 +18977,45 @@
               "nullable": true,
               "title": "Kind"
             }
+          },
+          {
+            "name": "node_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "description": "Id of the node, when several have this name and kind.",
+              "title": "Node Id"
+            },
+            "description": "Id of the node, when several have this name and kind."
+          },
+          {
+            "name": "filter_kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "nullable": true,
+              "description": "`kind` filter of the page to go back to.",
+              "title": "Filter Kind"
+            },
+            "description": "`kind` filter of the page to go back to."
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "nullable": true,
+              "description": "Name filter of the page to go back to.",
+              "title": "Q"
+            },
+            "description": "Name filter of the page to go back to."
           }
         ],
         "responses": {

@@ -17479,11 +17479,14 @@ type UiTopologyTableUiTopologyGetParams struct {
 	Selected  *openapi_types.UUID `form:"selected,omitempty" json:"selected,omitempty"`
 	From      *string             `form:"from,omitempty" json:"from,omitempty"`
 	FromKind  *string             `form:"from_kind,omitempty" json:"from_kind,omitempty"`
-	To        *string             `form:"to,omitempty" json:"to,omitempty"`
-	ToKind    *string             `form:"to_kind,omitempty" json:"to_kind,omitempty"`
-	Depth     *int                `form:"depth,omitempty" json:"depth,omitempty"`
-	MaxHops   *int                `form:"max_hops,omitempty" json:"max_hops,omitempty"`
-	Drift     *string             `form:"drift,omitempty" json:"drift,omitempty"`
+
+	// FromId Id of the ``from`` node, when several have its name and kind.
+	FromId  *openapi_types.UUID `form:"from_id,omitempty" json:"from_id,omitempty"`
+	To      *string             `form:"to,omitempty" json:"to,omitempty"`
+	ToKind  *string             `form:"to_kind,omitempty" json:"to_kind,omitempty"`
+	Depth   *int                `form:"depth,omitempty" json:"depth,omitempty"`
+	MaxHops *int                `form:"max_hops,omitempty" json:"max_hops,omitempty"`
+	Drift   *string             `form:"drift,omitempty" json:"drift,omitempty"`
 }
 
 // UiTopologyBranchUiTopologyApiBranchGetParams defines parameters for UiTopologyBranchUiTopologyApiBranchGet.
@@ -17593,7 +17596,47 @@ type UiTopologyEstateUiTopologyEstateGetParams struct {
 // HistoryUiTopologyHistoryNameGetParams defines parameters for HistoryUiTopologyHistoryNameGet.
 type HistoryUiTopologyHistoryNameGetParams struct {
 	Kind *string `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// NodeId Id of the node, when several have this name and kind.
+	NodeId *openapi_types.UUID `form:"node_id,omitempty" json:"node_id,omitempty"`
+
+	// FilterKind `kind` filter of the page to go back to.
+	FilterKind *string `form:"filter_kind,omitempty" json:"filter_kind,omitempty"`
+
+	// Q Name filter of the page to go back to.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
 }
+
+// UiTopologyLinksUiTopologyLinksGetParams defines parameters for UiTopologyLinksUiTopologyLinksGet.
+type UiTopologyLinksUiTopologyLinksGetParams struct {
+	// A One group. Needs `b`.
+	A *struct {
+		union json.RawMessage
+	} `form:"a,omitempty" json:"a,omitempty"`
+
+	// B The other group.
+	B *struct {
+		union json.RawMessage
+	} `form:"b,omitempty" json:"b,omitempty"`
+
+	// Edge Id of a link. Repeat it for more.
+	Edge *[]openapi_types.UUID `form:"edge,omitempty" json:"edge,omitempty"`
+
+	// LeftOut Links of the line that are not named.
+	LeftOut *int `form:"left_out,omitempty" json:"left_out,omitempty"`
+}
+
+// UiTopologyLinksUiTopologyLinksGetParamsA0 defines parameters for UiTopologyLinksUiTopologyLinksGet.
+type UiTopologyLinksUiTopologyLinksGetParamsA0 = openapi_types.UUID
+
+// UiTopologyLinksUiTopologyLinksGetParamsA1 defines parameters for UiTopologyLinksUiTopologyLinksGet.
+type UiTopologyLinksUiTopologyLinksGetParamsA1 = string
+
+// UiTopologyLinksUiTopologyLinksGetParamsB0 defines parameters for UiTopologyLinksUiTopologyLinksGet.
+type UiTopologyLinksUiTopologyLinksGetParamsB0 = openapi_types.UUID
+
+// UiTopologyLinksUiTopologyLinksGetParamsB1 defines parameters for UiTopologyLinksUiTopologyLinksGet.
+type UiTopologyLinksUiTopologyLinksGetParamsB1 = string
 
 // TimelineUiTopologyTimelineGetParams defines parameters for TimelineUiTopologyTimelineGet.
 type TimelineUiTopologyTimelineGetParams struct {
@@ -23134,6 +23177,9 @@ type ClientInterface interface {
 
 	// HistoryUiTopologyHistoryNameGet request
 	HistoryUiTopologyHistoryNameGet(ctx context.Context, name string, params *HistoryUiTopologyHistoryNameGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyLinksUiTopologyLinksGet request
+	UiTopologyLinksUiTopologyLinksGet(ctx context.Context, params *UiTopologyLinksUiTopologyLinksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiTopologyNodeDetailUiTopologyNodeNodeIdGetWithBody request with any body
 	UiTopologyNodeDetailUiTopologyNodeNodeIdGetWithBody(ctx context.Context, nodeId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -32134,6 +32180,18 @@ func (c *Client) UiTopologyEstateUiTopologyEstateGet(ctx context.Context, params
 
 func (c *Client) HistoryUiTopologyHistoryNameGet(ctx context.Context, name string, params *HistoryUiTopologyHistoryNameGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewHistoryUiTopologyHistoryNameGetRequest(c.Server, name, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyLinksUiTopologyLinksGet(ctx context.Context, params *UiTopologyLinksUiTopologyLinksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyLinksUiTopologyLinksGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -61813,6 +61871,22 @@ func NewUiTopologyTableUiTopologyGetRequest(server string, params *UiTopologyTab
 
 		}
 
+		if params.FromId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "from_id", runtime.ParamLocationQuery, *params.FromId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		if params.To != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "to", runtime.ParamLocationQuery, *params.To); err != nil {
@@ -62705,6 +62779,151 @@ func NewHistoryUiTopologyHistoryNameGetRequest(server string, name string, param
 		if params.Kind != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "kind", runtime.ParamLocationQuery, *params.Kind); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.NodeId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "node_id", runtime.ParamLocationQuery, *params.NodeId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.FilterKind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "filter_kind", runtime.ParamLocationQuery, *params.FilterKind); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "q", runtime.ParamLocationQuery, *params.Q); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiTopologyLinksUiTopologyLinksGetRequest generates requests for UiTopologyLinksUiTopologyLinksGet
+func NewUiTopologyLinksUiTopologyLinksGetRequest(server string, params *UiTopologyLinksUiTopologyLinksGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/links")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.A != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "a", runtime.ParamLocationQuery, *params.A); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.B != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "b", runtime.ParamLocationQuery, *params.B); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Edge != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "edge", runtime.ParamLocationQuery, *params.Edge); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.LeftOut != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "left_out", runtime.ParamLocationQuery, *params.LeftOut); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -65690,6 +65909,9 @@ type ClientWithResponsesInterface interface {
 
 	// HistoryUiTopologyHistoryNameGetWithResponse request
 	HistoryUiTopologyHistoryNameGetWithResponse(ctx context.Context, name string, params *HistoryUiTopologyHistoryNameGetParams, reqEditors ...RequestEditorFn) (*HistoryUiTopologyHistoryNameGetResponse, error)
+
+	// UiTopologyLinksUiTopologyLinksGetWithResponse request
+	UiTopologyLinksUiTopologyLinksGetWithResponse(ctx context.Context, params *UiTopologyLinksUiTopologyLinksGetParams, reqEditors ...RequestEditorFn) (*UiTopologyLinksUiTopologyLinksGetResponse, error)
 
 	// UiTopologyNodeDetailUiTopologyNodeNodeIdGetWithBodyWithResponse request with any body
 	UiTopologyNodeDetailUiTopologyNodeNodeIdGetWithBodyWithResponse(ctx context.Context, nodeId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiTopologyNodeDetailUiTopologyNodeNodeIdGetResponse, error)
@@ -77517,6 +77739,28 @@ func (r HistoryUiTopologyHistoryNameGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyLinksUiTopologyLinksGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyLinksUiTopologyLinksGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyLinksUiTopologyLinksGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiTopologyNodeDetailUiTopologyNodeNodeIdGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -84351,6 +84595,15 @@ func (c *ClientWithResponses) HistoryUiTopologyHistoryNameGetWithResponse(ctx co
 		return nil, err
 	}
 	return ParseHistoryUiTopologyHistoryNameGetResponse(rsp)
+}
+
+// UiTopologyLinksUiTopologyLinksGetWithResponse request returning *UiTopologyLinksUiTopologyLinksGetResponse
+func (c *ClientWithResponses) UiTopologyLinksUiTopologyLinksGetWithResponse(ctx context.Context, params *UiTopologyLinksUiTopologyLinksGetParams, reqEditors ...RequestEditorFn) (*UiTopologyLinksUiTopologyLinksGetResponse, error) {
+	rsp, err := c.UiTopologyLinksUiTopologyLinksGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyLinksUiTopologyLinksGetResponse(rsp)
 }
 
 // UiTopologyNodeDetailUiTopologyNodeNodeIdGetWithBodyWithResponse request with arbitrary body returning *UiTopologyNodeDetailUiTopologyNodeNodeIdGetResponse
@@ -99650,6 +99903,32 @@ func ParseHistoryUiTopologyHistoryNameGetResponse(rsp *http.Response) (*HistoryU
 	}
 
 	response := &HistoryUiTopologyHistoryNameGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyLinksUiTopologyLinksGetResponse parses an HTTP response from a UiTopologyLinksUiTopologyLinksGetWithResponse call
+func ParseUiTopologyLinksUiTopologyLinksGetResponse(rsp *http.Response) (*UiTopologyLinksUiTopologyLinksGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyLinksUiTopologyLinksGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

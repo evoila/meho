@@ -80,6 +80,7 @@ __all__ = [
     "TreePart",
     "TreePlace",
     "assets_by_node",
+    "edge_not_replaced",
     "is_replaced",
     "live_edge_conditions",
     "live_node_conditions",
@@ -229,17 +230,27 @@ def live_node_conditions(
     )
 
 
-def live_edge_conditions(tenant_id: uuid.UUID) -> tuple[sa.ColumnElement[bool], ...]:
+def edge_not_replaced() -> sa.ColumnElement[bool]:
+    """Whether no operator replaced the ``graph_edge`` row with another one."""
+    superseded_by = GraphEdge.properties["superseded_by"].as_string()
+    return sa.func.coalesce(superseded_by, "") == ""
+
+
+def live_edge_conditions(
+    tenant_id: uuid.UUID, *, with_replaced: bool = False
+) -> tuple[sa.ColumnElement[bool], ...]:
     """What makes a ``graph_edge`` row part of a live answer.
 
-    It does not look at the two nodes: they must be live too.
+    It does not look at the two nodes: they must be live too. *with_replaced*
+    keeps the edges that an operator replaced. Only an answer that marks them
+    as replaced may ask for them.
     """
-    superseded_by = GraphEdge.properties["superseded_by"].as_string()
-    live = (
+    live: tuple[sa.ColumnElement[bool], ...] = (
         GraphEdge.tenant_id == tenant_id,
         GraphEdge.last_seen.is_not(None),
-        sa.func.coalesce(superseded_by, "") == "",
     )
+    if not with_replaced:
+        live = (*live, edge_not_replaced())
     if get_settings().topology_estate_graph:
         return live
     return (

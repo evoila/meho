@@ -53,7 +53,7 @@ T3 (#882) URL contract::
          &kind=...&q=...
          &selected=<uuid>
          # G10.5-T3 graph overlays (view=graph only):
-         &from=<name>[&from_kind=<kind>][&depth=N]
+         &from=<name>[&from_kind=<kind>][&from_id=<uuid>][&depth=N]
          [&direction=dependents|dependencies]
          &from=A&to=B[&from_kind=...&to_kind=...&max_hops=N]]
 
@@ -89,7 +89,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS
-from meho_backplane.topology.query import list_nodes
+from meho_backplane.topology.query import TopologyNodeListEntry, list_nodes
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.query_filters import EMPTY_STR_TO_NONE
@@ -213,10 +213,11 @@ async def _render_table(
 
     ``selected_id`` is the cross-link payload from the graph view's
     node tap: when present, the matching row is marked with
-    ``data-selected="true"`` so a small inline script can scroll it
-    into view + highlight it. Cross-tenant ids decay safely: the row
-    simply does not exist in the rendered fragment, so the
-    ``data-selected`` marker no-ops.
+    ``data-selected="true"`` so a small script can scroll it into view
+    and open its details. A selected node that the filter or the limit
+    leaves out comes first, in a row that says so: a person who comes from
+    the map keeps the selection. An id of another tenant and one that never
+    existed look the same: the table says that the node was not found.
     """
     nodes = await list_nodes(
         db_session,
@@ -227,6 +228,10 @@ async def _render_table(
         direction=direction.value,
         limit=limit,
     )
+    pinned: list[TopologyNodeListEntry] = []
+    left_out = selected_id is not None and all(node.id != selected_id for node in nodes)
+    if left_out:
+        pinned = await list_nodes(db_session, session_ctx.tenant_id, node_id=selected_id, limit=1)
     is_fragment = _is_htmx_request(request)
     # The page header carries the tenant_admin-only "Bulk import" button
     # (Task #1954). Resolve the role probe only for the full-page render —
@@ -243,6 +248,8 @@ async def _render_table(
         "page_title": "Topology",
         "active_surface": "topology",
         "nodes": nodes,
+        "pinned": pinned,
+        "selected_missing": left_out and not pinned,
         # ``is_fragment`` drives the sortable head's out-of-band re-render:
         # on an HTMX sort / filter swap the ``_table_rows.html`` fragment
         # emits ``_table_head.html`` with ``hx-swap-oob`` so the head's
@@ -481,6 +488,10 @@ def build_table_router() -> APIRouter:
         # a Python parse error).
         from_: str | None = Query(default=None, alias="from", max_length=256),
         from_kind: str | None = Query(default=None, max_length=64),
+        from_id: uuid.UUID | None = Query(
+            default=None,
+            description="Id of the ``from`` node, when several have its name and kind.",
+        ),
         to: str | None = Query(default=None, max_length=256),
         to_kind: str | None = Query(default=None, max_length=64),
         depth: int | None = Query(default=None, ge=1, le=MAX_OVERLAY_DEPTH),
@@ -503,6 +514,7 @@ def build_table_router() -> APIRouter:
                 selected_id=selected,
                 from_name=from_,
                 from_kind=from_kind,
+                from_id=from_id,
                 to_name=to,
                 to_kind=to_kind,
                 direction=_resolve_overlay_direction(direction=direction, from_=from_, to=to),

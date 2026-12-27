@@ -388,6 +388,7 @@
       url.searchParams.delete("selected");
     }
     window.history.replaceState({}, "", url.toString());
+    if (window.mehoTopology) window.mehoTopology.syncViewLinks();
   }
 
   // Sync the "Show in table" header link's ``?selected=`` so a click
@@ -1379,6 +1380,9 @@
     }
 
     if (selectedId) {
+      // The graph draws a limited number of nodes. The details of a selected
+      // node open also when it is not one of them.
+      if (cy.getElementById(selectedId).length === 0) openDrawerForNode(selectedId);
       cy.one("layoutstop", function () {
         const node = cy.getElementById(selectedId);
         if (node && node.length > 0) {

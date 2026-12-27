@@ -17865,6 +17865,9 @@
               }
             }
           },
+          "303": {
+            "description": "``view=graph`` for a caller that may not see every node of the tenant. Goes to the estate page, which shows only what the caller may see. An htmx request gets 204 with ``HX-Redirect``."
+          },
           "404": {
             "description": "Overlay anchor (``?from=<name>``) or path endpoint (``?from=&to=``) does not resolve in the caller's tenant. Returns the overlay-error fragment.",
             "content": {
@@ -17873,6 +17876,12 @@
           },
           "409": {
             "description": "Overlay anchor or path endpoint is a bare name that resolves to multiple kinds in the caller's tenant (``kind=`` disambiguation required). Returns the overlay-error fragment with the candidate kinds.",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "503": {
+            "description": "The nodes, or what the caller may see, cannot be read. No node is shown.",
             "content": {
               "text/html": {}
             }
@@ -19085,10 +19094,13 @@
             }
           },
           "404": {
-            "description": "Node id does not exist in this tenant (or exists only for another tenant). Returns the not-found drawer fragment.",
+            "description": "Node id does not exist in this tenant, exists only for another tenant, or is a node the caller may not see. Returns the not-found drawer fragment.",
             "content": {
               "text/html": {}
             }
+          },
+          "503": {
+            "description": "The node, or what the caller may see, cannot be read. Nothing is known."
           },
           "422": {
             "description": "Validation Error",

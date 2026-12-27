@@ -73,6 +73,7 @@ from meho_backplane.topology.grouping import load_target_labels
 from meho_backplane.topology.health import NodeHealth, load_estate_health
 from meho_backplane.topology.identity_mode import not_legacy_scope
 from meho_backplane.topology.query import TopologyNodeListEntry, list_nodes
+from meho_backplane.topology.visibility import NodeVisibility
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.topology.drift import (
@@ -751,6 +752,7 @@ async def _render_full_inventory(
     *,
     session_ctx: UISessionContext,
     db_session: AsyncSession,
+    visibility: NodeVisibility,
     kind: str | None,
     name_contains: str | None,
     selected_id: uuid.UUID | None,
@@ -766,6 +768,7 @@ async def _render_full_inventory(
     nodes = await list_nodes(
         db_session,
         session_ctx.tenant_id,
+        visibility=visibility,
         kind=kind,
         name_contains=name_contains,
         sort="name",
@@ -1051,6 +1054,7 @@ async def render_graph(
     *,
     session_ctx: UISessionContext,
     db_session: AsyncSession,
+    visibility: NodeVisibility,
     kind: str | None,
     name_contains: str | None,
     selected_id: uuid.UUID | None,
@@ -1085,6 +1089,10 @@ async def render_graph(
     (G10.5-T3 work-item #3): the response is the data-island fragment
     only, swapped in by HTMX's ``every 30s`` trigger without
     rewriting the chrome.
+
+    Only the full inventory knows *visibility*: the overlays walk every
+    node of the tenant. So the route calls this only for a caller that
+    may see every node.
 
     The 500-node cap (T2 / #881) is enforced on every branch via
     :data:`GRAPH_NODE_CAP`. ``selected_id`` round-trips the cross-
@@ -1127,6 +1135,7 @@ async def render_graph(
         request,
         session_ctx=session_ctx,
         db_session=db_session,
+        visibility=visibility,
         kind=kind,
         name_contains=name_contains,
         selected_id=selected_id,

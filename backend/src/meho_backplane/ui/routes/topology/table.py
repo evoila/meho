@@ -38,6 +38,14 @@ body field carries a tenant id. Another tenant's node never renders
 -- the acceptance criterion is enforced at the substrate layer (the
 listing SQL's first ``WHERE`` clause), not the template.
 
+Inside the tenant a caller sees only the nodes of the targets it may
+see: the bound target view and the read scope of a service login both
+count (:mod:`meho_backplane.topology.visibility`). A hidden node is not
+in a row, not in a "Children" count and not found by ``q``. The old graph
+walks the graph by name and does not know these limits, so a caller that
+has one is sent to the estate page, which does. When the view, the scope
+or the nodes cannot be read, the answer is 503, never an empty table.
+
 Sort column + direction defaults are the ``name`` column ascending
 -- a stable, human-meaningful order. ``view=graph`` switches to the
 Cytoscape view; ``view=table`` (or unset) keeps the tabular surface.
@@ -82,13 +90,14 @@ import uuid
 from enum import StrEnum
 from typing import Annotated, Final
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS
+from meho_backplane.no_store import NO_STORE_HEADERS, set_no_store
 from meho_backplane.topology.query import TopologyNodeListEntry, list_nodes
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
@@ -101,6 +110,7 @@ from meho_backplane.ui.routes.topology.queries import (
     MAX_OVERLAY_DEPTH,
     MAX_PATH_MAX_HOPS,
 )
+from meho_backplane.ui.routes.topology.read_access import UNREADABLE, nodes_seen_by, unavailable
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_table_router"]
@@ -154,6 +164,9 @@ class _SortDirection(StrEnum):
 _LIMIT_DEFAULT: Final[int] = 50
 _LIMIT_MAX: Final[int] = 500
 
+#: Where a caller that may not see every node goes instead of the old graph.
+_ESTATE_PATH: Final[str] = "/ui/topology/estate"
+
 
 def _is_htmx_request(request: Request) -> bool:
     """Return ``True`` when the request was issued by HTMX.
@@ -200,7 +213,7 @@ async def _render_table(
 ) -> HTMLResponse:
     """Render ``GET /ui/topology[?view=table]``.
 
-    Pulls the tenant's nodes via :func:`list_nodes` and renders
+    Pulls the nodes the caller may see via :func:`list_nodes` and renders
     either the full page (browser nav) or the table-body fragment
     (HTMX swap) per the ``HX-Request`` header.
 
@@ -217,22 +230,34 @@ async def _render_table(
     and open its details. A selected node that the filter or the limit
     leaves out comes first, in a row that says so: a person who comes from
     the map keeps the selection. An id of another tenant and one that never
-    existed look the same: the table says that the node was not found.
+    existed look the same: the table says that the node was not found. So
+    does an id of a node the caller may not see.
     """
-    nodes = await list_nodes(
-        db_session,
-        session_ctx.tenant_id,
-        kind=kind,
-        name_contains=name_contains,
-        sort=sort.value,
-        direction=direction.value,
-        limit=limit,
-    )
-    pinned: list[TopologyNodeListEntry] = []
-    left_out = selected_id is not None and all(node.id != selected_id for node in nodes)
-    if left_out:
-        pinned = await list_nodes(db_session, session_ctx.tenant_id, node_id=selected_id, limit=1)
     is_fragment = _is_htmx_request(request)
+    pinned: list[TopologyNodeListEntry] = []
+    try:
+        visibility = await nodes_seen_by(session_ctx)
+        nodes = await list_nodes(
+            db_session,
+            session_ctx.tenant_id,
+            visibility=visibility,
+            kind=kind,
+            name_contains=name_contains,
+            sort=sort.value,
+            direction=direction.value,
+            limit=limit,
+        )
+        left_out = selected_id is not None and all(node.id != selected_id for node in nodes)
+        if left_out:
+            pinned = await list_nodes(
+                db_session,
+                session_ctx.tenant_id,
+                visibility=visibility,
+                node_id=selected_id,
+                limit=1,
+            )
+    except UNREADABLE as exc:
+        return unavailable(request, session_ctx, exc, page=not is_fragment)
     # The page header carries the tenant_admin-only "Bulk import" button
     # (Task #1954). Resolve the role probe only for the full-page render —
     # the table-body fragment swap (sort / filter) does not re-render the
@@ -284,7 +309,14 @@ async def _render_table(
     # is intentionally not ``HttpOnly`` -- HTMX needs to read it to
     # populate ``X-CSRF-Token`` on the outbound request.
     set_csrf_cookie(response, csrf_token)
-    return response
+    return set_no_store(response)
+
+
+def _to_estate(request: Request) -> Response:
+    """Send the browser to the estate page, also from an open graph page that polls."""
+    if _is_htmx_request(request):
+        return Response(status_code=204, headers={**NO_STORE_HEADERS, "HX-Redirect": _ESTATE_PATH})
+    return RedirectResponse(_ESTATE_PATH, status_code=303, headers=NO_STORE_HEADERS)
 
 
 def _next_direction_factory(
@@ -499,29 +531,36 @@ def build_table_router() -> APIRouter:
         drift: str | None = Query(default=None, max_length=64),
         session_ctx: UISessionContext = _require_ui_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
-    ) -> HTMLResponse:
+    ) -> Response:
         """Serve the topology UI, branching on ``?view=``. See module
         docstring for the URL contract + dual-purpose ``direction``
         semantics (table sort vs graph overlay).
         """
         if view == _ViewMode.GRAPH:
-            return await render_graph(
-                request,
-                session_ctx=session_ctx,
-                db_session=db_session,
-                kind=kind,
-                name_contains=q,
-                selected_id=selected,
-                from_name=from_,
-                from_kind=from_kind,
-                from_id=from_id,
-                to_name=to,
-                to_kind=to_kind,
-                direction=_resolve_overlay_direction(direction=direction, from_=from_, to=to),
-                depth=_resolve_overlay_depth(depth=depth, from_=from_, to=to),
-                max_hops=_resolve_path_max_hops(max_hops=max_hops, from_=from_, to=to),
-                drift=drift,
-            )
+            try:
+                visibility = await nodes_seen_by(session_ctx)
+                if visibility.hides_nodes:
+                    return _to_estate(request)
+                return await render_graph(
+                    request,
+                    session_ctx=session_ctx,
+                    db_session=db_session,
+                    visibility=visibility,
+                    kind=kind,
+                    name_contains=q,
+                    selected_id=selected,
+                    from_name=from_,
+                    from_kind=from_kind,
+                    from_id=from_id,
+                    to_name=to,
+                    to_kind=to_kind,
+                    direction=_resolve_overlay_direction(direction=direction, from_=from_, to=to),
+                    depth=_resolve_overlay_depth(depth=depth, from_=from_, to=to),
+                    max_hops=_resolve_path_max_hops(max_hops=max_hops, from_=from_, to=to),
+                    drift=drift,
+                )
+            except UNREADABLE as exc:
+                return unavailable(request, session_ctx, exc, page=not _is_htmx_request(request))
         return await _render_table(
             request,
             sort=sort,
@@ -548,6 +587,14 @@ def build_table_router() -> APIRouter:
         # OpenAPI snapshot keeps the generated CLI client + downstream
         # contract consumers in sync with the runtime behaviour.
         responses={
+            303: {
+                "description": (
+                    "``view=graph`` for a caller that may not see every node "
+                    "of the tenant. Goes to the estate page, which shows only "
+                    "what the caller may see. An htmx request gets 204 with "
+                    "``HX-Redirect``."
+                ),
+            },
             404: {
                 "description": (
                     "Overlay anchor (``?from=<name>``) or path endpoint "
@@ -562,6 +609,12 @@ def build_table_router() -> APIRouter:
                     "resolves to multiple kinds in the caller's tenant "
                     "(``kind=`` disambiguation required). Returns the "
                     "overlay-error fragment with the candidate kinds."
+                ),
+                "content": {"text/html": {}},
+            },
+            503: {
+                "description": (
+                    "The nodes, or what the caller may see, cannot be read. No node is shown."
                 ),
                 "content": {"text/html": {}},
             },

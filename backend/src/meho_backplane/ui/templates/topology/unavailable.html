@@ -1,0 +1,20 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The whole-page answer of ``GET /ui/topology`` with status 503: MEHO could
+  not read the nodes, or what this caller may see. It shows no row and no
+  count, because an empty table would look like an empty tenant.
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Topology &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="space-y-4">
+  <h1 class="flex items-center gap-2 text-2xl font-semibold">Topology{% include "_maturity_badge.html" %}</h1>
+  <div class="alert alert-error" role="alert" data-test="topology-unavailable">
+    <span>MEHO cannot read the topology now, so no node is shown. Load the page again in a moment.</span>
+  </div>
+</section>
+{% endblock %}

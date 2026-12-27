@@ -1,0 +1,38 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Where each setting lives, for the policy page. Fixed text and links.
+-#}
+<section class="card border border-base-300 bg-base-100" aria-labelledby="policy-where-heading" data-policy-where>
+  <div class="card-body gap-2 p-4 text-sm">
+    <h2 id="policy-where-heading" class="text-lg font-semibold">Where does each setting live?</h2>
+    <p>Four places decide together whether a call runs, waits for a person, or is refused:</p>
+    <ol class="list-decimal space-y-1 pl-5">
+      <li>
+        <span class="font-semibold">Connectors:</span> what can be called at all. Turn connectors and
+        operations on or off in the <a class="link" href="/ui/connectors/registry">connector registry</a>.
+        Set up the systems behind them, and mark one as high risk, on the
+        <a class="link" href="/ui/connectors">Targets page</a>. An operation that is off never runs.
+      </li>
+      <li>
+        <span class="font-semibold">Outer limits of the install</span> (this page): how far any tenant may
+        let an agent run without a person. Only a Platform Admin changes them.
+      </li>
+      <li>
+        <span class="font-semibold">Rules of this tenant</span> (this page): which agents run calls at once,
+        and who must approve a call that waits. An Admin changes them. They stay inside the outer
+        limits, and they can only make approvals stricter.
+      </li>
+      <li>
+        <span class="font-semibold">Standing permissions:</span> what one named agent may call, and what one
+        service login may run without a person each time. Manage them on the
+        <a class="link" href="/ui/grants">Grants page</a>.
+      </li>
+    </ol>
+    <p>
+      The fixed rules below come first. No setting in the four places lets a call run where a
+      fixed rule makes it wait.
+    </p>
+  </div>
+</section>

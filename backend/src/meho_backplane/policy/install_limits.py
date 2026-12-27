@@ -10,12 +10,8 @@ a policy file and plans the import of that file
 as stored. Nothing is written here: the file goes through ``policy.apply``.
 
 The import replaces the whole policy. So a stored policy that MEHO cannot
-read in full is refused with :class:`InstallPolicyNotReadableError`, never
-counted as empty: :func:`readable_install_document` accepts it only when the
-model of the file gives back the same meaning, with no part lost.
-
-The file holds no ``risk_levels`` part and no comments. The import changes
-no risk-level edit, so these stay as stored too.
+read in full (:func:`~meho_backplane.policy.stored_edit.reads_back`) is
+refused with :class:`InstallPolicyNotReadableError`, never counted as empty.
 """
 
 from __future__ import annotations
@@ -24,25 +20,11 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, Final
 
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.policy.document import (
-    POLICY_VERSION,
-    PolicyFile,
-    canonical_sha256,
-    document_of,
-)
 from meho_backplane.policy.limits import LIMIT_KEYS, agent_limit
-from meho_backplane.policy.risk_levels import exact_texts
-from meho_backplane.policy.service import (
-    POLICY_CHANGED,
-    PolicyPlan,
-    _dump,
-    _not_readable,
-    _stored_document,
-    build_plan,
-)
+from meho_backplane.policy.service import PolicyPlan, _stored_document
+from meho_backplane.policy.stored_edit import plan_document, reads_back
 
 __all__ = [
     "INSTALL_POLICY_NOT_READABLE",
@@ -68,19 +50,9 @@ class InstallPolicyNotReadableError(ValueError):
 
 def readable_install_document(stored: Any) -> dict[str, Any]:
     """*stored* when MEHO reads every part of it, else :class:`InstallPolicyNotReadableError`."""
-    if not isinstance(stored, dict) or not stored:
-        raise InstallPolicyNotReadableError
-    try:
-        model = PolicyFile.model_validate({"policy": POLICY_VERSION, **stored})
-    except ValidationError:
-        raise InstallPolicyNotReadableError from None
-    if _not_readable("install", stored) or not _same_meaning(document_of(model), stored):
+    if not isinstance(stored, dict) or not stored or not reads_back("install", stored):
         raise InstallPolicyNotReadableError
     return stored
-
-
-def _same_meaning(left: dict[str, Any], right: dict[str, Any]) -> bool:
-    return canonical_sha256(left) == canonical_sha256(right)
 
 
 def document_with_limits(document: dict[str, Any], levels: Mapping[str, str]) -> dict[str, Any]:
@@ -114,11 +86,11 @@ async def plan_limits(
     mistake (:data:`~meho_backplane.policy.service.POLICY_CHANGED`).
     """
     stored = readable_install_document(await _stored_document(session, "install", None))
-    document = document_with_limits(stored, levels)
-    content = _dump(exact_texts({"policy": POLICY_VERSION, **document})).encode("utf-8")
-    plan = await build_plan(session, scope="install", tenant_id=tenant_id, content=content)
-    if plan.document is not None and not _same_meaning(plan.document, document):
-        raise InstallPolicyNotReadableError
-    if plan.based_on != canonical_sha256(stored):
-        plan.mistakes = [POLICY_CHANGED]
-    return content, plan
+    return await plan_document(
+        session,
+        scope="install",
+        tenant_id=tenant_id,
+        stored=stored,
+        document=document_with_limits(stored, levels),
+        not_readable=InstallPolicyNotReadableError(),
+    )

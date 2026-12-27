@@ -1,0 +1,72 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The form of one agent rule (``GET /ui/policy/agents/form``). It posts to the
+  preview, which writes nothing. The CSRF token and the tenant of the page go
+  with every htmx request (``csrf-token.js``, ``page-tenant.js``).
+
+    * ``rule``     -- the stored rule, or none for a new one.
+    * ``based_on`` -- the hash of the stored policy that this form shows.
+    * ``callers``, ``roles``, ``levels`` -- the values that a rule can have.
+    * ``connectors`` -- the connectors of this tenant. ``gone_connectors``:
+                      those the rule names and the tenant no longer has.
+-#}
+{% set named = (rule.get("connectors") if rule else none) or [] %}
+<div class="max-w-3xl space-y-3 rounded-box border border-base-300 p-4">
+  <h3 class="font-semibold">{% if rule %}Change the rule {{ rule.name }}{% else %}Add a rule{% endif %}</h3>
+  <form hx-post="/ui/policy/agents/preview" hx-target="#policy-rule-result" hx-swap="innerHTML"
+        class="space-y-3" data-policy-rule-form>
+    <input type="hidden" name="action" value="{{ "change" if rule else "add" }}" />
+    <input type="hidden" name="rule" value="{{ rule.name if rule else "" }}" />
+    <input type="hidden" name="based_on" value="{{ based_on }}" />
+    <div class="flex flex-wrap items-end gap-3">
+      <label class="text-sm">Name
+        <input name="name" value="{{ rule.name if rule else "" }}" required maxlength="63"
+               placeholder="for example ops-assistant" class="input input-bordered input-sm font-mono" />
+      </label>
+      <label class="text-sm">Who calls
+        <select name="caller" class="select select-bordered select-sm">
+          {% for caller in callers %}<option value="{{ caller }}"{% if rule and rule.caller == caller %} selected{% endif %}>{{ caller | replace("_", " ") }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="text-sm">Runs at once up to
+        <select name="up_to" class="select select-bordered select-sm">
+          {% for level in levels %}<option value="{{ level }}"{% if rule and rule.up_to == level %} selected{% endif %}>{{ level }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    <p class="text-xs text-muted">
+      A personal agent is a person's own login used by a tool. A service agent is an agent login,
+      a service login or a hosted agent run. A rule cannot go above the outer limit of the install.
+    </p>
+    <fieldset class="text-sm">
+      <legend>Roles of the login</legend>
+      {% for role in roles %}
+        <label class="mr-4 inline-flex items-center gap-2"><input type="checkbox" class="checkbox checkbox-sm" name="roles" value="{{ role }}"{% if rule and role in rule.roles %} checked{% endif %} />{{ role }}</label>
+      {% endfor %}
+    </fieldset>
+    <fieldset class="space-y-1 text-sm">
+      <legend>Connectors</legend>
+      <label class="flex items-center gap-2"><input type="radio" class="radio radio-sm" name="connector_scope" value="every"{% if not named %} checked{% endif %} />Every connector</label>
+      <label class="flex items-center gap-2"><input type="radio" class="radio radio-sm" name="connector_scope" value="named"{% if named %} checked{% endif %} />Only these connectors:</label>
+      <div class="max-h-48 overflow-auto rounded-box border border-base-300 p-2" tabindex="0" role="group" aria-label="Connectors of this tenant">
+        {% for connector in gone_connectors + connectors %}
+          <label class="flex items-center gap-2 font-mono text-xs"><input type="checkbox" class="checkbox checkbox-xs" name="connectors" value="{{ connector }}"{% if connector in named %} checked{% endif %} />{{ connector }}{% if connector in gone_connectors %} (not in this tenant now){% endif %}</label>
+        {% else %}
+          <p class="text-xs text-muted" data-policy-rule-no-connectors>This tenant has no connector that is on.</p>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <button type="submit" class="btn btn-sm btn-primary" data-policy-rule-preview>Show what changes</button>
+  </form>
+  {% if rule %}
+    <form hx-post="/ui/policy/agents/preview" hx-target="#policy-rule-result" hx-swap="innerHTML" data-policy-rule-remove-form>
+      <input type="hidden" name="action" value="remove" />
+      <input type="hidden" name="rule" value="{{ rule.name }}" />
+      <input type="hidden" name="based_on" value="{{ based_on }}" />
+      <button type="submit" class="btn btn-sm" data-policy-rule-remove>Show what changes without this rule</button>
+    </form>
+  {% endif %}
+  <div id="policy-rule-result" aria-live="polite"></div>
+</div>

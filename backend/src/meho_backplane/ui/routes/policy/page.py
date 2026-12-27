@@ -17,6 +17,10 @@ The page shows:
   (:mod:`meho_backplane.ui.routes.policy.edit`);
 * the outer limits of the install. Only a Platform Admin gets the form that
   changes them (:mod:`meho_backplane.ui.routes.policy.limits_edit`);
+* the stricter approvals of the tenant's file, by risk level and by operation.
+  A person who may edit gets forms for them and for one agent rule at a time
+  (:mod:`meho_backplane.ui.routes.policy.tenant_edit`);
+* where each setting lives: this page, the grants page and the connector pages;
 * the fixed rules (:data:`~meho_backplane.policy.fixed_rules.FIXED_RULES`),
   each with its id ``floor:<id>`` and its sentence. They hold whatever the
   policy says;
@@ -50,9 +54,12 @@ from fastapi.responses import HTMLResponse
 from meho_backplane.api.v1.operation_overrides import load_override_rows
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import TenantPolicy
 from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.policy import fixed_rules
 from meho_backplane.policy.agent_rules import read_rules_from_document
+from meho_backplane.policy.approvals_part import APPROVER_ROLES
+from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.install_limits import (
     InstallPolicyNotReadableError,
     readable_install_document,
@@ -61,6 +68,10 @@ from meho_backplane.policy.limits import LIMIT_LEVELS
 from meho_backplane.policy.model import AGENT_COLUMNS, CELL_LEVELS, cells_of
 from meho_backplane.policy.service import KEEP_REVISIONS, builtin_install_document, list_history
 from meho_backplane.policy.store import _documents
+from meho_backplane.policy.tenant_edit import (
+    TenantPolicyNotReadableError,
+    readable_tenant_document,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.policy.edit import (
@@ -72,6 +83,12 @@ from meho_backplane.ui.routes.policy.edit import (
     resolve_policy_admin,
 )
 from meho_backplane.ui.routes.policy.limits_edit import ask_limits, preview_limits
+from meho_backplane.ui.routes.policy.tenant_edit import (
+    approver_choices,
+    preview_approvals,
+    preview_rule,
+    rule_form,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["POLICY_NEEDS_ADMIN", "build_policy_router"]
@@ -102,6 +119,7 @@ async def _policy_page(
             ],
             "rows": [row.model_dump() for row in rows],
             "policy_not_readable": not_readable,
+            "may_edit": is_human_principal(operator),
             "may_edit_limits": operator.platform_admin and is_human_principal(operator),
         },
     )
@@ -123,6 +141,7 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
     if stricter.not_readable:
         cells, _, _ = cells_of(builtin_install_document(), None)
     return {
+        **_tenant_edit(install_document, tenant),
         "grid": [
             (column, [cells.cell(column, level) for level in CELL_LEVELS], getattr(limits, column))
             for column in AGENT_COLUMNS
@@ -139,6 +158,21 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
             else ""
         ),
         "history": history,
+    }
+
+
+def _tenant_edit(install_document: Any, tenant: TenantPolicy | None) -> dict[str, Any]:
+    """What the forms of the tenant's policy show, or why they cannot change it."""
+    try:
+        document, error = readable_tenant_document(tenant), ""
+    except TenantPolicyNotReadableError as exc:
+        document, error = {}, str(exc)
+    return {
+        "tenant_edit_error": error,
+        "tenant_based_on": canonical_sha256(document),
+        "approver_choices": approver_choices(install_document, document),
+        "approver_roles": APPROVER_ROLES,
+        "operation_rules": (document.get("approvals") or {}).get("operations") or [],
     }
 
 
@@ -160,6 +194,9 @@ def build_policy_router() -> APIRouter:
         ("/ui/policy/file/import", import_file, "POST"),
         ("/ui/policy/limits/preview", preview_limits, "POST"),
         ("/ui/policy/limits/request", ask_limits, "POST"),
+        ("/ui/policy/agents/form", rule_form, "GET"),
+        ("/ui/policy/agents/preview", preview_rule, "POST"),
+        ("/ui/policy/approvals/preview", preview_approvals, "POST"),
         ("/ui/policy/explain", explain_form, "POST"),
         ("/ui/policy/explain/logins", explain_logins, "GET"),
     ]

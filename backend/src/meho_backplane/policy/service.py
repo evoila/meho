@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
 from meho_backplane.policy.agent_rules_plan import agents_plan
-from meho_backplane.policy.approvals_part import approvals_diff, not_readable_in
+from meho_backplane.policy.approvals_part import approvals_diff
 from meho_backplane.policy.classification import (
     Classification,
     ClassificationEntry,
@@ -76,6 +76,7 @@ from meho_backplane.policy.risk_levels import (
     stored_risk_levels,
 )
 from meho_backplane.policy.store import _lock_tenant_policy, _override_entries_for
+from meho_backplane.policy.stored_read import approvals_not_readable, reads_back
 from meho_backplane.policy.validate import (
     KnownOp,
     check_document,
@@ -85,6 +86,7 @@ from meho_backplane.policy.validate import (
 )
 
 __all__ = [
+    "INSTALL_POLICY_UNREADABLE",
     "KEEP_REVISIONS",
     "NO_CHANGE",
     "POLICY_CHANGED",
@@ -109,6 +111,13 @@ NO_CHANGE: Final[str] = "No change."
 #: Why an approved import did not run: the stored policy moved after the plan.
 POLICY_CHANGED: Final[str] = (
     "The policy changed after this import was planned. Run the preview again."
+)
+
+#: Why nothing is planned for a tenant while the install's stored policy cannot be read.
+INSTALL_POLICY_UNREADABLE: Final[str] = (
+    "MEHO cannot read the stored policy of the install, so it cannot tell what the policy of "
+    "a tenant may change. Nothing changed. A Platform Admin must import a readable policy file "
+    "for the install first."
 )
 
 #: How many imported files MEHO keeps per tenant (and for the install).
@@ -190,12 +199,6 @@ async def _stored_document(
     if stored is not None:
         return stored.document
     return builtin_install_document() if scope == "install" else None
-
-
-def _not_readable(scope: str, stored: dict[str, Any] | None) -> bool:
-    """True when the stored approvals part of *scope* cannot be read."""
-    pair = (stored, None) if scope == "install" else (None, stored)
-    return bool(not_readable_in(*pair))
 
 
 async def stored_policy_sha256(
@@ -514,6 +517,10 @@ async def _build_plan_now(
     other: list[ClassificationEntry] = []
     if scope == "tenant":
         install_document = await _stored_document(session, "install", None)
+        # A part that cannot be read never counts as "no rules" or as the default.
+        if not reads_back("install", install_document):
+            plan.mistakes = [INSTALL_POLICY_UNREADABLE, *part_mistakes]
+            return plan
         if tenant_id is not None:
             other = await _override_entries_for(session, tenant_id)
     ops = await load_known_ops(session, scope=scope, tenant_id=tenant_id)
@@ -545,7 +552,7 @@ async def _build_plan_now(
     plan.document = document
     # A stored part that cannot be read is repaired by any readable file, also
     # one whose hash is the same as the stored one.
-    plan.no_change = canonical_sha256(document) == plan.based_on and not _not_readable(
+    plan.no_change = canonical_sha256(document) == plan.based_on and not approvals_not_readable(
         scope, before
     )
     plan.diff = _build_diff(

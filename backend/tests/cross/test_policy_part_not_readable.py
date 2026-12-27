@@ -63,6 +63,7 @@ from meho_backplane.policy.approvals_part import (
     operation_rule_for,
     stricter_approvals,
 )
+from meho_backplane.policy.service import INSTALL_POLICY_UNREADABLE
 from meho_backplane.web_push import send as web_push_send
 from tests._agent_grants import give_read_everything
 from tests._approve_rule_helpers import (
@@ -511,11 +512,12 @@ _READER_CALLERS: dict[tuple[str, str], str] = {
     ("operations/approval_queue.py", "not_readable_in"): "ApprovePolicy.not_readable_in, the fact",
     ("policy/approvals_part.py", "not_readable_in"): "the fact alone, by isinstance",
     ("ui/routes/policy/page.py", "_policy_page"): "shows the alert",
+    ("ui/routes/policy/tenant_edit.py", "approver_choices"): "empty: an alert and no form",
     ("connectors/policy/read.py", "_summary"): "policy.read is an error, no part is shown",
     ("ui/routes/roles.py", "_roles_page"): "shows the alert, only a Platform Admin approves",
     ("operations/decide_call.py", "_inputs"): "the gate's op_rule: decide() waits",
     ("policy/model.py", "cells_of"): "Stricter.not_readable",
-    ("policy/service.py", "_not_readable"): "a repair of the part is a change",
+    ("policy/stored_read.py", "approvals_not_readable"): "a repair of the part is a change",
     ("policy/agent_rules_plan.py", "_approvals_change"): "a repair changes what runs at once",
     ("policy/approvals_part.py", "operation_rules"): "empty; its callers ask not_readable_in first",
     ("policy/loosening.py", "_approval_items"): "a repair of the part loosens: its own item",
@@ -696,7 +698,7 @@ def test_a_tenant_import_while_the_install_part_cannot_be_read_gets_a_plain_mist
 
     plan = _preview_import(text)
 
-    assert any("install's stored approvals part cannot be read" in m for m in plan["mistakes"])
+    assert INSTALL_POLICY_UNREADABLE in plan["mistakes"]
 
 
 def _agent_call(caller: Operator) -> dict[str, Any]:

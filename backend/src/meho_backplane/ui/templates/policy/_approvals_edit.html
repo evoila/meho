@@ -1,0 +1,86 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The stricter approvals of the tenant, a part of ``policy/index.html`` (its
+  context contract names the variables). A login that may not edit sees the
+  same rules without a form. Each form posts to the preview, which writes nothing.
+-#}
+<section class="space-y-3" data-policy-approvals>
+  <h2 class="text-lg font-semibold">Stricter approvals of this tenant</h2>
+  <p class="text-sm text-muted">
+    Who may approve a call that waits. A tenant can only ask for a higher role than the install
+    does. A tenant can also name operations that wait for a person on every call.
+  </p>
+  {% if tenant_edit_error %}
+    <p role="alert" class="alert alert-error text-sm" data-policy-approvals-error>{{ tenant_edit_error }}</p>
+  {% elif not approver_choices %}
+    <p role="alert" class="alert alert-error text-sm" data-policy-approvals-error>
+      MEHO cannot read the whole stored policy of the install, so nobody can change the approvals of
+      this tenant here. A Platform Admin must import a readable policy file for the install first.
+    </p>
+  {% else %}
+    {% if may_edit %}
+      <form hx-post="/ui/policy/approvals/preview" hx-target="#policy-approvals-result" hx-swap="innerHTML"
+            hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="flex flex-wrap items-end gap-3" data-policy-approvals-levels-form>
+        <input type="hidden" name="action" value="levels" />
+        <input type="hidden" name="based_on" value="{{ tenant_based_on }}" />
+        {% for choice in approver_choices %}
+          <label class="text-sm">A {{ choice.level }} call
+            <select name="{{ choice.level }}" class="select select-bordered select-sm">
+              <option value="">no rule here ({{ choice.lowest }} or higher)</option>
+              {% for role in choice.roles %}<option value="{{ role }}"{% if role == choice.chosen %} selected{% endif %}>{{ role }} or higher</option>{% endfor %}
+            </select>
+          </label>
+        {% endfor %}
+        <button type="submit" class="btn btn-sm btn-primary" data-policy-approvals-preview>Show what changes</button>
+      </form>
+    {% else %}
+      <ul class="text-sm">
+        {% for choice in approver_choices %}
+          <li data-policy-approver="{{ choice.level }}">A {{ choice.level }} call: {{ choice.chosen or choice.lowest }} or higher approves.</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+
+    <h3 class="font-semibold">Operations that always wait</h3>
+    {% if operation_rules %}
+      <ul class="space-y-1 text-sm">
+        {% for entry in operation_rules %}
+          <li class="flex flex-wrap items-center gap-3" data-policy-operation-rule="{{ entry.op_id }}">
+            <span><code class="text-xs [overflow-wrap:anywhere]">{{ entry.op_id }}</code>: {{ entry.approver }} or higher approves{% if entry.preview %}, and the request must show a preview{% endif %}.</span>
+            {% if may_edit %}
+              <form hx-post="/ui/policy/approvals/preview" hx-target="#policy-approvals-result" hx-swap="innerHTML"
+                    hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+                <input type="hidden" name="action" value="remove_operation" />
+                <input type="hidden" name="based_on" value="{{ tenant_based_on }}" />
+                <input type="hidden" name="op_id" value="{{ entry.op_id }}" />
+                <button type="submit" class="btn btn-xs" aria-label="Show what changes without the rule for {{ entry.op_id }}" data-policy-operation-remove>Remove</button>
+              </form>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="text-sm text-muted" data-policy-operation-rules-empty>This tenant names no operation.</p>
+    {% endif %}
+    {% if may_edit %}
+      <form hx-post="/ui/policy/approvals/preview" hx-target="#policy-approvals-result" hx-swap="innerHTML"
+            hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="flex flex-wrap items-end gap-3" data-policy-operation-form>
+        <input type="hidden" name="action" value="operation" />
+        <input type="hidden" name="based_on" value="{{ tenant_based_on }}" />
+        <label class="text-sm">Operation (a rule that is there is replaced)
+          <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-bordered input-sm font-mono" />
+        </label>
+        <label class="text-sm">Who approves
+          <select name="approver" class="select select-bordered select-sm">
+            {% for role in approver_roles %}<option value="{{ role }}">{{ role }} or higher</option>{% endfor %}
+          </select>
+        </label>
+        <label class="inline-flex items-center gap-2 text-sm"><input type="checkbox" class="checkbox checkbox-sm" name="preview" value="yes" />The request must show a preview</label>
+        <button type="submit" class="btn btn-sm btn-primary">Show what changes</button>
+      </form>
+      <div id="policy-approvals-result" aria-live="polite"></div>
+    {% endif %}
+  {% endif %}
+</section>

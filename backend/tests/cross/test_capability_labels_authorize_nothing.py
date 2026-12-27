@@ -65,6 +65,8 @@ def _names_labels(tree: ast.Module) -> bool:
             if isinstance(node, ast.Name)
             else node.module or ""
             if isinstance(node, ast.ImportFrom)
+            else node.name
+            if isinstance(node, ast.alias)
             else node.value
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
             else ""

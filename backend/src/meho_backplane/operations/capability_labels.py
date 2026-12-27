@@ -8,14 +8,14 @@ Operations of different vendors that do the same job carry the same label, so
 the same search finds each of them.
 
 **A label never grants anything.** No decision, no grant, no approval rule and
-no check at a call reads it. ``tests/test_capability_labels_authorize_nothing.py``
-fails when another module starts to read the labels. Why:
+no check at a call reads it. The test
+``tests/cross/test_capability_labels_authorize_nothing.py`` fails when another
+module starts to read the labels. Why:
 ``docs/decisions/2026-12-27-discovery-only-capability-labels.md``.
 """
 
 from __future__ import annotations
 
-import re
 import uuid
 from typing import TYPE_CHECKING, Any, Final
 
@@ -49,14 +49,19 @@ CAPABILITY_LABELS_MAX: Final[int] = 8
 CAPABILITY_LABEL_MAX_CHARS: Final[int] = 64
 
 #: Two to six parts joined by dots. Each part starts with a lowercase ASCII letter.
-_LABEL: Final = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,5}")
+_PARTS_MIN: Final[int] = 2
+_PARTS_MAX: Final[int] = 6
+_FIRST_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz")
+_PART_CHARS: Final = _FIRST_CHARS | frozenset("0123456789_")
 
 
 def _is_label(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) <= CAPABILITY_LABEL_MAX_CHARS
-        and _LABEL.fullmatch(value) is not None
+    """Has *value* the form of a label? No regex: a search text of a user comes here too."""
+    if not isinstance(value, str) or len(value) > CAPABILITY_LABEL_MAX_CHARS:
+        return False
+    parts = value.split(".")
+    return _PARTS_MIN <= len(parts) <= _PARTS_MAX and all(
+        part and part[0] in _FIRST_CHARS and _PART_CHARS.issuperset(part) for part in parts
     )
 
 

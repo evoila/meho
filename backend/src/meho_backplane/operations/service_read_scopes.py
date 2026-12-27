@@ -18,7 +18,7 @@ optional "no target" entry.
   the deny reason, which starts with the stable error code
   ``read_scope_denied``, or ``None`` when the call may run.
 * :func:`targets_in_read_scope` -- the same check for an answer about many
-  targets: which of them the caller may read.
+  targets: which of them the caller may read, and whether a scope limits it.
 * :func:`split_by_read_scope` -- the same answer, but ``None`` when the caller
   has no read scope, for a caller that must tell the two apart.
 
@@ -263,15 +263,20 @@ async def split_by_read_scope[T](
 
 async def targets_in_read_scope[T](
     operator: Operator, targets: Iterable[T]
-) -> tuple[list[T], bool]:
-    """The *targets* the caller may read, and whether it may read what has no target.
+) -> tuple[list[T], bool, bool]:
+    """The *targets* the caller may read, and what else it may read.
+
+    The second value says whether it may read what has no target. The third
+    says whether a read scope limits the caller. It is ``True`` for every
+    scope, also for one that covers all of *targets*: a target that is not in
+    *targets* can still be outside the scope.
 
     Only a service login has a read scope. Any other caller, and a service
-    login without a scope, gets every target and ``True``.
+    login without a scope, gets every target, ``True`` and ``False``.
     """
     rows = list(targets)
     split = await split_by_read_scope(operator, rows)
-    return (rows, True) if split is None else split
+    return (rows, True, False) if split is None else (*split, True)
 
 
 async def read_scope_denial(*, operator: Operator, target: Any) -> str | None:

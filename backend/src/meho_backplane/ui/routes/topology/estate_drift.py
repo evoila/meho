@@ -367,13 +367,17 @@ def _properties(properties: dict[str, object]) -> list[tuple[str, str]]:
 
 
 def _earliest(since: datetime, now: datetime) -> datetime:
-    """*since*, but no older than the longest window.
+    """*since* in UTC, but no older than the longest window.
 
     A day more: the card of a node can be on the screen for a while before a
     person opens it, and the longest window moves on meanwhile.
     """
     oldest = now - MAX_DRIFT_LOOKBACK - timedelta(days=1)
-    return max(since.replace(tzinfo=UTC) if since.tzinfo is None else since, oldest)
+    start = max(since.replace(tzinfo=UTC) if since.tzinfo is None else since, oldest)
+    try:
+        return start.astimezone(UTC)
+    except OverflowError:
+        return now  # Too far in the future: a time too long ago is *oldest* by now.
 
 
 def build_estate_drift_router() -> APIRouter:

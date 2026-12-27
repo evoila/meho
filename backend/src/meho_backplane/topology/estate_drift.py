@@ -17,8 +17,8 @@ of a hidden target, one of another tenant, one that is live and one that never
 existed all give the same error.
 
 A history row can name a target that MEHO has no row of any more. Nobody can
-check whether such a target would be hidden. So a caller who may not see every
-target does not get that node.
+check whether such a target would be hidden. So a caller whom a view or a read
+scope limits does not get that node, whatever targets are left.
 
 A failed read raises. It never gives an empty or a shorter answer.
 """
@@ -154,7 +154,7 @@ def _group_of(visible: VisibleGroups, target_id: uuid.UUID | None) -> tuple[Grou
     """The group of a node of *target_id* and its label; ``None`` when it is hidden."""
     if target_id is not None and target_id in visible.labels:
         return (target_id, visible.labels[target_id]) if visible.allows(target_id) else None
-    if not visible.unassigned or (target_id is not None and visible.hidden):
+    if not visible.unassigned or (target_id is not None and not visible.all_targets):
         return None
     return "unassigned", UNASSIGNED_LABEL
 

@@ -464,6 +464,61 @@ def test_a_target_meho_does_not_know_is_for_those_who_see_everything(_bff_env: N
     assert _open(_TENANT_A, made.nodes["lost"], kind="service").status_code == 404
 
 
+def test_a_deleted_target_stays_hidden_when_the_read_scope_covers_all_that_are_left(
+    _bff_env: None,
+) -> None:
+    made = _Tenant(_TENANT_A)
+    made.target("alpha")
+    made.old_record()
+    made.removed("gone", "alpha")
+    deleted = str(uuid.uuid4())
+    made.removed("lost", None, target_id=deleted)
+    made.live("lost-changed", None)
+    states = (
+        made._state("lost-changed", None, target_id=deleted, properties={"version": version})
+        for version in ("1", "2")
+    )
+    made._change("lost-changed", "updated", *states, 1)
+    asyncio.run(_save(made))
+    asyncio.run(_scope({"target_name_pattern": "alpha"}, {"no_target": True}))
+
+    person = _get(_TENANT_A).json()
+    assert {one["name"] for one in person["removed"]} == {"gone", "lost"}
+    assert [one["id"] for one in person["changed"]] == [str(made.nodes["lost-changed"])]
+    assert _open(_TENANT_A, made.nodes["lost"]).status_code == 200
+
+    response = _get(_TENANT_A, kind="service")
+    answer = response.json()
+    assert [one["name"] for one in answer["removed"]] == ["gone"]
+    assert (answer["changed"], answer["removed_total"]) == ([], 1)
+    assert answer["summary"] == "Nodes in 24 h: 0 added, 0 changed, 1 removed."
+    assert "lost" not in response.text and str(made.nodes["lost-changed"]) not in response.text
+    unknown = _open(_TENANT_A, uuid.uuid4(), kind="service")
+    refused = _open(_TENANT_A, made.nodes["lost"], kind="service")
+    assert (refused.status_code, refused.text) == (404, unknown.text)
+    assert _open(_TENANT_A, made.nodes["gone"], kind="service").status_code == 200
+
+
+def test_a_read_scope_of_no_target_shows_only_nodes_that_never_had_one(_bff_env: None) -> None:
+    made = _Tenant(_TENANT_A)
+    made.removed("lost", None, target_id=str(uuid.uuid4()))
+    made.removed("gone-feed", None)
+    asyncio.run(_save(made))
+
+    # A service login without a read scope may see every target, like a person.
+    for kind in (None, "service"):
+        names = {one["name"] for one in _get(_TENANT_A, kind=kind).json()["removed"]}
+        assert names == {"lost", "gone-feed"}, kind
+
+    asyncio.run(_scope({"no_target": True}))
+    answer = _get(_TENANT_A, kind="service").json()
+    assert [one["name"] for one in answer["removed"]] == ["gone-feed"]
+    assert answer["removed_total"] == 1
+    assert _open(_TENANT_A, made.nodes["gone-feed"], kind="service").status_code == 200
+    assert _open(_TENANT_A, made.nodes["lost"], kind="service").status_code == 404
+    assert _open(_TENANT_A, made.nodes["lost"]).status_code == 200
+
+
 def test_a_reader_and_a_caller_without_a_session_get_nothing(
     two: tuple[_Tenant, _Tenant],
 ) -> None:
@@ -540,6 +595,13 @@ def test_a_very_old_start_does_not_open_more_than_the_longest_window(
         return int(_get(_TENANT_A, url=url, params={"since": since}).status_code)
 
     assert (opened("gone-long-ago"), opened("gone-in-autumn")) == (200, 404)
+
+
+def test_a_start_too_far_in_the_future_is_404(two: tuple[_Tenant, _Tenant]) -> None:
+    first, _ = two
+    url = f"/ui/topology/removed/{first.nodes['gone']}"
+    for since in ("9999-12-31T23:59:59-05:00", "9999-12-31T23:59:59Z"):
+        assert _get(_TENANT_A, url=url, params={"since": since}).status_code == 404, since
 
 
 def test_text_from_outside_is_only_text(_bff_env: None) -> None:

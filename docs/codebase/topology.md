@@ -2188,8 +2188,9 @@ who asks. `topology/estate_drift.py` does. The estate page uses it:
 * `read_removed_asset` checks the same for one removed node. A hidden node, a live
   one, one of another tenant and an unknown id all raise
   `RemovedAssetNotFoundError`.
-* A history row can name a target that MEHO has no row of. Only a caller who may
-  see every target gets such a node.
+* A history row can name a target that MEHO has no row of. Only a caller whom
+  no view and no read scope limits gets such a node. A read scope limits its
+  login also when it covers every target that is left (`VisibleGroups.all_targets`).
 
 The routes and their words are in [ui.md](ui.md#estate-overview-uitopologyestate).
 

@@ -15,6 +15,8 @@ The page shows:
   (:func:`~meho_backplane.policy.service.list_history`);
 * the file form (preview, then ask to import) and the explain form
   (:mod:`meho_backplane.ui.routes.policy.edit`);
+* the outer limits of the install. Only a Platform Admin gets the form that
+  changes them (:mod:`meho_backplane.ui.routes.policy.limits_edit`);
 * the fixed rules (:data:`~meho_backplane.policy.fixed_rules.FIXED_RULES`),
   each with its id ``floor:<id>`` and its sentence. They hold whatever the
   policy says;
@@ -46,11 +48,16 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.api.v1.operation_overrides import load_override_rows
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.policy import fixed_rules
 from meho_backplane.policy.agent_rules import read_rules_from_document
+from meho_backplane.policy.install_limits import (
+    InstallPolicyNotReadableError,
+    readable_install_document,
+)
+from meho_backplane.policy.limits import LIMIT_LEVELS
 from meho_backplane.policy.model import AGENT_COLUMNS, CELL_LEVELS, cells_of
 from meho_backplane.policy.service import KEEP_REVISIONS, builtin_install_document, list_history
 from meho_backplane.policy.store import _documents
@@ -64,6 +71,7 @@ from meho_backplane.ui.routes.policy.edit import (
     preview_file,
     resolve_policy_admin,
 )
+from meho_backplane.ui.routes.policy.limits_edit import ask_limits, preview_limits
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["POLICY_NEEDS_ADMIN", "build_policy_router"]
@@ -94,6 +102,7 @@ async def _policy_page(
             ],
             "rows": [row.model_dump() for row in rows],
             "policy_not_readable": not_readable,
+            "may_edit_limits": operator.platform_admin and is_human_principal(operator),
         },
     )
     set_csrf_cookie(response, csrf_token)
@@ -119,6 +128,8 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
             for column in AGENT_COLUMNS
         ],
         "grid_levels": CELL_LEVELS,
+        "limit_levels": LIMIT_LEVELS,
+        "install_limits_error": _install_limits_error(install_document),
         "stricter_levels": dict(stricter.levels),
         "agent_rules": agent_rules,
         "agent_rules_error": (
@@ -131,6 +142,15 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
     }
 
 
+def _install_limits_error(install_document: Any) -> str:
+    """Why the limits form cannot change the stored policy of the install, or ``""``."""
+    try:
+        readable_install_document(install_document)
+    except InstallPolicyNotReadableError as exc:
+        return str(exc)
+    return ""
+
+
 def build_policy_router() -> APIRouter:
     """Construct the policy page router (a factory, like its siblings)."""
     router = APIRouter(tags=["ui-policy"])
@@ -138,6 +158,8 @@ def build_policy_router() -> APIRouter:
         ("/ui/policy", _policy_page, "GET"),
         ("/ui/policy/file/preview", preview_file, "POST"),
         ("/ui/policy/file/import", import_file, "POST"),
+        ("/ui/policy/limits/preview", preview_limits, "POST"),
+        ("/ui/policy/limits/request", ask_limits, "POST"),
         ("/ui/policy/explain", explain_form, "POST"),
         ("/ui/policy/explain/logins", explain_logins, "GET"),
     ]

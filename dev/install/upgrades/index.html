@@ -5708,6 +5708,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>The four approval-answer switches <code>APPROVAL_RETRY_OWN_AUDIT_ROW</code>, <code>APPROVAL_SAME_CALL_REUSE</code>, <code>MCP_APPROVAL_EXIT_CODE</code>, and <code>MCP_OWN_REQUEST_STATUS</code> are retired and always on. Retries with the same <code>idempotency_key</code> always write their own <code>approval.reuse</code> audit row; identical waiting calls by the same login always reuse the waiting request; MCP approval summaries (<code>meho_approvals_list</code> and <code>meho_approvals_get</code>) always include <code>resume_outcome.exit_code</code>; and <code>call_operation</code> on MCP always accepts <code>approval_request_id</code> to inspect the caller's own approval request.</td>
+<td>Remove <code>APPROVAL_RETRY_OWN_AUDIT_ROW</code>, <code>APPROVAL_SAME_CALL_REUSE</code>, <code>MCP_APPROVAL_EXIT_CODE</code>, and <code>MCP_OWN_REQUEST_STATUS</code> from <code>extraEnv</code> or environment configuration; they are ignored.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A step of an approved multi-step run goes ahead under that approval only on the target recorded with the request: the same target, with the same connection settings and host as at the approval. A step on any other target, also one found by a name in the params, waits for its own approval with the rule <code>not_on_the_recorded_target</code>.</td>
 <td>None.</td>
 </tr>

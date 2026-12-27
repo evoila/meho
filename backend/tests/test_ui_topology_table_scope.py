@@ -41,6 +41,7 @@ from meho_backplane.topology import visibility as visibility_module
 from meho_backplane.ui.auth import middleware
 from meho_backplane.ui.auth.session_store import create_session
 from meho_backplane.ui.routes.topology import detail as detail_route
+from meho_backplane.ui.routes.topology import graph as graph_route
 from meho_backplane.ui.routes.topology import table as table_route
 from tests import test_ui_operator_read_floor as floor_tests
 from tests._oidc_jwt_helpers import (
@@ -77,6 +78,21 @@ def _node(name: str, target_id: uuid.UUID | None, *, kind: str, tenant: uuid.UUI
         target_id=target_id,
         source="auto",
         properties={},
+        discovered_by="test",
+        first_seen=_NOW,
+        last_seen=_NOW,
+    )
+
+
+def _edge(from_node: uuid.UUID, to_node: uuid.UUID) -> GraphEdge:
+    return GraphEdge(
+        id=uuid.uuid4(),
+        tenant_id=_TENANT_A,
+        from_node_id=from_node,
+        to_node_id=to_node,
+        kind="depends-on",
+        source="auto",
+        properties={"token": _SECRET},
         discovered_by="test",
         first_seen=_NOW,
         last_seen=_NOW,
@@ -123,21 +139,7 @@ async def _seed() -> _Ids:
             node.properties = {"password": _SECRET}
         session.add_all(nodes)
         await session.flush()
-        session.add_all(
-            GraphEdge(
-                id=uuid.uuid4(),
-                tenant_id=_TENANT_A,
-                from_node_id=node.id,
-                to_node_id=nodes[0].id,
-                kind="depends-on",
-                source="auto",
-                properties={"token": _SECRET},
-                discovered_by="test",
-                first_seen=_NOW,
-                last_seen=_NOW,
-            )
-            for node in nodes[1:5]
-        )
+        session.add_all(_edge(node.id, nodes[0].id) for node in nodes[1:5])
         return {node.name: node.id for node in nodes} | {"alpha": alpha.id, "beta": beta.id}
 
 
@@ -154,6 +156,40 @@ async def _lose_the_target_of_the_stray_node() -> None:
             .values(target_id=uuid.uuid4())
         )
         await session.commit()
+
+
+async def _delete_targets(*names: str) -> None:
+    """Delete target rows for good. Their nodes keep the id of a target that is gone."""
+    async with get_sessionmaker()() as session:
+        await session.execute(sa.text("PRAGMA foreign_keys = OFF"))
+        await session.execute(sa.delete(Target).where(Target.name.in_(names)))
+        await session.commit()
+
+
+async def _add_failing_dependency(ids: _Ids, name: str, *, on: str) -> None:
+    """The node *name* depends on the node *on*, and a sensor of that one fails."""
+    async with get_sessionmaker()() as session, session.begin():
+        session.add_all(
+            [
+                _edge(ids[name], ids[on]),
+                Sensor(
+                    tenant_id=_TENANT_A,
+                    name="check",
+                    connector_id="vmware-rest-9.x",
+                    op_id="vmware.host.get",
+                    graph_node_id=ids[on],
+                    target={},
+                    params={},
+                    assertion={"path": "$.status", "op": "eq", "value": "green"},
+                    cadence_kind="interval",
+                    interval_seconds=60,
+                    severity="critical",
+                    status="active",
+                    last_state="critical",
+                    created_by_sub="test-person",
+                ),
+            ]
+        )
 
 
 @pytest.fixture
@@ -302,9 +338,11 @@ def test_a_person_and_a_service_login_without_a_scope_see_the_whole_tenant(ids: 
     person = _rows(_get())
     assert list(person) == _EVERY_NAME
     assert person["alpha-host"] == 4
-    assert set(_rows(_get(login=_SERVICE))) == {
-        name for name in _EVERY_NAME if name != "stray-node"
-    }
+    # Rows, counts and the old graph agree, also on the node of a deleted target.
+    assert _rows(_get(login=_SERVICE)) == person
+    graph = _get(login=_SERVICE, view="graph")
+    assert graph.status_code == 200, graph.text
+    assert "stray-node" in graph.text
     # A scope is for a service login only.
     _scope(_ALPHA)
     assert list(_rows(_get(headers=_HTMX))) == _EVERY_NAME
@@ -370,6 +408,7 @@ def test_the_drawer_of_a_hidden_node_looks_like_one_that_never_existed(ids: _Ids
     def _text(node_id: uuid.UUID) -> str:
         response = _get(f"{_TABLE}/node/{node_id}", login=_SERVICE)
         assert response.status_code == 404
+        assert response.headers["cache-control"] == "no-store"
         return response.text.replace(str(node_id), "")
 
     nowhere = _text(uuid.uuid4())
@@ -378,43 +417,7 @@ def test_the_drawer_of_a_hidden_node_looks_like_one_that_never_existed(ids: _Ids
 
 
 def test_the_drawer_of_a_visible_node_names_no_hidden_one(ids: _Ids) -> None:
-    async def _failing_dependency() -> None:
-        """``alpha-host`` depends on ``beta-node``, and that one fails."""
-        async with get_sessionmaker()() as session, session.begin():
-            session.add_all(
-                [
-                    GraphEdge(
-                        id=uuid.uuid4(),
-                        tenant_id=_TENANT_A,
-                        from_node_id=ids["alpha-host"],
-                        to_node_id=ids["beta-node"],
-                        kind="depends-on",
-                        source="auto",
-                        properties={},
-                        discovered_by="test",
-                        first_seen=_NOW,
-                        last_seen=_NOW,
-                    ),
-                    Sensor(
-                        tenant_id=_TENANT_A,
-                        name="check",
-                        connector_id="vmware-rest-9.x",
-                        op_id="vmware.host.get",
-                        graph_node_id=ids["beta-node"],
-                        target={},
-                        params={},
-                        assertion={"path": "$.status", "op": "eq", "value": "green"},
-                        cadence_kind="interval",
-                        interval_seconds=60,
-                        severity="critical",
-                        status="active",
-                        last_state="critical",
-                        created_by_sub="test-person",
-                    ),
-                ]
-            )
-
-    asyncio.run(_failing_dependency())
+    asyncio.run(_add_failing_dependency(ids, "alpha-host", on="beta-node"))
     url = f"{_TABLE}/node/{ids['alpha-host']}"
     person = _get(url)
     assert person.status_code == 200, person.text
@@ -455,6 +458,68 @@ def test_the_old_graph_sends_a_limited_caller_to_the_estate_page(
     assert "beta-node" in _get(view="graph").text
 
 
+@pytest.mark.parametrize(
+    ("entries", "deleted", "visible", "rows"),
+    [
+        (
+            [_ALPHA, {"no_target": True}],
+            ["beta"],
+            "alpha-host",
+            {"alpha-host": 2, "alpha-vm": 0, "rack-node": 0},
+        ),
+        ([{"no_target": True}], ["alpha", "beta"], "rack-node", {"rack-node": 0}),
+        (
+            [{"target_name_pattern": "*"}, {"no_target": True}],
+            [],
+            "alpha-host",
+            {"alpha-host": 3, "alpha-vm": 0, "beta-node": 0, "rack-node": 0},
+        ),
+    ],
+    ids=["only-alpha-exists", "no-target-exists", "every-target-covered"],
+)
+def test_a_scope_that_covers_every_target_still_hides_nodes_of_deleted_ones(
+    ids: _Ids,
+    entries: list[dict[str, object]],
+    deleted: list[str],
+    visible: str,
+    rows: dict[str, int],
+) -> None:
+    async def _prepare() -> None:
+        await _delete_targets(*deleted)
+        await _add_failing_dependency(ids, visible, on="stray-node")
+        if visible != "alpha-host":  # The host has this edge already.
+            async with get_sessionmaker()() as session, session.begin():
+                session.add(_edge(ids["stray-node"], ids[visible]))
+
+    asyncio.run(_prepare())
+    url = f"{_TABLE}/node/{ids[visible]}"
+    # A person sees the stray node in the count, the edges and the health.
+    assert _rows(_get())[visible] > rows[visible]
+    person = _get(url)
+    assert "stray-node" in person.text and "Impacted by upstream" in person.text
+
+    _scope(*entries)
+    hidden = [name for name in _EVERY_NAME if name not in rows]
+    assert "stray-node" in hidden
+    listed = _get(login=_SERVICE)
+    assert _rows(listed) == rows
+    _assert_hidden(listed, ids, *hidden)
+
+    drawer = _get(url, login=_SERVICE)
+    assert drawer.status_code == 200, drawer.text
+    assert "Impacted by upstream" not in drawer.text
+    _assert_hidden(drawer, ids, *hidden)
+    assert _get(f"{_TABLE}/node/{ids['stray-node']}", login=_SERVICE).status_code == 404
+
+    for params in ({}, {"from": "stray-node"}):
+        page = _get(login=_SERVICE, view="graph", **params)
+        assert (page.status_code, page.headers.get("location")) == (303, _ESTATE)
+        poll = _get(login=_SERVICE, headers=_HTMX, view="graph", **params)
+        assert (poll.status_code, poll.headers.get("hx-redirect")) == (204, _ESTATE)
+        for response in (page, poll):
+            _assert_hidden(response, ids, *_EVERY_NAME)
+
+
 def _assert_unavailable(response: httpx.Response, logs: list[Any], error_class: str) -> None:
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
@@ -477,9 +542,11 @@ _PAGES = pytest.mark.parametrize(
         ("", {}, _HTMX),
         ("", {"view": "graph"}, None),
         ("", {"view": "graph"}, _HTMX),
+        ("", {"view": "graph", "from": "alpha-host"}, None),
+        ("", {"view": "graph", "from": "alpha-vm", "to": "alpha-host"}, _HTMX),
         ("/node/{alpha-host}", {}, _HTMX),
     ],
-    ids=["page", "fragment", "graph", "graph-poll", "drawer"],
+    ids=["page", "fragment", "graph", "graph-poll", "graph-dependents", "graph-path", "drawer"],
 )
 
 
@@ -511,19 +578,18 @@ def test_a_failed_read_is_503_and_never_an_empty_table(
     error: str,
     part: str,
 ) -> None:
-    if part == "nodes" and params:
-        pytest.skip("the graph reads its nodes after this check")
-
     async def _fail(*_args: object, **_kwargs: object) -> None:
         if error == "network":
             raise ConnectionRefusedError(_SECRET)
         raise OperationalError("SELECT 1", {"password": _SECRET}, Exception(_SECRET))
 
     if part == "scope":
-        monkeypatch.setattr(visibility_module, "targets_in_read_scope", _fail)
+        monkeypatch.setattr(visibility_module, "split_by_read_scope", _fail)
     else:
         monkeypatch.setattr(table_route, "list_nodes", _fail)
         monkeypatch.setattr(detail_route, "_fetch_node", _fail)
+        for name in ("list_nodes", "fetch_dependents_subgraph", "fetch_path_subgraph"):
+            monkeypatch.setattr(graph_route, name, _fail)
     with capture_logs() as logs:
         response = _get(
             _TABLE + path.format_map(ids), login=_SERVICE, headers=headers, q=_SECRET, **params

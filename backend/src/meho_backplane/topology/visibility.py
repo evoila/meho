@@ -12,7 +12,9 @@ Two things can hide a target, and both count:
 A node of a hidden target is hidden. A node without a target is hidden when
 the bound view hides targets, or when the read scope has no "no target" entry.
 A node whose ``target_id`` names no target of the tenant is on no visible
-target, so a caller with a limit never sees it.
+target, so a caller with a limit never sees it. A stored read scope is a limit,
+also when it covers every target of today. A service login without one has no
+limit.
 
 :func:`~meho_backplane.topology.query.list_nodes` needs a
 :class:`NodeVisibility`, so a new caller cannot forget the question. Code that
@@ -31,7 +33,7 @@ from sqlalchemy.orm.util import AliasedClass
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphNode, Target
-from meho_backplane.operations.service_read_scopes import targets_in_read_scope
+from meho_backplane.operations.service_read_scopes import split_by_read_scope
 from meho_backplane.targets.caller_view import rows_in_view, view_hides_rows
 
 __all__ = ["EVERY_NODE", "NodeVisibility", "read_node_visibility"]
@@ -45,8 +47,15 @@ class NodeVisibility:
     target_ids: frozenset[uuid.UUID] | None
     #: Whether nodes without a target are visible.
     unassigned: bool
-    #: Whether a target, or the nodes without one, are left out.
-    hides_nodes: bool
+
+    @property
+    def hides_nodes(self) -> bool:
+        """Whether :meth:`condition` can leave out a node.
+
+        True for every caller with a limit, also when it covers every target:
+        a node can name a target that is gone.
+        """
+        return self.target_ids is not None
 
     def condition(
         self, node: type[GraphNode] | AliasedClass[GraphNode] = GraphNode
@@ -64,7 +73,7 @@ class NodeVisibility:
 
 
 #: For a caller that nothing limits.
-EVERY_NODE: Final = NodeVisibility(target_ids=None, unassigned=True, hides_nodes=False)
+EVERY_NODE: Final = NodeVisibility(target_ids=None, unassigned=True)
 
 
 async def read_node_visibility(operator: Operator) -> NodeVisibility:
@@ -83,10 +92,12 @@ async def read_node_visibility(operator: Operator) -> NodeVisibility:
         targets = (
             await session.scalars(sa.select(Target).where(Target.tenant_id == operator.tenant_id))
         ).all()
-    kept, without_target = await targets_in_read_scope(operator, await rows_in_view(targets))
-    unassigned = without_target and not limited
+    in_view = await rows_in_view(targets)
+    scoped = await split_by_read_scope(operator, in_view)
+    if scoped is None and not limited:
+        return EVERY_NODE
+    kept, without_target = (in_view, True) if scoped is None else scoped
     return NodeVisibility(
         target_ids=frozenset(target.id for target in kept),
-        unassigned=unassigned,
-        hides_nodes=not unassigned or len(kept) < len(targets),
+        unassigned=without_target and not limited,
     )

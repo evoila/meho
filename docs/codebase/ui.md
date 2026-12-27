@@ -3097,18 +3097,22 @@ in `meho_backplane.topology.visibility`; the routes read them through
 `meho_backplane.ui.routes.topology.read_access`.
 
 * Two limits count, and both must allow a target: the bound target view and
-  the read scope of a service login. A signed-in person sees the whole tenant.
+  the read scope of a service login. A signed-in person, and a service login
+  without a stored read scope, sees the whole tenant.
 * A node without a target is hidden when the view hides targets, or when the
   read scope has no `no_target` entry. A node whose `target_id` names no target
-  is hidden from every caller with a limit.
+  is hidden from every caller with a limit. A stored read scope is a limit, also
+  when it covers every target of today.
 * A hidden node is not in a row, not in a "Children" count, and not found by
   `q` or `kind`. The kinds in the filter are a fixed list, so they say nothing
   about hidden nodes. In the drawer, a hidden node gets the same 404 as an
   unknown id, and a visible node names no hidden one in its edges or its health.
+  A hidden `?selected=` node gets the same "not found" row in the table as an
+  unknown id.
 * `?view=graph` walks the graph by name and does not know these limits. A
   caller that has one is sent to the [estate overview](#estate-overview-uitopologyestate)
   (303, or `HX-Redirect` for htmx).
-* When the view, the scope or the nodes cannot be read, the answer is 503 with
+* When the view, the scope, the nodes or the graph cannot be read, the answer is 503 with
   `Cache-Control: no-store`: a page that says so, or JSON for a part of a page.
   It is never an empty table. The log line `ui_topology_read_unavailable` has
   only the tenant id and the class of the error.

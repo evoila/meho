@@ -539,28 +539,28 @@ def build_table_router() -> APIRouter:
         if view == _ViewMode.GRAPH:
             try:
                 visibility = await nodes_seen_by(session_ctx)
+                if visibility.hides_nodes:
+                    return _to_estate(request)
+                return await render_graph(
+                    request,
+                    session_ctx=session_ctx,
+                    db_session=db_session,
+                    visibility=visibility,
+                    kind=kind,
+                    name_contains=q,
+                    selected_id=selected,
+                    from_name=from_,
+                    from_kind=from_kind,
+                    from_id=from_id,
+                    to_name=to,
+                    to_kind=to_kind,
+                    direction=_resolve_overlay_direction(direction=direction, from_=from_, to=to),
+                    depth=_resolve_overlay_depth(depth=depth, from_=from_, to=to),
+                    max_hops=_resolve_path_max_hops(max_hops=max_hops, from_=from_, to=to),
+                    drift=drift,
+                )
             except UNREADABLE as exc:
                 return unavailable(request, session_ctx, exc, page=not _is_htmx_request(request))
-            if visibility.hides_nodes:
-                return _to_estate(request)
-            return await render_graph(
-                request,
-                session_ctx=session_ctx,
-                db_session=db_session,
-                visibility=visibility,
-                kind=kind,
-                name_contains=q,
-                selected_id=selected,
-                from_name=from_,
-                from_kind=from_kind,
-                from_id=from_id,
-                to_name=to,
-                to_kind=to_kind,
-                direction=_resolve_overlay_direction(direction=direction, from_=from_, to=to),
-                depth=_resolve_overlay_depth(depth=depth, from_=from_, to=to),
-                max_hops=_resolve_path_max_hops(max_hops=max_hops, from_=from_, to=to),
-                drift=drift,
-            )
         return await _render_table(
             request,
             sort=sort,

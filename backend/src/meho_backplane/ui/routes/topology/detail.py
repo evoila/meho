@@ -443,12 +443,13 @@ async def _render_node_detail(
         # sees the "not found" message without a full page reload. HTMX does
         # not auto-clear the swap target on 4xx by default, which is the
         # desired behaviour.
-        return get_templates().TemplateResponse(
+        not_found = get_templates().TemplateResponse(
             request,
             "topology/_drawer_not_found.html",
             {"node_id": str(node_id)},
             status_code=404,
         )
+        return set_no_store(not_found)
 
     outgoing = await _fetch_edges(
         db_session,

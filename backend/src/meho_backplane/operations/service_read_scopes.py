@@ -19,6 +19,8 @@ optional "no target" entry.
   ``read_scope_denied``, or ``None`` when the call may run.
 * :func:`targets_in_read_scope` -- the same check for an answer about many
   targets: which of them the caller may read.
+* :func:`split_by_read_scope` -- the same answer, but ``None`` when the caller
+  has no read scope, for a caller that must tell the two apart.
 
 The check never writes anything, so the preview path may run it too.
 """
@@ -49,6 +51,7 @@ __all__ = [
     "ReadScopeValidationError",
     "ServiceReadScopeService",
     "read_scope_denial",
+    "split_by_read_scope",
     "stored_entries",
     "targets_in_read_scope",
 ]
@@ -241,6 +244,23 @@ def _covers(entries: Iterable[ReadScopeEntry], target: Any) -> bool:
     )
 
 
+async def split_by_read_scope[T](
+    operator: Operator, targets: Iterable[T]
+) -> tuple[list[T], bool] | None:
+    """What the read scope of the caller leaves of *targets*, ``None`` without a scope.
+
+    With a scope: the targets it covers, and whether it covers what has no
+    target. A scope that covers every target of today is still a scope, so
+    this is not ``None`` for it.
+    """
+    if operator.principal_kind is not PrincipalKind.SERVICE:
+        return None
+    entries = await _scope_of(operator)
+    if entries is None:
+        return None
+    return [row for row in targets if _covers(entries, row)], any(e.no_target for e in entries)
+
+
 async def targets_in_read_scope[T](
     operator: Operator, targets: Iterable[T]
 ) -> tuple[list[T], bool]:
@@ -250,12 +270,8 @@ async def targets_in_read_scope[T](
     login without a scope, gets every target and ``True``.
     """
     rows = list(targets)
-    if operator.principal_kind is not PrincipalKind.SERVICE:
-        return rows, True
-    entries = await _scope_of(operator)
-    if entries is None:
-        return rows, True
-    return [row for row in rows if _covers(entries, row)], any(e.no_target for e in entries)
+    split = await split_by_read_scope(operator, rows)
+    return (rows, True) if split is None else split
 
 
 async def read_scope_denial(*, operator: Operator, target: Any) -> str | None:

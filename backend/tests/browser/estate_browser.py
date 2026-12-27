@@ -6,7 +6,9 @@
 What the numbers on the page mean is tested in ``test_ui_topology_estate.py``.
 Here: the map is drawn, it can be read in every theme, it follows a live
 change of the theme, a name is never run as code, nothing can be changed by
-accident, and the page still works when the layout does not.
+accident, and the page still works when the layout does not. An open card
+holds the cards of what is inside it, at any depth, and the same cards always
+get the same places.
 """
 
 from __future__ import annotations
@@ -90,6 +92,71 @@ def _card(page: Page, name: str) -> Any:
     return page.locator(".estate-card").filter(has=page.get_by_role("heading", name=name))
 
 
+def _toggle(card: Any) -> Any:
+    """The button that opens or closes *card* itself, not a card inside it."""
+    return card.locator(".estate-expand").first
+
+
+def _settle(page: Page) -> None:
+    """Wait until every open card is read and the map is drawn again."""
+    page.wait_for_function(
+        """() => document.getElementById("estate-canvas").dataset.layout !== "working"
+          && ![...document.querySelectorAll(".estate-inside__status")]
+            .some(e => e.textContent === "Loading…")"""
+    )
+
+
+def _press(page: Page, button: Any) -> None:
+    button.click()
+    _settle(page)
+
+
+def _node(page: Page, name: str) -> Any:
+    return page.locator(".estate-node").filter(
+        has=page.locator(f":scope > .estate-head > .estate-node__name:text-is('{name}')")
+    )
+
+
+def _show_all(page: Page, card: Any) -> None:
+    more = card.locator(".estate-inside__status").first.get_by_role("button", name="Show more")
+    while more.count():
+        _press(page, more)
+
+
+def _open_cluster(page: Page) -> Any:
+    """Open site-01 and what is in it down to its cluster; give the cluster's card."""
+    card = _card(page, "site-01")
+    _press(page, _toggle(card))
+    _show_all(page, card)
+    _press(page, _toggle(_node(page, "site-01")))
+    return _node(page, "cluster-01")
+
+
+def _places(page: Page) -> dict[str, list[str]]:
+    """Name -> where the layout put the card, and how large it is."""
+    places: dict[str, list[str]] = page.evaluate(
+        """() => Object.fromEntries(
+          [...document.querySelectorAll(".estate-card, .estate-node")].map(e => [
+            e.dataset.group || e.closest(".estate-card").dataset.group
+              + "/" + e.querySelector(".estate-node__name").textContent,
+            [e.style.left, e.style.top, e.style.width, e.style.height],
+          ]))"""
+    )
+    return places
+
+
+def _change(tmp_path: Path, *statements: str) -> None:
+    """Change the test's own database, as a new discovery would."""
+    with closing(sqlite3.connect(tmp_path / "default.db")) as database, database:
+        for statement in statements:
+            assert database.execute(statement).rowcount > 0, statement
+
+
+#: Leaves about 40 nodes at the top of site-01. One of them, the target's own
+#: node, holds the cluster, and the cluster holds 23.
+_FEW_NODES = "UPDATE graph_node SET last_seen = NULL WHERE name LIKE 'vm-01-%'"
+
+
 def test_every_target_is_a_card_with_its_own_place(console: Console) -> None:
     page = _open_map(console)
     cards = _boxes(page, ".estate-card")
@@ -116,8 +183,9 @@ def test_text_is_readable_in_every_theme(
     with open_console(browser, base_url, sessions[_TENANT], theme) as console:
         page = _open_map(console)
         assert page.locator("html").get_attribute("data-theme") == THEMES[theme][1]
-        _card(page, "site-01").get_by_role("button").click()
+        _press(page, _toggle(_card(page, "site-01")))
         expect(_card(page, "site-01").get_by_text("Show more")).to_be_visible()
+        expect(_card(page, "site-01").get_by_text("not drawn")).to_be_visible()
         assert not _low_contrast(page)
         console.assert_clean()
 
@@ -171,7 +239,9 @@ def test_a_card_opens_a_page_at_a_time_with_the_keyboard(console: Console) -> No
     more.focus()
     page.keyboard.press("Enter")
     expect(rows).to_have_count(40)
-    expect(rows.nth(20).get_by_role("button")).to_be_focused()
+    expect(rows.nth(20).get_by_role("button").first).to_be_focused()
+    _settle(page)
+    expect(rows.nth(20)).to_be_in_viewport()
 
     with page.expect_response("**/ui/topology/node/*") as answer:
         page.keyboard.press("Enter")
@@ -197,11 +267,13 @@ def test_a_name_with_code_in_it_is_only_text(console: Console, tmp_path: Path) -
     expect(card.locator("h2")).to_have_text(_HOSTILE)
     for toggle in page.locator(".estate-expand").all():
         toggle.click()
-    inside = page.locator(".estate-inside li").filter(has_text="onerror")
+    _settle(page)
+    inside = page.locator(".estate-node").filter(has_text="onerror")
     while not inside.count():
         for more in page.get_by_role("button", name="Show more").all():
-            more.click()
-        page.wait_for_load_state("networkidle")
+            _press(page, more)
+    _press(page, _toggle(inside.first))
+    expect(inside.first.locator(".estate-node").first).to_be_visible()
     assert page.locator("#estate-canvas :is(img, script)").count() == 0
     assert page.evaluate("window.__ran") is None
 
@@ -225,7 +297,10 @@ def test_nothing_on_the_map_can_be_changed(console: Console) -> None:
 
 def test_zoom_and_scroll(console: Console) -> None:
     page = _open_map(console)
-    zoom = "parseFloat(document.getElementById('estate-canvas').style.zoom)"
+    zoom = """(() => {
+      const map = document.getElementById("estate-canvas");
+      return map.getBoundingClientRect().width / map.offsetWidth;
+    })()"""
     start = page.evaluate(zoom)
     page.get_by_role("button", name="Zoom in").click()
     assert page.evaluate(zoom) > start
@@ -235,7 +310,215 @@ def test_zoom_and_scroll(console: Console) -> None:
     page.wait_for_function("document.getElementById('estate-view').scrollTop > 0")
     for _ in range(12):
         page.get_by_role("button", name="Zoom out").click()
-    assert page.evaluate(zoom) == 0.25
+    assert page.evaluate(zoom) == pytest.approx(0.25)
+    # Small enough to fit now, so there is nothing left to scroll to.
+    assert page.evaluate(
+        """() => {
+          const view = document.getElementById("estate-view");
+          return view.scrollWidth <= view.clientWidth && view.scrollHeight <= view.clientHeight;
+        }"""
+    )
+
+
+def test_cards_stand_inside_the_card_they_belong_to(console: Console, tmp_path: Path) -> None:
+    host, pod = (
+        f"(SELECT id FROM graph_node WHERE name = '{name}' AND tenant_id = '{_TENANT.hex}')"
+        for name in ("host-01-0", "dense-01-00")
+    )
+    _change(
+        tmp_path,
+        _FEW_NODES,
+        # A link between a node in the cluster and one next to the cluster.
+        f"UPDATE graph_edge SET to_node_id = {host} WHERE id = "
+        f"(SELECT id FROM graph_edge WHERE from_node_id = {pod} LIMIT 1)",
+    )
+    page = _open_map(console)
+    cluster = _open_cluster(page)
+    card = _card(page, "site-01")
+    lines = card.locator(":scope > .estate-head > .estate-inside > .estate-lines path")
+    before = lines.count()
+    assert before > 190  # the dense pods, the rings, and the pod with the cluster
+    _press(page, _toggle(cluster))
+    _show_all(page, cluster)
+    assert lines.count() == before
+
+    boxes: list[dict[str, Any]] = page.evaluate(
+        """() => [...document.querySelectorAll(".estate-card, .estate-node")].map((e, i, all) => {
+          const r = e.getBoundingClientRect();
+          return {name: e.innerText.slice(0, 40), left: r.left, top: r.top, right: r.right,
+                  bottom: r.bottom, parent: all.indexOf(e.parentElement.closest("li")),
+                  head: e.parentElement.closest(".estate-head")?.getBoundingClientRect().bottom};
+        })"""
+    )
+    assert len(boxes) > fixture.TARGET_COUNT + 60
+    for box in boxes:
+        if box["parent"] < 0:
+            continue
+        parent = boxes[box["parent"]]
+        assert parent["left"] < box["left"] and box["right"] < parent["right"], box
+        assert box["head"] <= box["top"] + 1 and box["bottom"] < parent["bottom"], box
+    crossing = [
+        (one["name"], two["name"])
+        for i, one in enumerate(boxes)
+        for two in boxes[i + 1 :]
+        if one["parent"] == two["parent"] and _overlaps(one, two)
+    ]
+    assert not crossing
+
+
+def test_the_same_cards_always_get_the_same_places(console: Console, tmp_path: Path) -> None:
+    """After a reload, in another order, at another zoom, and after closing again."""
+    _change(tmp_path, _FEW_NODES)
+    page = _open_map(console)
+    closed = _places(page)
+
+    _press(page, _toggle(_open_cluster(page)))
+    _press(page, _toggle(_card(page, "site-05")))
+    opened = _places(page)
+    assert len(opened) > len(closed) + 60
+
+    page = _open_map(console)
+    assert _places(page) == closed
+    _press(page, _toggle(_card(page, "site-05")))
+    page.get_by_role("button", name="Zoom out").click()
+    _press(page, _toggle(_open_cluster(page)))
+    assert _places(page) == opened
+
+    for site in ("site-01", "site-05"):
+        _press(page, _toggle(_card(page, site)))
+    assert _places(page) == closed
+    assert page.locator(".estate-node").count() == 0
+
+
+def test_opening_a_card_does_not_freeze_the_page(console: Console) -> None:
+    """The browser reports each piece of work of 50 ms or more ("long task")."""
+    page = _open_map(console)
+    page.evaluate(
+        """() => {
+          window.__long = [];
+          window.__watch = new PerformanceObserver(list => __long.push(...list.getEntries()));
+          __watch.observe({type: "longtask"});
+        }"""
+    )
+
+    def long_tasks(button: Any) -> list[float]:
+        _press(page, button)
+        # One more turn, so that the browser has reported the last drawing.
+        page.evaluate("new Promise(r => requestAnimationFrame(() => setTimeout(r, 100)))")
+        found: list[float] = page.evaluate("__long.splice(0).map(entry => entry.duration)")
+        return found
+
+    card = _card(page, "site-01")
+    more = card.get_by_role("button", name="Show more")
+    steps = [long_tasks(_toggle(card)), *(long_tasks(more) for _ in range(5))]
+    # A busy test computer can hold up one step. Work of the page itself, such
+    # as a layout outside the worker, would show in most of them.
+    assert sum(1 for step in steps if step) <= 1, steps
+    # The watch works: work on purpose is reported.
+    page.evaluate(
+        """() => { setTimeout(() => {
+          const end = performance.now() + 80;
+          while (performance.now() < end);
+        }); }"""
+    )
+    page.wait_for_function("__long.length > 0")
+
+
+def test_a_node_whose_parent_is_not_known_stays_on_the_map(
+    console: Console, tmp_path: Path
+) -> None:
+    """It stands directly in the card of its target and says why."""
+    _change(
+        tmp_path,
+        _FEW_NODES,
+        "UPDATE graph_node SET last_seen = NULL WHERE name = 'cluster-01'",
+    )
+    page = _open_map(console)
+    card = _card(page, "site-01")
+    _press(page, _toggle(card))
+    _show_all(page, card)
+    expect(card.locator(".estate-inside__status")).to_contain_text("shown.")
+    assert _node(page, "cluster-01").count() == 0
+    for name in ("host-01-0", "web-01"):
+        assert _node(page, name).locator("xpath=ancestor::li").count() == 1
+        expect(_node(page, name)).to_contain_text("Its parent is not known")
+    expect(_node(page, "dense-01-00").locator(".estate-node__note")).to_be_hidden()
+
+
+def test_a_node_that_went_away_says_so_and_the_rest_stays(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], tmp_path: Path
+) -> None:
+    _change(tmp_path, _FEW_NODES)
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = _open_map(console)
+        cluster = _open_cluster(page)
+        card = _card(page, "site-01")
+        _change(tmp_path, "UPDATE graph_node SET last_seen = NULL WHERE name = 'cluster-01'")
+        _press(page, _toggle(cluster))
+        expect(cluster.get_by_role("button", name="Try again")).to_be_visible()
+        assert console.problems and all("HTTP 404" in problem for problem in console.problems)
+        # Opened again, the card shows what is there now.
+        _press(page, _toggle(card))
+        _press(page, _toggle(card))
+        _show_all(page, card)
+        assert cluster.count() == 0
+        expect(_node(page, "host-01-0")).to_contain_text("Its parent is not known")
+
+
+def _answer(count: int, **changes: Any) -> dict[str, Any]:
+    """An answer of the server with *count* made-up nodes, each linked to the next."""
+    nodes = [
+        {"id": f"n{i:03}", "kind": "vm", "name": f"made-up-{i}", "parent_state": "many"}
+        | {"child_count": 0}
+        for i in range(count)
+    ]
+    edges = [
+        {"id": f"e{i:03}", "from_node_id": f"n{i:03}", "to_node_id": f"n{i + 1:03}"}
+        for i in range(count - 1)
+    ]
+    body = {
+        "nodes": nodes,
+        "total_count": count,
+        "limit_reason": None,
+        "next_cursor": None,
+        "edges": edges,
+        "edges_complete": True,
+        "other_nodes": [],
+    }
+    return {"status": 200, "body": json.dumps(body | changes)}
+
+
+def test_the_map_holds_a_limited_number_of_nodes(console: Console) -> None:
+    page = _open_map(console)
+    answers = [_answer(501), _answer(500, edges_complete=False)]
+    page.route(
+        "**/ui/topology/api/expand?**",
+        lambda route: route.fulfill(content_type="application/json", **answers.pop(0)),
+    )
+    card = _card(page, "site-04")
+    _press(page, _toggle(card))
+    assert card.locator(".estate-node").count() == 0
+    _press(page, card.get_by_role("button", name="The map holds at most 500 nodes"))
+    assert card.locator(".estate-node").count() == 500
+    expect(card).to_contain_text("All 500 shown.")
+    expect(card).to_contain_text("Some more links are not drawn")
+    expect(card.locator(".estate-node").first).to_contain_text("Is inside more than one node")
+    assert page.locator("#estate-canvas").get_attribute("data-layout") == "done"
+
+
+def test_a_card_closed_while_it_is_read_stays_empty(console: Console) -> None:
+    page = _open_map(console)
+    held: list[Route] = []
+    page.route("**/ui/topology/api/expand?**", held.append)
+    card = _card(page, "site-01")
+    for _ in range(3):  # open, close, open
+        _toggle(card).click()
+    page.wait_for_function("() => true")
+    assert len(held) == 2
+    for route in held:
+        route.fulfill(content_type="application/json", **_answer(3))
+    _settle(page)
+    expect(card.locator(".estate-node")).to_have_count(3)
 
 
 @pytest.mark.parametrize("fault", ["missing", "broken", "error"])
@@ -261,8 +544,59 @@ def test_without_a_layout_the_cards_and_the_list_of_links_stay(
         expect(page.locator("#estate-lines")).to_be_hidden()
         expect(page.locator(".estate-link").first).to_contain_text(" and ")
         expect(page.get_by_role("link", name="table", exact=True)).to_be_visible()
-        _card(page, "site-02").get_by_role("button").click()
-        expect(_card(page, "site-02").locator(".estate-inside li")).to_have_count(20)
+        card = _card(page, "site-02")
+        _toggle(card).click()
+        expect(card.locator(".estate-node")).to_have_count(20)
+        expect(card.get_by_text("not drawn")).to_be_hidden()
+
+        # The worker is there again. The open card stays open.
+        again = page.get_by_role("button", name="Draw the map again")
+        page.evaluate("document.getElementById('estate-canvas').dataset.layout = ''")
+        _press(page, again)
+        expect(again).to_be_focused()
+        console.page.context.unroute("**/elk-worker.min.js")
+        _press(page, again)
+        assert page.locator("#estate-canvas").get_attribute("data-layout") == "done"
+        expect(again).to_be_hidden()
+        expect(page.locator("#estate-message")).to_have_text("")
+        assert card.locator(".estate-node").count() == 20
+        assert all(place[0] for place in _places(page).values())
+
+
+def test_a_layout_that_takes_too_long_is_stopped(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID]
+) -> None:
+    """A map that is already drawn goes back to the grid, with the open card in it."""
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = console.page
+        page.clock.install()
+        silent = "onmessage = ({data}) => { if (data.id === 1) postMessage({id: 1, data: %s}) }"
+        # Answers the first layout with places for all, and never another one.
+        body = silent % (
+            "{...data.graph, width: 900, height: 900,"
+            " children: data.graph.children.map((c, i) => ({...c, x: i, y: i})),"
+            " edges: data.graph.edges.map(e => ({...e, sections: [],"
+            " labels: [{x: 1, y: 1}]}))}"
+        )
+        page.context.route(
+            "**/elk-worker.min.js",
+            lambda route: route.fulfill(content_type="text/javascript", body=body),
+        )
+        _open_map(console)
+        card = _card(page, "site-02")
+        _toggle(card).press("Enter")
+        expect(card.locator(".estate-node")).to_have_count(20)
+        page.wait_for_function(
+            "document.getElementById('estate-canvas').dataset.layout === 'working'"
+        )
+        page.clock.run_for(19_000)
+        assert page.locator("#estate-canvas").get_attribute("data-layout") == "working"
+        page.clock.run_for(2_000)
+        page.wait_for_selector("#estate-canvas[data-layout=failed]")
+        expect(page.locator("#estate-message")).to_contain_text("The lines cannot be drawn")
+        assert len(_boxes(page, ".estate-card")) == fixture.TARGET_COUNT + 1
+        assert not page.locator(".estate-node[style], .estate-card[style]").count()
+        console.assert_clean()
 
 
 def test_a_list_that_cannot_be_read_says_so_and_can_be_tried_again(
@@ -273,27 +607,22 @@ def test_a_list_that_cannot_be_read_says_so_and_can_be_tried_again(
         {"status": 503, "body": "{}"},
         {"status": 200, "body": "{}"},
         {"status": 200, "body": "not json"},
+        _answer(1, nodes=[None]),
+        _answer(1, edges=None),
     ]
-    short = {
-        "nodes": [],
-        "total_count": 7,
-        "complete": False,
-        "limit_reason": "changed",
-        "next_cursor": None,
-    }
     with open_console(browser, base_url, sessions[_TENANT]) as console:
         page = _open_map(console)
-        answers = [*bad, {"status": 200, "body": json.dumps(short)}]
+        answers = [*bad, _answer(0, total_count=7, limit_reason="changed")]
         page.route(
             "**/ui/topology/api/expand?**",
             lambda route: route.fulfill(content_type="application/json", **answers.pop(0)),
         )
         card = _card(page, "site-03")
-        card.get_by_role("button").click()
+        _toggle(card).click()
         retry = card.get_by_role("button", name="Try again")
-        for left in (3, 2, 1):
+        for left in range(len(bad), 0, -1):
             expect(retry).to_be_visible()
-            page.wait_for_function("() => true")
+            _settle(page)
             assert len(answers) == left
             retry.click()
             if left > 1:
@@ -308,7 +637,7 @@ def test_an_ended_session_opens_the_sign_in_page(
         page = _open_map(console)
         page.context.clear_cookies()
         page.route("**/ui/auth/**", lambda route: route.fulfill(body="sign in here"))
-        _card(page, "site-01").get_by_role("button").click()
+        _toggle(_card(page, "site-01")).click()
         page.wait_for_url("**/ui/auth/login**")
 
 
@@ -324,4 +653,16 @@ def test_another_tenant_sees_only_its_own_cards(
             page.eval_on_selector_all(".estate-card", "all => all.map(e => e.dataset.group)")
         )
         assert shown == {str(row["id"]) for row in estates[_OTHER].targets} | {"unassigned"}
+        # The names are the same in both estates, the ids are not.
+        with page.expect_response("**/ui/topology/api/expand?**") as answer:
+            _press(page, _toggle(_card(page, "site-01")))
+        inside = {uuid.UUID(node["id"]) for node in answer.value.json()["nodes"]}
+        own = {row["id"] for row in estates[_OTHER].nodes}
+        assert len(inside) == 20 and inside <= own
+        assert page.locator(".estate-node").count() == 20
+        # A node of the first tenant looks like one that does not exist.
+        foreign = next(row["id"] for row in estates[_TENANT].nodes)
+        for node_id in (foreign, uuid.uuid4()):
+            refused = page.request.get(f"{base_url}/ui/topology/api/expand?parent={node_id}")
+            assert (refused.status, refused.json()) == (404, {"detail": "topology_place_not_found"})
         console.assert_clean()

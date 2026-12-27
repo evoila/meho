@@ -216,8 +216,11 @@ In the web console, **Topology** in the side menu opens the whole estate on one
 page: a card for each target and the links between them. A card shows how many
 nodes the target has, their health, when MEHO last read the target, and what
 changed in the last 24 hours. A dashed border marks a failure that comes from
-another node. **Show what is inside** lists the nodes of a target, and a click
-on a node opens its details. Nothing can be changed on this page. **Table** and
+another node. **Show what is inside** opens a card: the nodes of the target
+appear in it as smaller cards, 20 at a time, with the links between them. A
+node that holds other nodes opens the same way. A click on the name of a node
+opens its details. The map holds 500 opened nodes; close a card to make room.
+Nothing can be changed on this page. **Table** and
 **Graph** at the top open the other two views.
 
 ## Operator Console graph view (Topology UI v2)

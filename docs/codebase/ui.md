@@ -3111,7 +3111,8 @@ into `topology/estate.html`. The whole page is plain HTML from Jinja2, so
 without the script it is a grid of cards and a list of links.
 `static/src/app/topology-estate.js` then measures the cards, asks the elkjs
 worker for their places and draws the lines as SVG. There is no other library
-and no build step.
+and no build step. `topology-estate-worker.js` holds the messages to the
+worker; the page loads both as JavaScript modules.
 
 **What a card shows.**
 
@@ -3123,8 +3124,33 @@ and no build step.
 - When MEHO last read the target, and how many nodes it has not seen lately.
 - How many nodes changed in the last 24 hours. When the history is not
   complete, the card says "At least" or "not known", never "No change".
-- A button that lists what is directly inside, 20 at a time
-  (`/ui/topology/api/expand`). A node in that list opens the detail drawer.
+- A button that shows what is directly inside, 20 nodes at a time
+  (`/ui/topology/api/expand`).
+
+**An open card** holds a smaller card for each node inside it.
+
+- The name of a node opens the detail drawer. A node with nodes inside has its
+  own button, so a target opens step by step, at any depth.
+- The node cards are copies of `#estate-node-template` in the page. The script
+  fills in text only.
+- A node that MEHO cannot put inside its parent (`parent_state` is `missing`,
+  `many` or `loop`) stands directly in the card of its target and says why.
+- Lines join the cards in the same open card. A link between nodes deeper
+  down joins the cards they are in, and two cards have one line, however many
+  links they have. The card says how many links are not drawn, for example
+  because the other node is on a later page. Links to another target count in
+  the line between the two targets.
+- All open cards together hold 500 nodes and 500 lines. At the limit the card
+  asks the person to hide another card first.
+- Closing a card forgets what was in it. Opening it again reads it again.
+
+**Places.** elkjs gets one graph with the open cards as nested graphs
+(`layered`, fixed random seed). The sizes do not depend on the zoom or on what
+was open before, and the shape of the map is fixed when the page loads. So the
+same cards in the same window always get the same places, also after a reload.
+The card that a person opens stays where it is on the screen, unless its inside
+would be out of view. Zoom is a CSS `transform`: the CSS property `zoom` can
+wrap text differently at each step.
 
 **Rules.**
 
@@ -3135,7 +3161,8 @@ and no build step.
 - One page holds 500 targets and 500 links. It says when there are more.
   `?cursor=` opens the next targets.
 - When the layout fails or takes longer than 20 seconds, the page goes back to
-  the grid and says so.
+  the grid and says so. Open cards stay open, as lists. **Draw the map again**
+  starts a new worker.
 - A name goes into the page as escaped text or with `textContent`. The script
   has no `innerHTML`.
 - Nothing on the map can be moved, joined or deleted.

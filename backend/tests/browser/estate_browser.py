@@ -10,6 +10,8 @@ accident, and the page still works when the layout does not. An open card
 holds the cards of what is inside it, at any depth, and the same cards always
 get the same places. A click on a card or a line shows its details, a search
 opens the way to the node it found, and the address keeps what is selected.
+The health on the cards follows the server without moving anything, and "Apply
+changes" draws the map again when something came or went.
 """
 
 from __future__ import annotations
@@ -18,8 +20,9 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -27,6 +30,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import Browser, Page, Route, expect
 
+from meho_backplane.topology.estate_status import DiscoveryStatus, HealthCounts
+from meho_backplane.ui.routes.topology import estate as estate_route
 from tests.browser import topology_browser as shared
 from tests.browser._console import THEMES, Console, open_console
 from tests.browser._contrast import _COLOUR, Measured, page_text, too_low
@@ -965,6 +970,7 @@ def test_a_line_between_targets_shows_the_links_behind_it(
 
     # An end of a link is a node of the map: the map goes there.
     _pick(page, line, key="Enter")
+    _until(page, lambda: set(_shown_links(page)) == wanted)  # not the links before
     end = _drawer(page).locator("a[data-select-node]").first
     name = end.inner_text()
     end.click()
@@ -1014,6 +1020,11 @@ def test_a_line_inside_a_card_shows_its_evidence_as_text(
     assert _HOSTILE in (line.get_attribute("aria-label") or "")
     _pick(page, line, key="Enter")
     assert _shown_links(page) == [str(edge)]
+    # The mouse on the line picks the line, not the card around it.
+    _pick(page, card.locator("h2 button"))
+    line.evaluate("g => g.dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+    expect(_drawer(page).locator("[data-test=link]")).to_have_count(1)
+    assert _picked(page) == []
     link = _drawer(page).locator("[data-test=link]")
     for words in (_HOSTILE, "routes-via", "dense-01-01", "Added by a person"):
         expect(link).to_contain_text(words)
@@ -1335,3 +1346,623 @@ def test_the_three_views_keep_the_selected_node_and_the_filters(
     page.go_back()
     page.wait_for_url("**view=graph**")
     expect(_drawer(page)).to_contain_text("host-01-5")
+
+
+# ---- the health follows the server ------------------------------------------
+
+_STATUS = "**/ui/topology/api/status?**"
+#: A check of the whole map, not only of cards that were just opened.
+_WHOLE = re.compile(r"/ui/topology/api/status\?.*structure=true")
+_CRITICAL = "UPDATE sensor SET last_state = 'critical'"
+
+
+@pytest.fixture
+def often(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page checks the health every second, not every 30 seconds."""
+    monkeypatch.setattr(estate_route, "_CHECK_SECONDS", 1)
+
+
+def _until(page: Page, done: Callable[[], bool]) -> None:
+    for _ in range(500):
+        if done():
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError("it did not happen")
+
+
+def _changed(route: Route, change: Callable[[dict[str, Any]], object]) -> None:
+    """Answer with what the server says, after *change*."""
+    answer = route.fetch()
+    body = answer.json()
+    change(body)
+    route.fulfill(response=answer, json=body)
+
+
+def _all_critical(body: dict[str, Any]) -> None:
+    for group in body["groups"]:
+        group["health"]["critical"] = 7777
+
+
+#: Where everything is, and what the person was doing.
+_HELD = """() => {
+  const view = document.getElementById("estate-view");
+  const drawer = document.getElementById("node-drawer");
+  return {
+    places: [...document.querySelectorAll(".estate-card, .estate-node, .estate-link")]
+      .map(e => [e.style.cssText, e.offsetLeft, e.offsetTop]),
+    lines: [...document.querySelectorAll(".estate-line path")].map(e => e.getAttribute("d")),
+    map: document.getElementById("estate-canvas").style.cssText,
+    scroll: [view.scrollLeft, view.scrollTop, window.scrollX, window.scrollY],
+    view: JSON.stringify(view.getBoundingClientRect()),
+    drawer: [drawer.scrollTop, drawer.innerHTML, drawer.dataset.same],
+    focus: document.activeElement.textContent,
+    picked: [...document.querySelectorAll("[data-picked]")].map(e => e.dataset.group || e.id),
+    marked: window.getSelection().toString(),
+    address: window.location.href,
+    layouts: window.__layouts,
+  };
+}"""
+
+
+def _card_words(page: Page) -> dict[str, tuple[str, str]]:
+    """Name -> the colour of the card and what it says about health and the last read."""
+    found = page.eval_on_selector_all(
+        ".estate-card",
+        """all => all.map(e => [e.querySelector("h2").textContent, e.dataset.state,
+          [...e.querySelectorAll(":scope > .estate-head > .estate-live :is(li, .estate-note)")]
+            .map(p => `${p.dataset.state}: ${p.textContent.trim()}`).join(" | ")])""",
+    )
+    return {name: (state, words) for name, state, words in found}
+
+
+def test_checks_change_the_health_and_move_nothing(
+    console: Console, often: None, tmp_path: Path
+) -> None:
+    _change(tmp_path, _FEW_NODES)
+    page = _open_map(console)
+    first_checks: list[str] = []
+    page.on("request", lambda r: first_checks.append(r.url) if "api/status" in r.url else None)
+    card = _card(page, "site-01")
+    _press(page, _toggle(card))
+    _show_all(page, card)
+    # The new cards have their health already, and a check for them asks for no other.
+    expect(card.get_by_text("Health not read yet")).to_have_count(0)
+    assert first_checks and all(
+        "group=" not in url for url in first_checks if "structure" not in url
+    )
+    nested = card.locator(".estate-node")
+    _pick(page, nested.nth(1).locator(".estate-node__name"))
+    page.get_by_role("button", name="Zoom in").click()
+    nested.nth(3).locator(".estate-node__name").focus()
+    page.evaluate(
+        """() => {
+          const drawer = document.getElementById("node-drawer");
+          Object.assign(drawer.style, {height: "8rem", overflow: "auto"});
+          Object.assign(drawer, {scrollTop: 40});
+          drawer.dataset.same = "yes";
+          document.getElementById("estate-view").scrollBy(37, 53);
+          getSelection().selectAllChildren(document.querySelector(".estate-card h2"));
+          window.__layouts = 0;
+          new MutationObserver(() => { window.__layouts += 1; }).observe(
+            document.getElementById("estate-canvas"), {attributeFilter: ["data-layout"]});
+        }"""
+    )
+    before, words = page.evaluate(_HELD), _card_words(page)
+    assert before["drawer"][0] == 40 and before["marked"] == "site-01"
+
+    with page.expect_response(_WHOLE) as answer:
+        pass
+    sent = answer.value.request.headers
+    assert (sent["hx-request"], sent["meho-tenant"]) == ("true", str(_TENANT))
+    asked = parse_qs(urlsplit(answer.value.url).query)
+    assert len(asked["group"]) == fixture.TARGET_COUNT + 1
+    assert len(asked["node"]) == nested.count()
+    first = page.locator("#estate-health time").inner_text()
+
+    _change(tmp_path, _CRITICAL)
+    expect(card).to_have_attribute("data-state", "critical")
+    expect(card.locator(".estate-node__health[data-state=critical]").first).to_have_text("Critical")
+    for _ in range(2):
+        with page.expect_response(_WHOLE):
+            pass
+    expect(page.locator("#estate-health time")).not_to_have_text(first)
+    assert page.evaluate(_HELD) == before
+    now = _card_words(page)
+    assert now != words
+    expect(page.locator(".estate-changed")).to_be_hidden()
+
+    # The server writes the same words in a new page.
+    _open_map(console)
+    assert _card_words(page) == now
+
+
+def _hide(page: Page, hidden: bool) -> None:
+    page.evaluate(
+        """hidden => {
+          Object.defineProperty(document, "hidden", {configurable: true, get: () => hidden});
+          Object.defineProperty(document, "visibilityState",
+            {configurable: true, get: () => hidden ? "hidden" : "visible"});
+          document.dispatchEvent(new Event("visibilitychange"));
+        }""",
+        hidden,
+    )
+
+
+def test_one_check_at_a_time_and_none_in_a_hidden_tab(console: Console) -> None:
+    page = console.page
+    page.clock.install()
+    held: list[Route] = []
+    page.route(_STATUS, held.append)
+    _open_map(console)
+    card = _card(page, "site-01")
+    before = card.get_attribute("data-state")
+    page.clock.run_for(29_000)
+    page.wait_for_timeout(100)
+    assert not held
+    page.clock.run_for(1_500)
+    _until(page, lambda: len(held) == 1)
+    # A card that was just opened wants its health at once. It has to wait: the
+    # first check has no answer yet, and its limit of 20 seconds is not over.
+    _toggle(card).click()
+    expect(card.locator(".estate-node")).to_have_count(20)
+    page.clock.run_for(10_000)
+    page.wait_for_timeout(100)
+    assert len(held) == 1
+    expect(card.get_by_text("Health not read yet")).to_have_count(20)
+
+    _hide(page, True)
+    page.clock.run_for(300_000)
+    page.wait_for_timeout(100)
+    assert len(held) == 1
+
+    # Back again: a new check at once. The answer to the old one counts no more.
+    _hide(page, False)
+    page.clock.run_for(10)
+    _until(page, lambda: len(held) == 2)
+    _changed(held[0], _all_critical)
+    page.wait_for_timeout(100)
+    assert "7,777" not in card.inner_text() and card.get_attribute("data-state") == before
+    held[1].continue_()
+    expect(card.get_by_text("Health not read yet")).to_have_count(0)
+
+    # Hidden for a short time only: the next check comes when it is due.
+    _hide(page, True)
+    _hide(page, False)
+    page.clock.run_for(20_000)
+    page.wait_for_timeout(100)
+    assert len(held) == 2
+    page.clock.run_for(11_000)
+    _until(page, lambda: len(held) == 3)
+    _changed(held[2], _all_critical)
+    expect(card).to_contain_text("7,777 critical")
+
+    # A check without an answer ends after 20 seconds, and the page says so.
+    page.clock.run_for(31_000)
+    _until(page, lambda: len(held) == 4)
+    page.clock.run_for(21_000)
+    expect(page.locator("#estate-health-problem")).to_contain_text("cannot read the health now")
+    expect(card).to_contain_text("7,777 critical")
+
+
+def test_a_change_waits_until_the_person_applies_it(
+    console: Console, often: None, tmp_path: Path, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    _change(tmp_path, _FEW_NODES)
+    page = _open_with(console, "q=dense&kind=pod")
+    cluster = _open_cluster(page)
+    _press(page, _toggle(cluster))
+    _pick(page, _node(page, "host-01-1").locator(".estate-node__name"))
+    page.get_by_role("button", name="Zoom out").click()
+    zoom = page.locator("#estate-canvas").evaluate("map => map.style.transform")
+    _until(page, lambda: page.get_by_text("Health not read yet").count() == 0)
+    banner = page.locator("#estate-changed")
+    expect(banner).to_have_attribute("role", "status")
+    expect(banner).to_have_attribute("aria-live", "polite")
+    button = page.get_by_role("button", name="Apply changes")
+    expect(button).to_have_count(0)
+    page.evaluate("window.__same = true")
+    before = page.evaluate(_HELD)
+
+    _change(
+        tmp_path,
+        "UPDATE graph_node SET last_seen = NULL WHERE name = 'host-01-0'",
+        f"UPDATE targets SET name = 'site-99' WHERE id = '{_site_id(estates, 'site-09').hex}'",
+    )
+    expect(button).to_be_visible()
+    expect(banner).to_contain_text("The estate changed after this map was drawn.")
+    expect(_node(page, "host-01-0")).to_contain_text("Not there any more")
+    with page.expect_response(_WHOLE):
+        pass
+    after = page.evaluate(_HELD)
+    assert after == before  # nothing moved, and the details stay
+    assert _card(page, "site-09").count() == 1
+
+    button.focus()
+    with page.expect_event("load"):
+        page.keyboard.press("Enter")
+    page.wait_for_selector("#estate-canvas[data-layout=done]")
+    expect(_node(page, "host-01-1")).to_be_visible()
+    assert page.evaluate("window.__same") is None
+    expect(_drawer(page)).to_contain_text("host-01-1")
+    _settle(page)
+    assert _picked(page) == ["host-01-1"]
+    assert _selected(page) == _id(estates, "host-01-1")
+    assert "q=dense" in page.url and "kind=pod" in page.url
+    assert page.locator("#estate-canvas").evaluate("map => map.style.transform") == zoom
+    assert _node(page, "host-01-0").count() == 0
+    assert (_card(page, "site-99").count(), _card(page, "site-09").count()) == (1, 0)
+    with page.expect_response(_WHOLE):
+        pass
+    page.wait_for_timeout(100)
+    expect(button).to_have_count(0)
+
+    # Only once: a normal reload starts with closed cards.
+    _drawer(page).get_by_role("button", name="Close").click()
+    page.reload()
+    page.wait_for_selector("#estate-canvas[data-layout=done]")
+    assert page.locator(".estate-node").count() == 0
+
+
+_SIGN_IN = {"content_type": "text/html", "body": "<title>Sign in</title><p>sign in here</p>"}
+
+
+@pytest.mark.parametrize(
+    ("fault", "says", "link"),
+    [
+        ({"status": 401, "json": {}}, "You are signed out", "Sign in again"),
+        ({"status": 403, "json": {}}, "You may not read the health any more", "Sign in again"),
+        ({"status": 200, **_SIGN_IN}, "You are signed out", "Sign in again"),
+        (
+            {"status": 302, "headers": {"location": "/ui/auth/login"}},
+            "You are signed out",
+            "Sign in again",
+        ),
+        (
+            {"status": 204, "headers": {"HX-Redirect": "/ui/auth/login"}},
+            "You are signed out",
+            "Sign in again",
+        ),
+        (
+            {"status": 409, "headers": {"x-meho-tenant-changed": "true"}, "json": {}},
+            "The tenant changed",
+            "Reload the page",
+        ),
+    ],
+    ids=["401", "403", "sign-in page", "redirect", "htmx redirect", "tenant changed"],
+)
+def test_an_ended_session_stops_the_checks_and_says_so(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    fault: dict[str, Any],
+    says: str,
+    link: str,
+) -> None:
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = console.page
+        page.clock.install()
+        asked: list[str] = []
+
+        def refuse(route: Route) -> None:
+            asked.append(route.request.url)
+            route.fulfill(**fault)
+
+        page.route(_STATUS, refuse)
+        _open_map(console)
+        page.evaluate(
+            """() => {
+              window.__probes = 0;
+              window.mehoPageTenant.probeTenantChanged = () => { window.__probes += 1; };
+            }"""
+        )
+        words, address = _card_words(page), page.url
+        healthy = page.locator(".estate-pill[data-state=healthy]").first
+        colour = "e => getComputedStyle(e).color"
+        green = healthy.evaluate(colour)
+        page.clock.run_for(31_000)
+        problem = page.locator("#estate-health-problem")
+        expect(problem).to_contain_text(says)
+        expect(problem).to_contain_text(re.compile(r"The map shows the health from [0-9:]{8} UTC"))
+        expect(problem).to_have_attribute("role", "status")
+        expect(problem.get_by_role("link", name=link)).to_be_visible()
+        expect(page.locator("#estate-health")).to_be_hidden()
+        # What the cards said stays, but not as if it was so now.
+        assert _card_words(page) == words
+        assert page.locator("#estate-canvas").get_attribute("data-health") == "old"
+        assert healthy.evaluate(colour) != green
+        expect(page.locator(".estate-changed")).to_be_hidden()
+        assert page.evaluate("window.__probes") == int(fault["status"] == 409)
+
+        page.clock.run_for(3_600_000)
+        _hide(page, True)
+        _hide(page, False)
+        page.clock.run_for(3_600_000)
+        page.wait_for_timeout(100)
+        assert len(asked) == 1 and page.url == address
+        if link == "Sign in again":
+            page.route("**/ui/auth/**", lambda route: route.fulfill(**_SIGN_IN))
+            problem.get_by_role("link").click()
+            page.wait_for_url("**/ui/auth/login?return_to=%2Fui%2Ftopology%2Festate")
+
+
+def _without(name: str) -> Callable[[dict[str, Any]], object]:
+    return lambda body: body.pop(name)
+
+
+def _first_group(**changes: Any) -> Callable[[dict[str, Any]], object]:
+    return lambda body: body["groups"][0].update(changes)
+
+
+def test_an_error_keeps_the_last_health_and_tries_again_later(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID]
+) -> None:
+    def text(body: str) -> Callable[[Route], None]:
+        return lambda route: route.fulfill(content_type="application/json", body=body)
+
+    def change(how: Callable[[dict[str, Any]], object]) -> Callable[[Route], None]:
+        def both(body: dict[str, Any]) -> None:
+            _all_critical(body)  # nothing of a bad answer may show
+            how(body)
+
+        return lambda route: _changed(route, both)
+
+    faults: list[Callable[[Route], None]] = [
+        lambda route: route.fulfill(status=500, body="<p>broken</p>", content_type="text/html"),
+        lambda route: route.fulfill(status=503, json={}),
+        lambda route: route.fulfill(status=409, json={}),
+        lambda route: route.abort(),
+        text("not json"),
+        text("null"),
+        text("{}"),
+        change(_without("as_of")),
+        change(_without("structure")),
+        change(_without("missing_nodes")),
+        change(lambda body: body["groups"].pop()),
+        change(lambda body: body["groups"].append(None)),
+        change(_first_group(health={})),
+        change(_first_group(discovery={"state": "made-up", "last_success_at": None})),
+    ]
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = console.page
+        page.clock.install()
+        asked: list[str] = []
+
+        def answer(route: Route) -> None:
+            faults[0](route)
+            asked.append(route.request.url)
+
+        page.route(_STATUS, answer)
+        _open_map(console)
+        words = _card_words(page)
+        problem = page.locator("#estate-health-problem")
+        again = problem.get_by_role("button", name="Try again now")
+        page.clock.run_for(31_000)
+        expect(problem).to_contain_text("MEHO cannot read the health now")
+        assert len(asked) == 1
+
+        # Each time it waits longer, but never longer than five minutes.
+        for count, seconds in enumerate((60, 120, 240, 300, 300), start=1):
+            page.clock.run_for((seconds - 5) * 1000)
+            page.wait_for_timeout(50)
+            assert len(asked) == count
+            page.clock.run_for(6_000)
+            _until(page, lambda count=count: len(asked) == count + 1)
+            page.wait_for_timeout(50)
+
+        # A person can ask at once. The button stays, and so does the focus.
+        again.focus()
+        while faults:
+            count = len(asked)
+            page.keyboard.press("Enter")
+            page.clock.run_for(10)
+            _until(page, lambda count=count: len(asked) == count + 1)
+            page.wait_for_timeout(100)
+            expect(again).to_be_focused()
+            assert _card_words(page) == words, len(faults)
+            assert page.locator("#estate-canvas").get_attribute("data-health") == "old"
+            expect(page.locator(".estate-changed")).to_be_hidden()
+            faults.pop(0)
+
+        faults.append(lambda route: route.continue_())
+        page.keyboard.press("Enter")
+        page.clock.run_for(10)
+        expect(problem).to_be_empty()
+        expect(page.locator("#estate-health")).to_be_visible()
+        expect(page.locator("#estate-view")).to_be_focused()
+        assert page.locator("#estate-canvas").get_attribute("data-health") == "live"
+
+
+def _counts(**counts: int) -> dict[str, int]:
+    return dict.fromkeys(HealthCounts.model_fields, 0) | counts
+
+
+_EVERYTHING = _counts(
+    **dict.fromkeys(("critical", "warning", "unknown", "healthy", "unmonitored"), 9_999),
+    impacted_critical=9_999,
+    impacted_warning=9_999,
+    old_observations=9_999,
+)
+
+
+def test_the_words_are_those_of_the_server_and_have_room(console: Console, often: None) -> None:
+    now = datetime.now(UTC)
+    cases = [
+        (_EVERYTHING, "stale", now - timedelta(days=6)),
+        (_counts(nodes=3, unmonitored=3), "fresh", now - timedelta(seconds=59)),
+        (_counts(nodes=3, healthy=3, impacted_warning=1), "fresh", now - timedelta(minutes=59)),
+        (_counts(nodes=1, unknown=1), "stale", now - timedelta(hours=23)),
+        (_counts(nodes=1, warning=1, old_observations=2), "stale", now - timedelta(days=40)),
+        (_counts(), "never", None),
+        (_counts(nodes=1, impacted_critical=1, unmonitored=1), "skipped", None),
+        (_counts(nodes=1, healthy=1), "removed", now - timedelta(days=2)),
+        (_counts(nodes=1, healthy=1), "not_applicable", None),
+    ]
+    page = _open_map(console)
+    for site in ("site-01", "site-02"):
+        _press(page, _toggle(_card(page, site)))
+    places = _places(page)
+    expected: dict[str, tuple[str, str]] = {}
+    names = dict(
+        page.eval_on_selector_all(
+            ".estate-card",
+            "all => all.map(e => [e.dataset.group, e.querySelector('h2').textContent])",
+        )
+    )
+
+    def answer(body: dict[str, Any]) -> None:
+        body["as_of"] = now.isoformat()
+        for i, group in enumerate(body["groups"]):
+            counts, state, at = cases[0 if names[group["id"]] < "site-03" else i % len(cases)]
+            health = HealthCounts(**counts)
+            discovery = DiscoveryStatus.model_validate({"state": state, "last_success_at": at})
+            group["health"] = health.model_dump(mode="json")
+            group["discovery"] = discovery.model_dump(mode="json")
+            pills = [
+                *estate_route._direct_pills(health),
+                *estate_route._propagated_pills(health),
+                estate_route._freshness_pill(discovery, health, now),
+            ]
+            expected[names[group["id"]]] = (
+                estate_route._worst(health),
+                " | ".join(f"{pill.state}: {pill.text}" for pill in pills),
+            )
+        for node in body["nodes"]:
+            node |= {"status": "unknown", "impact": "critical", "freshness": "old_observation"}
+
+    page.route(_STATUS, lambda route: _changed(route, answer))
+    expect(_card(page, "site-01")).to_contain_text("9,999 critical")
+    node = _card(page, "site-01").locator(".estate-node").first
+    for words in ("Health unknown", "Affected by a critical node", "Not seen lately"):
+        expect(node).to_contain_text(words)
+    assert _card_words(page) == expected
+    assert len({words for _, words in expected.values()}) == len(cases)
+
+    # The longest text covers no other card, and no card moved for it.
+    assert _places(page) == places
+    for group in (".estate-card", "[data-group] .estate-node"):
+        cards = _boxes(page, group)
+        assert not [
+            (one["name"], two["name"])
+            for i, one in enumerate(cards)
+            for two in cards[i + 1 :]
+            if _overlaps(one, two)
+        ]
+    covered = page.evaluate(
+        """() => [...document.querySelectorAll(".estate-card")].filter(card => {
+          const head = card.querySelector(".estate-head").getBoundingClientRect();
+          return [...card.querySelectorAll(".estate-node")]
+            .some(node => node.getBoundingClientRect().top < head.bottom - 1);
+        }).map(card => card.innerText)"""
+    )
+    assert not covered
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_the_health_and_its_messages_are_readable_in_every_theme(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], often: None, theme: str
+) -> None:
+    states = ("critical", "warning", "unknown", "healthy", "unmonitored")
+
+    def changed(body: dict[str, Any]) -> None:
+        body["structure"] = "another"
+        for i, node in enumerate(body["nodes"]):
+            node |= {"status": states[i % 5], "impact": "warning", "freshness": "stale"}
+
+    with open_console(browser, base_url, sessions[_TENANT], theme) as console:
+        page = _open_map(console)
+        fault = 0
+
+        def answer(route: Route) -> None:
+            if fault:
+                route.fulfill(status=fault, json={})
+            else:
+                _changed(route, changed)
+
+        page.route(_STATUS, answer)
+        _press(page, _toggle(_card(page, "site-01")))
+        expect(page.get_by_role("button", name="Apply changes")).to_be_visible()
+        for state in states:
+            expect(page.locator(f".estate-node__health[data-state={state}]").first).to_be_visible()
+        assert not _low_contrast(page)
+        page.set_viewport_size({"width": 1440, "height": 1400})
+        view = page.locator("#estate-view")
+        place = view.bounding_box()
+        fault = 503
+        expect(page.get_by_role("button", name="Try again now")).to_be_visible()
+        assert view.bounding_box() == place  # both messages fit above the map
+        assert not _low_contrast(page)
+        fault = 401  # the page tries again by itself
+        expect(page.get_by_role("link", name="Sign in again")).to_be_visible(timeout=30_000)
+        assert not _low_contrast(page)
+
+
+def test_every_line_ends_at_a_card(console: Console, tmp_path: Path) -> None:
+    """The map keeps room for more words on a card. The line must not end in it."""
+    _change(tmp_path, _FEW_NODES)
+    page = _open_map(console)
+    _press(page, _toggle(_card(page, "site-01")))
+    loose = page.evaluate(
+        """() => [...document.querySelectorAll(".estate-line__ink")].filter(path => {
+          const cards = [...path.closest(".estate-canvas, .estate-node, .estate-card")
+            .querySelectorAll(".estate-card, .estate-node")].map(e => e.getBoundingClientRect());
+          const at = path.getScreenCTM();
+          return [0, path.getTotalLength()].some(length => {
+            const {x, y} = path.getPointAtLength(length).matrixTransform(at);
+            return !cards.some(r => x > r.left - 3 && x < r.right + 3
+              && y > r.top - 3 && y < r.bottom + 3);
+          });
+        }).length"""
+    )
+    assert loose == 0
+
+
+def test_the_page_has_no_script_in_its_html(console: Console) -> None:
+    from html.parser import HTMLParser
+
+    class _ScriptAudit(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scripts: list[tuple[bool, list[str]]] = []
+            self.handlers: list[str] = []
+            self._in_script = False
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            low = tag.lower()
+            for name, _ in attrs:
+                if name.lower().startswith("on"):
+                    self.handlers.append(f"{low}.{name}")
+            if low == "script":
+                has_src = any(name.lower() == "src" and bool(val) for name, val in attrs)
+                self.scripts.append((has_src, []))
+                self._in_script = True
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag.lower() == "script":
+                self._in_script = False
+
+        def handle_data(self, data: str) -> None:
+            if self._in_script and self.scripts:
+                self.scripts[-1][1].append(data)
+
+    page = _open_map(console)
+    html = page.request.get(f"{console.base_url}{_ESTATE}").text()
+    audit = _ScriptAudit()
+    audit.feed(html)
+    assert audit.scripts and all(
+        has_src and not "".join(chunks).strip() for has_src, chunks in audit.scripts
+    )
+    assert not audit.handlers
+
+
+def test_a_branch_that_opens_asks_for_each_new_card_once(
+    console: Console, estates: dict[uuid.UUID, fixture.Estate]
+) -> None:
+    """Four cards open one after the other. That must not check the whole map each time."""
+    asked: list[str] = []
+    console.page.on("request", lambda r: asked.append(r.url) if "api/status" in r.url else None)
+    page = _open_with(console, f"selected={_id(estates, 'vm-01-0000')}")
+    expect(page.locator(".estate-node[data-picked]")).to_have_count(1)
+    expect(page.locator("#estate-canvas").get_by_text("Health not read yet")).to_have_count(0)
+    nodes = [node for url in asked for node in parse_qs(urlsplit(url).query)["node"]]
+    assert len(nodes) == len(set(nodes)) == page.locator(".estate-node").count()
+    assert not [url for url in asked if "structure" in url or "group" in url]

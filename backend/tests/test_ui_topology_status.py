@@ -114,7 +114,10 @@ def test_limits_and_wrong_ids(
 def test_the_largest_call_fits_a_common_proxy_limit() -> None:
     one = f"node={uuid.uuid4()}&"
     other = f"group={uuid.uuid4()}&"
-    assert len(_URL) + MAX_STATUS_NODES * len(one) + MAX_STATUS_GROUPS * len(other) < 8_000
+    page = f"structure=true&cursor={uuid.uuid4()}"
+    assert (
+        len(_URL) + len(page) + MAX_STATUS_NODES * len(one) + MAX_STATUS_GROUPS * len(other) < 8_000
+    )
 
 
 @pytest.mark.parametrize("error", ["database", "network"])

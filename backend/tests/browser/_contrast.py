@@ -156,8 +156,12 @@ _MEASURE = """
     const drawing = canvas.getContext("2d", {willReadFrequently: true});
     drawing.drawImage(image, 0, 0);
     return texts.map(({text, where, colour, opacity, x, y, width, height}) => {
-      const area = drawing.getImageData(Math.floor(x), Math.floor(y),
-                                        Math.ceil(width), Math.ceil(height)).data;
+      // Whole pixels inside the text only: on a map that is zoomed out, one row
+      // more is the border of the badge, and that is a fifth of the text.
+      const [left, upper] = [Math.round(x), Math.round(y)];
+      const area = drawing.getImageData(left, upper,
+        Math.max(1, Math.round(x + width) - left),
+        Math.max(1, Math.round(y + height) - upper)).data;
       const [r, g, b, a] = rgba(colour);
       const ratios = [];
       for (let i = 0; i < area.length; i += 4) {

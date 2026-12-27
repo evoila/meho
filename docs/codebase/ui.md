@@ -3157,8 +3157,9 @@ without the script it is a grid of cards and a list of links.
 worker for their places and draws the lines as SVG. There is no other library
 and no build step. `topology-estate-worker.js` holds the messages to the
 worker. `topology-estate-read.js` reads JSON, `topology-estate-details.js`
-fills the details panel and `topology-estate-find.js` is the search box. All
-are JavaScript modules.
+fills the details panel, `topology-estate-find.js` is the search box and
+`topology-estate-live.js` keeps the health up to date. All are JavaScript
+modules.
 
 **What a card shows.**
 
@@ -3179,6 +3180,8 @@ are JavaScript modules.
   at any depth.
 - The node cards are copies of `#estate-node-template` in the page. The script
   fills in text only.
+- A node card says what the node's own sensors say, whether a failure reaches it
+  from another node, and whether MEHO has not seen it lately.
 - A node that MEHO cannot put inside its parent (`parent_state` is `missing`,
   `many` or `loop`) stands directly in the card of its target and says why.
 - Lines join the cards in the same open card. A link between nodes deeper
@@ -3206,6 +3209,41 @@ the graph, loaded with htmx.
   person replaced it. A wide line that nobody sees makes it easy to hit.
 - An error replaces what the panel showed before. It never looks like "nothing
   there", and **Try again** asks again.
+
+**Health while the page is open.** Every 30 seconds (`_CHECK_SECONDS` in
+`estate.py`, `data-check-seconds` in the page) the script asks
+`/ui/topology/api/status` for all cards on the map, at most 100 nodes and 50
+targets per request. New cards are asked for as soon as they are there, without
+the rest of the map.
+
+- Only the words and colours in `.estate-live` change. There is no new layout,
+  so places, zoom, scrolling, focus, selection and the details stay. The layout
+  keeps room for the longest text (`LIVE_ROOM`), so a card never grows over
+  another one.
+- The words are the ones of `estate.py`. A browser test compares the two.
+- One check runs at a time. A hidden tab stops it and starts none. When the tab
+  is visible again, an overdue check runs at once. An answer to a stopped check
+  is thrown away.
+- An answer counts only when it is complete: every id that was asked for must be
+  in it. Otherwise nothing on the map changes.
+- After an error (5xx, network, a bad answer) the script waits longer each time,
+  up to five minutes. **Try again now** asks at once.
+- When the person is signed out (401, 204 with `HX-Redirect`, a redirect, or a
+  page instead of JSON), may not read it (403), or changed the tenant (409 with
+  `x-meho-tenant-changed`), the script stops for good. The browser does not leave
+  the page by itself.
+- In all these cases the cards keep their words but lose their colours
+  (`data-health="old"`), and a message says from when the health is.
+- The changes of the last 24 hours and the numbers of nodes are from the time
+  the page was loaded.
+
+**Apply changes.** The page has a structure mark (`data-structure`, see
+[topology.md](topology.md)). When the status has another one, or a card on the
+map is gone, a message with the button **Apply changes** appears next to the
+search box (`role="status"`). The map does not change until the person presses
+it. Then the page loads again. The address keeps the selected node and the
+filters; the open cards, the zoom and the place on the map go along once in the
+state of the browser history. A selected node decides what is in view.
 
 **Search.** `/` puts the cursor in the search box, unless it is in a field
 already. `/ui/topology/api/search` looks through the whole estate. A picked
@@ -3247,7 +3285,7 @@ wrap text differently at each step.
   starts a new worker.
 - A name goes into the page as escaped text or with `textContent`. The scripts
   have no `innerHTML`.
-- Each request names the tenant of the page in `Meho-Tenant`. When the person
+- Each `fetch` sends `HX-Request`, and the tenant of the page in `Meho-Tenant`. When the person
   changed the tenant in another tab, the server answers 409, the page shows its
   banner, and nothing of the answer is shown.
 - Nothing on the map can be moved, joined or deleted.
@@ -3255,7 +3293,8 @@ wrap text differently at each step.
   theme needs no script.
 
 `tests/test_ui_topology_estate.py` tests the page,
-`tests/test_ui_topology_links.py` the links of a line, and
+`tests/test_ui_topology_links.py` the links of a line,
+`tests/test_ui_topology_structure.py` the structure mark, and
 `tests/browser/estate_browser.py` the map in a real browser.
 
 ## Topology graph view (Task #881)

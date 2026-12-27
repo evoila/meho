@@ -2829,9 +2829,22 @@ view that polls. `?node=<id>` (at most 100) and `?group=<target id>` or
   `not_on_map` (on no live node, so no node shows their state).
 - **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant.
   An id of another tenant looks the same as one that never existed.
+- **`structure`**, only with `?structure=true`: the structure mark of the estate
+  page (below). `?cursor=` is the cursor of that page.
 
-All reads of one answer see one database snapshot. When the database cannot
+All reads of the health see one database snapshot. When the database cannot
 answer, the route says 503 and gives no counts.
+
+**The structure mark** (`topology/structure.py`). `read_estate(operator)` gives
+the overview and a short text that stays the same as long as the same map would
+be drawn. The estate page keeps the mark it was made with and compares it with
+the one of now. The mark changes when a target, a node or a link comes or goes,
+also a link inside one target, and when a target gets another name or product.
+Health and the time of the last read do not change it. It is made of the
+overview of the caller, so a change in a target the caller may not see does not
+show. The inside of a target counts as the number of its nodes and links and the
+time the newest one was first seen; a node that only got a new name is not
+noticed. One read takes about twice as long as the overview.
 
 **No cache.** On PostgreSQL 16 with 10,000 nodes, 30,000 edges and 400 sensors
 per tenant and 400,000 audit rows, one status call takes about 60 ms, of which

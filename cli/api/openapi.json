@@ -18570,6 +18570,31 @@
               "maxItems": 50,
               "title": "Group"
             }
+          },
+          {
+            "name": "structure",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also give the structure mark of the estate page.",
+              "default": false,
+              "title": "Structure"
+            },
+            "description": "Also give the structure mark of the estate page."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "nullable": true,
+              "description": "The cursor of the estate page. Only for the structure mark.",
+              "title": "Cursor"
+            },
+            "description": "The cursor of the estate page. Only for the structure mark."
           }
         ],
         "responses": {
@@ -55434,6 +55459,12 @@
             "type": "array",
             "title": "Missing Nodes",
             "description": "Asked for, but not a live node of this tenant."
+          },
+          "structure": {
+            "type": "string",
+            "nullable": true,
+            "title": "Structure",
+            "description": "Changes when a target, a node or a link comes or goes. Null when not asked."
           }
         },
         "type": "object",

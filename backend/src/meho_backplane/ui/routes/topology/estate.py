@@ -14,6 +14,10 @@ The page only puts together what three services say:
 * :mod:`~meho_backplane.topology.estate_status` -- health and last discovery;
 * :mod:`~meho_backplane.topology.drift` -- what changed in the last day.
 
+The page also holds the structure mark of what it shows
+(:mod:`~meho_backplane.topology.structure`). ``topology-estate-live.js`` asks
+``/ui/topology/api/status`` for the health again and again, and compares the mark.
+
 Only the overview knows what the caller may see. So the other two are asked
 about, or read for, the targets on the page only, and no total of theirs is
 shown.
@@ -56,9 +60,8 @@ from meho_backplane.topology.overview import (
     UNASSIGNED,
     OverviewGroup,
     OverviewLink,
-    TopologyOverview,
-    read_topology_overview,
 )
+from meho_backplane.topology.structure import Estate, read_estate
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import humanize_relative
@@ -71,6 +74,9 @@ _log = structlog.get_logger(__name__)
 
 #: The cards count the changes of this time.
 _DRIFT_WINDOW: Final = timedelta(hours=24)
+
+#: The page asks for the health of what it shows this often.
+_CHECK_SECONDS: Final = 30
 
 #: Icon per product. Any other product gets the plug. The product name is
 #: always on the card too, so the icon carries no meaning of its own.
@@ -153,6 +159,8 @@ class _Page:
     paged: bool
     total_groups: int
     next_cursor: str | None
+    #: Another mark later means that this page is out of date.
+    structure: str
 
 
 @dataclass(slots=True)
@@ -286,13 +294,14 @@ def _link_pill(link: OverviewLink, names: Mapping[str, str]) -> _LinkPill:
 
 
 def _page(
-    overview: TopologyOverview,
+    estate: Estate,
     statuses: Sequence[GroupStatus],
     report: DriftReport,
     own_nodes: Mapping[GroupId, uuid.UUID],
     *,
     cursor: str | None,
 ) -> _Page:
+    overview = estate.overview
     groups = overview.groups.items
     by_id = {status.id: status for status in statuses}
     drift = _count_drift(report, groups)
@@ -316,19 +325,15 @@ def _page(
         paged=cursor is not None or not overview.groups.complete,
         total_groups=overview.groups.total_count,
         next_cursor=overview.groups.next_cursor,
+        structure=estate.structure,
     )
 
 
 async def _read_page(session_ctx: UISessionContext, cursor: str | None) -> _Page:
     # The full login: a service login may have a read scope.
     operator = await lift_ui_operator(session_ctx)
-    overview = await read_topology_overview(
-        operator,
-        groups_cursor=cursor,
-        # Links are sorted by their first group. Those before this page
-        # cannot join two groups of this page.
-        links_cursor=f"{cursor}.{UNASSIGNED}" if cursor is not None else None,
-    )
+    estate = await read_estate(operator, cursor=cursor)
+    overview = estate.overview
     status = await read_topology_status(
         session_ctx.tenant_id,
         group_ids=[group.id for group in overview.groups.items],
@@ -342,7 +347,7 @@ async def _read_page(session_ctx: UISessionContext, cursor: str | None) -> _Page
             now=overview.as_of,
         )
         own_nodes = await _load_own_nodes(session, session_ctx.tenant_id, overview.groups.items)
-    return _page(overview, status.groups, report, own_nodes, cursor=cursor)
+    return _page(estate, status.groups, report, own_nodes, cursor=cursor)
 
 
 async def _load_own_nodes(
@@ -400,6 +405,7 @@ def build_estate_router() -> APIRouter:
                 "active_surface": "topology",
                 "csrf_token": csrf_token,
                 "page": page,
+                "check_seconds": _CHECK_SECONDS,
             },
             status_code=200 if page is not None else 503,
         )

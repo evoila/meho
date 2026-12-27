@@ -14737,6 +14737,9 @@ type TopologyStatus struct {
 	// MissingNodes Asked for, but not a live node of this tenant.
 	MissingNodes []openapi_types.UUID `json:"missing_nodes"`
 	Nodes        []NodeStatus         `json:"nodes"`
+
+	// Structure Changes when a target, a node or a link comes or goes. Null when not asked.
+	Structure *string `json:"structure"`
 }
 
 // TopologyStatusMissingGroups0 defines model for .
@@ -17571,6 +17574,12 @@ type UiTopologySearchUiTopologyApiSearchGetParams struct {
 type UiTopologyStatusUiTopologyApiStatusGetParams struct {
 	Node  *[]openapi_types.UUID                                      `form:"node,omitempty" json:"node,omitempty"`
 	Group *[]UiTopologyStatusUiTopologyApiStatusGetParams_Group_Item `form:"group,omitempty" json:"group,omitempty"`
+
+	// Structure Also give the structure mark of the estate page.
+	Structure *bool `form:"structure,omitempty" json:"structure,omitempty"`
+
+	// Cursor The cursor of the estate page. Only for the structure mark.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // UiTopologyStatusUiTopologyApiStatusGetParamsGroup0 defines parameters for UiTopologyStatusUiTopologyApiStatusGet.
@@ -62451,6 +62460,38 @@ func NewUiTopologyStatusUiTopologyApiStatusGetRequest(server string, params *UiT
 		if params.Group != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "group", runtime.ParamLocationQuery, *params.Group); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Structure != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "structure", runtime.ParamLocationQuery, *params.Structure); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

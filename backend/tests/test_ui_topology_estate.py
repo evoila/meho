@@ -241,9 +241,7 @@ def test_a_wrong_cursor_is_refused(two_tenants: None, cursor: str) -> None:
     assert _get(_TENANT_A, params={"cursor": cursor}).status_code == 422
 
 
-@pytest.mark.parametrize(
-    "part", ["read_topology_overview", "read_topology_status", "compute_drift"]
-)
+@pytest.mark.parametrize("part", ["read_estate", "read_topology_status", "compute_drift"])
 @pytest.mark.parametrize("error", ["database", "network", "timeout"])
 def test_a_failed_read_is_503_without_any_number(
     two_tenants: None, monkeypatch: pytest.MonkeyPatch, part: str, error: str

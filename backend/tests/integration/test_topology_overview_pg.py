@@ -27,6 +27,7 @@ from meho_backplane.db.engine import get_engine, get_sessionmaker
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.topology.grouping import load_topology_grouping
 from meho_backplane.topology.overview import TopologyOverview, read_topology_overview
+from meho_backplane.topology.structure import Estate, read_estate
 from tests._time_limits import wallclock_limit
 from tests.fixtures import topology_estate_10k as fixture
 from tests.integration.conftest import DOCKER_AVAILABLE, SKIP_REASON
@@ -53,15 +54,23 @@ async def estate(pg_engine: None) -> AsyncIterator[fixture.Estate]:
     yield first
 
 
-async def _read(tenant_id: uuid.UUID) -> TopologyOverview:
-    operator = Operator(
+def _operator(tenant_id: uuid.UUID) -> Operator:
+    return Operator(
         sub="made-up-login",
         raw_jwt="header.payload.signature",
         tenant_id=tenant_id,
         tenant_role=TenantRole.OPERATOR,
     )
+
+
+async def _read(tenant_id: uuid.UUID) -> TopologyOverview:
     with bound_target_view(WHOLE_TENANT):
-        return await read_topology_overview(operator)
+        return await read_topology_overview(_operator(tenant_id))
+
+
+async def _read_estate(tenant_id: uuid.UUID) -> Estate:
+    with bound_target_view(WHOLE_TENANT):
+        return await read_estate(_operator(tenant_id))
 
 
 async def test_overview_of_10k_nodes_is_exact_and_fast(estate: fixture.Estate) -> None:
@@ -109,3 +118,20 @@ async def test_overview_of_10k_nodes_is_exact_and_fast(estate: fixture.Estate) -
     started = time.perf_counter()
     await _read(_TENANT_A)
     assert time.perf_counter() - started < wallclock_limit(_TIME_LIMIT_S)
+
+    # The estate page asks for the structure mark again and again.
+    first = await _read_estate(_TENANT_A)
+    started = time.perf_counter()
+    again = await _read_estate(_TENANT_A)
+    assert time.perf_counter() - started < wallclock_limit(_TIME_LIMIT_S)
+    assert first.structure == again.structure != (await _read_estate(_TENANT_B)).structure
+    assert first.overview.totals == overview.totals
+    async with get_sessionmaker()() as session, session.begin():
+        gone = text("UPDATE graph_edge SET last_seen = NULL WHERE id = :id")
+        inside = next(
+            edge
+            for edge in shared.edges
+            if shared.nodes[edge.from_node_id].target_id == shared.nodes[edge.to_node_id].target_id
+        )
+        await session.execute(gone, {"id": inside.id})
+    assert (await _read_estate(_TENANT_A)).structure != first.structure

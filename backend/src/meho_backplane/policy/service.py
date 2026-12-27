@@ -34,7 +34,7 @@ import copy
 import functools
 import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
 from meho_backplane.policy.agent_rules_plan import agents_plan
-from meho_backplane.policy.approvals_part import approvals_diff, not_readable_in
+from meho_backplane.policy.approvals_part import approvals_diff
 from meho_backplane.policy.classification import (
     Classification,
     ClassificationEntry,
@@ -76,6 +76,7 @@ from meho_backplane.policy.risk_levels import (
     stored_risk_levels,
 )
 from meho_backplane.policy.store import _lock_tenant_policy, _override_entries_for
+from meho_backplane.policy.stored_read import approvals_not_readable, reads_back
 from meho_backplane.policy.validate import (
     KnownOp,
     check_document,
@@ -198,12 +199,6 @@ async def _stored_document(
     if stored is not None:
         return stored.document
     return builtin_install_document() if scope == "install" else None
-
-
-def _not_readable(scope: str, stored: dict[str, Any] | None) -> bool:
-    """True when the stored approvals part of *scope* cannot be read."""
-    pair = (stored, None) if scope == "install" else (None, stored)
-    return bool(not_readable_in(*pair))
 
 
 async def stored_policy_sha256(
@@ -522,8 +517,8 @@ async def _build_plan_now(
     other: list[ClassificationEntry] = []
     if scope == "tenant":
         install_document = await _stored_document(session, "install", None)
-        # A stored value that is not a map says nothing. It never counts as "no rules".
-        if not isinstance(install_document, Mapping):
+        # A part that cannot be read never counts as "no rules" or as the default.
+        if not reads_back("install", install_document):
             plan.mistakes = [INSTALL_POLICY_UNREADABLE, *part_mistakes]
             return plan
         if tenant_id is not None:
@@ -557,7 +552,7 @@ async def _build_plan_now(
     plan.document = document
     # A stored part that cannot be read is repaired by any readable file, also
     # one whose hash is the same as the stored one.
-    plan.no_change = canonical_sha256(document) == plan.based_on and not _not_readable(
+    plan.no_change = canonical_sha256(document) == plan.based_on and not approvals_not_readable(
         scope, before
     )
     plan.diff = _build_diff(

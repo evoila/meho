@@ -36,7 +36,7 @@ from meho_backplane.operations._lookup import (
     installed_owner_clause,
     visible_scope_clause,
 )
-from meho_backplane.policy.agent_rules import PolicyAgentRule, rules_are_readable
+from meho_backplane.policy.agent_rules import PolicyAgentRule
 from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.named_actions import NAMED_ACTIONS
 from meho_backplane.policy.service import (
@@ -108,7 +108,7 @@ def readable_tenant_document(row: TenantPolicy | None) -> dict[str, Any]:
     """
     if row is None:
         return {}
-    if not reads_back("tenant", row.document) or not rules_are_readable(row.document):
+    if not reads_back("tenant", row.document):
         raise TenantPolicyNotReadableError
     return row.document
 

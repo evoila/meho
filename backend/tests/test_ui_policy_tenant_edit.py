@@ -723,6 +723,14 @@ def test_an_unreadable_policy_stays_as_stored_and_leaks_nothing(
     [
         {**_INSTALL, "approvals": {"levels": {"dangerous": _SECRET}}},
         {**_INSTALL, "zzunknown": _SECRET},
+        {**_INSTALL, "agents": [{"caller": _SECRET}]},
+        {**_INSTALL, "agents": [_SECRET]},
+        {**_INSTALL, "agents": [_ROBOTS]},
+        {**_INSTALL, "limits": {"personal_agent": _SECRET}},
+        {**_INSTALL, "limits": [_SECRET]},
+        {**_INSTALL, "taxonomy": {"categories": [f"{_SECRET} with spaces"]}},
+        {**_INSTALL, "taxonomy": {"categories": {_SECRET: "x"}}},
+        {**_INSTALL, "taxonomy": {"categories": 7, "default": _SECRET}},
         None,
         False,
         0,
@@ -730,7 +738,24 @@ def test_an_unreadable_policy_stays_as_stored_and_leaks_nothing(
         _SECRET,
         [_SECRET],
     ],
-    ids=["approvals", "unknown part", "null", "false", "zero", "list", "text", "list of text"],
+    ids=[
+        "approvals",
+        "unknown part",
+        "agents rule",
+        "agents text",
+        "agents of a tenant",
+        "limits level",
+        "limits list",
+        "category name",
+        "categories map",
+        "categories number",
+        "null",
+        "false",
+        "zero",
+        "list",
+        "text",
+        "list of text",
+    ],
 )
 def test_unreadable_approvals_of_the_install_offer_no_form_and_no_change(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stored: Any
@@ -761,10 +786,9 @@ def test_unreadable_approvals_of_the_install_offer_no_form_and_no_change(
         assert INSTALL_POLICY_UNREADABLE in answer
         assert "data-policy-file-import" not in answer
     assert file.status_code == 200, file.text
-    if not isinstance(stored, dict):
-        # Also a whole file is refused, not checked against the defaults.
-        assert INSTALL_POLICY_UNREADABLE in file.text
-        assert "data-policy-file-import" not in file.text
+    # Also a whole file is refused, not checked against the defaults.
+    assert INSTALL_POLICY_UNREADABLE in file.text
+    assert "data-policy-file-import" not in file.text
     assert _approval_requests() == []
     assert _stored(TenantPolicy, _TENANT_A) == []
     audit = [row.payload for row in _stored(AuditLog, _TENANT_A)]

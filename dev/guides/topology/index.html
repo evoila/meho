@@ -3914,8 +3914,11 @@ forensic "what was the exact state before this change?" questions.</p>
 page: a card for each target and the links between them. A card shows how many
 nodes the target has, their health, when MEHO last read the target, and what
 changed in the last 24 hours. A dashed border marks a failure that comes from
-another node. <strong>Show what is inside</strong> lists the nodes of a target, and a click
-on a node opens its details. Nothing can be changed on this page. <strong>Table</strong> and
+another node. <strong>Show what is inside</strong> opens a card: the nodes of the target
+appear in it as smaller cards, 20 at a time, with the links between them. A
+node that holds other nodes opens the same way. A click on the name of a node
+opens its details. The map holds 500 opened nodes; close a card to make room.
+Nothing can be changed on this page. <strong>Table</strong> and
 <strong>Graph</strong> at the top open the other two views.</p>
 <h2 id="operator-console-graph-view-topology-ui-v2">Operator Console graph view (Topology UI v2)<a class="headerlink" href="#operator-console-graph-view-topology-ui-v2" title="Permanent link">&para;</a></h2>
 <p>In the web console (<code>/ui/topology?view=graph</code>), the Cytoscape graph adds

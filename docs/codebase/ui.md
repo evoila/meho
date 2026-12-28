@@ -3167,7 +3167,8 @@ has what both maps need: buttons, sizes, lines and zoom. The focused views are i
 `topology-estate-focus-map.js` (cards, places and lines).
 `topology-estate-drift.js` marks what changed since a time.
 `topology-estate-keys.js` has the keys and `topology-estate-minimap.js` the
-minimap. All are JavaScript modules.
+minimap. `topology-estate-export.js` saves the map as a picture that
+`topology-estate-picture.js` draws. All are JavaScript modules.
 
 **What a card shows.**
 
@@ -3295,6 +3296,30 @@ starts closed, because it covers a corner of the map; the browser keeps the choi
 further, so a card with the focus is never under it. The drawing is hidden from a
 screen reader, because the arrow keys do the same on the map itself. The focused
 views have none.
+
+**Export PNG.** Saves the map that the person sees, the estate or a focused view, as
+`meho-topology-estate-<time>.png`. It works in the browser only: no request, no
+library. The button is there only while a map is drawn.
+
+- `topology-estate-picture.js` reads the place and the computed style of each box,
+  each line of text and each SVG shape of the map, and draws them again on a canvas
+  (Canvas 2D). There is no `foreignObject` and no image, so the browser never locks
+  the canvas. The colours are those of the theme that is on.
+- It has what a person can see at the normal zoom: all of the map, also what is
+  scrolled out of view. Attributes, ids, hidden elements, words for a screen reader
+  (`clip-path`) and the details panel are not in it, and not in the name of the file.
+- The footer says the view, the filters, from when the map and its health are (UTC),
+  what is missing, and what the signs mean. "This map is not complete" lists what
+  the page says about it: other pages of targets, links that are not drawn, open
+  cards with more inside, unknown or old health, unknown changes, a limit of a
+  focused view. **When the page gets a new message of this kind, add it to
+  `describe` in `topology-estate-export.js`.**
+- Two pixels for each one of the map. A picture has at most 40 million pixels and
+  16,384 on a side. A larger map gets a smaller scale, and the footer says so; its own
+  text keeps its size. Below a quarter of the normal scale there is no picture, and a
+  message says what to do.
+- While the map is drawn or read, and when the browser gives no picture, a message
+  (`role="status"`) says that nothing was saved.
 
 **Movement.** The map glides to a card or to a place in the minimap. When the
 computer asks for less movement (`prefers-reduced-motion: reduce`), it is there at

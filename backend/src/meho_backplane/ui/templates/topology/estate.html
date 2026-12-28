@@ -16,7 +16,7 @@
   the place of the map. topology-estate-drift.js marks what changed since a
   time the person picks, and adds a card for each removed node.
   topology-estate-keys.js has the keys, and topology-estate-minimap.js fills
-  #estate-minimap.
+  #estate-minimap. topology-estate-export.js saves the map as a picture.
 
   Nothing here changes data: no form, no drag, no delete.
 -#}
@@ -229,9 +229,12 @@
         <p id="estate-message" class="text-sm text-muted" role="status"></p>
         {# The script shows this when the map cannot be drawn. #}
         <button type="button" id="estate-again" class="btn btn-sm" hidden>Draw the map again</button>
+        <p id="estate-export-message" class="estate-export-message" role="status"></p>
       </div>
-      {# The script shows these when the map is drawn. #}
+      {# The script shows these when the map is drawn. The first one is for a focused
+         view too. #}
       <div class="flex items-center gap-2">
+        <button type="button" id="estate-export" class="btn btn-sm" title="Save the map as a picture" hidden>Export PNG</button>
         <button
           type="button"
           id="estate-minimap-toggle"

@@ -946,6 +946,16 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   cursor: pointer;
 }
 
+.estate-export-message {
+  font-size: 0.875rem;
+  color: var(--meho-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.estate-export-message[data-state="problem"] {
+  color: var(--meho-warning-text);
+}
+
 .estate-changed {
   display: flex;
   flex-wrap: wrap;

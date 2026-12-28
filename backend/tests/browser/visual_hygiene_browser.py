@@ -651,31 +651,18 @@ def test_topology_estate_and_drawer_snapshots(
         console.assert_clean()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefectError,
-    reason="Pre-existing Topology Table clipping and flex-column bugs; remove xfail once fixed.",
-)
 def test_topology_table_layout_gate(
     browser: Browser,
     console_env: tuple[str, uuid.UUID],
 ) -> None:
-    """Locks in the layout gate on /ui/topology?view=table once the table UX fix lands."""
+    """Strict layout gate on /ui/topology?view=table (dark & light, laptop & desktop)."""
     base_url, session_id = console_env
-    width, height = VIEWPORTS["laptop"]
-    with open_console(browser, base_url, session_id, theme="dark") as console:
-        _open_at_viewport(console, "/ui/topology?view=table", width, height)
-        console.assert_clean()
-        defects = audit_page_layout(console.page)
-        codes = {d.code for d in defects}
-        expected = {
-            "clipped_primary_action",
-            "container_border_overflow",
-            "flex_column_inline_split",
-        }
-        if codes and codes <= expected:
-            raise KnownDefectError(f"Expected pre-existing table defects: {defects}")
-        assert_layout_clean(console.page, surface="topology-table (dark, laptop)")
+    for theme in _THEMES:
+        with open_console(browser, base_url, session_id, theme=theme) as console:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, "/ui/topology?view=table", width, height)
+                assert_layout_clean(console.page, surface=f"topology-table ({theme}, {vp_name})")
+            console.assert_clean()
 
 
 @pytest.mark.xfail(

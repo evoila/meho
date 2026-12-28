@@ -315,4 +315,5 @@ async def seed_estate(session: AsyncSession, estate: Estate) -> None:
         (GraphEdge, estate.edges),
         (Sensor, estate.sensors),
     ):
-        await session.execute(insert(model), rows)
+        if rows:
+            await session.execute(insert(model), rows)

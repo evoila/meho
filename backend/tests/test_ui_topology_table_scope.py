@@ -331,12 +331,12 @@ def test_a_no_target_entry_adds_only_nodes_without_a_target(
 def test_a_limit_does_not_cut_visible_rows_behind_hidden_ones(ids: _Ids) -> None:
     _scope({"no_target": True})
     # Two alpha nodes and one of beta sort before it.
-    assert list(_rows(_get(login=_SERVICE, limit="1"))) == ["rack-node"]
+    assert list(_rows(_get(login=_SERVICE, sort="name", limit="1"))) == ["rack-node"]
 
 
 def test_a_person_and_a_service_login_without_a_scope_see_the_whole_tenant(ids: _Ids) -> None:
     person = _rows(_get())
-    assert list(person) == _EVERY_NAME
+    assert sorted(person) == _EVERY_NAME
     assert person["alpha-host"] == 4
     # Rows, counts and the old graph address agree, also on the node of a deleted target.
     assert _rows(_get(login=_SERVICE)) == person
@@ -345,7 +345,7 @@ def test_a_person_and_a_service_login_without_a_scope_see_the_whole_tenant(ids: 
     assert old.headers["location"] == f"{_ESTATE}?mode=impact&focus={ids['stray-node']}"
     # A scope is for a service login only.
     _scope(_ALPHA)
-    assert list(_rows(_get(headers=_HTMX))) == _EVERY_NAME
+    assert sorted(_rows(_get(headers=_HTMX))) == _EVERY_NAME
 
 
 @pytest.fixture

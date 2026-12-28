@@ -277,6 +277,13 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   `1440×900` in both light and dark themes, and writes PNG snapshots to
   `.ui-snapshots/` for visual review.
 
+- **Shared page pieces.** `ui_kit_browser.py` opens `ui_kit_page.html`, one
+  dense page with every macro of `_ui_kit.html`, in both themes at 1280x800 and
+  1440x900. Nothing may stick out of its box, no button may be cut off, the
+  drawer must stay inside the window, and all text must reach 4.5:1. It also
+  uses the copy button, once under a policy that forbids inline scripts, and
+  once with no clipboard. `MEHO_UI_SNAPSHOT_DIR=<folder>` saves the pictures.
+
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.
 
@@ -678,6 +685,7 @@ backplane Python base image already follows).
     <script src="/ui/static/src/app/work-ref-refused.js" defer>   <!-- swaps in a refused ticket id search -->
     <script src="/ui/static/src/app/approval-step-refused.js" defer>   <!-- swaps in an approval step over its limit -->
     <script src="/ui/static/src/app/review-pick-copy.js" defer>   <!-- swaps in the "Pick a copy" dialog of the review drawer -->
+    <script src="/ui/static/src/app/ui-kit.js" defer>   <!-- the copy buttons of _ui_kit.html -->
     <script src="/ui/static/src/vendor/sse.min.js" defer>
     <script src="/ui/static/src/vendor/alpine.min.js" defer>
     <link href="/ui/static/shell/meho-topbar.css">  <!-- the top bar's own stylesheet, after the tokens -->

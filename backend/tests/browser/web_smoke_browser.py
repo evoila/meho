@@ -479,6 +479,28 @@ def test_a_wrong_address_is_refused(url: str) -> None:
         smoke.console_address(url)
 
 
+def test_https_console_refuses_http_localhost_login_redirect() -> None:
+    assert smoke._login_url_is_safe("https://meho.example.test", "https://idp.example.test/auth")
+    assert not smoke._login_url_is_safe("https://meho.example.test", "http://localhost:8080/auth")
+    assert not smoke._login_url_is_safe("https://meho.example.test", "http://127.0.0.1:8080/auth")
+    assert not smoke._login_url_is_safe("https://meho.example.test", "http://[::1]:8080/auth")
+    assert smoke._login_url_is_safe("http://127.0.0.1:8000", "http://127.0.0.1:8001/auth")
+
+
+def test_clean_is_linear_on_long_slash_runs_and_handles_empty_password() -> None:
+    import time
+
+    start = time.monotonic()
+    out = smoke.clean("/" * 30_000, "")
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.5
+    assert len(out) == smoke._LONGEST_TEXT
+    assert (
+        smoke.clean("https://host.example.test/ui/auth/login?state=abc /ui/x#frag", "")
+        == "https://host.example.test/ui/auth/login?*** /ui/x?***"
+    )
+
+
 @pytest.mark.parametrize("content", [None, b"", b"\n", b"\xff\xfe"])
 def test_a_password_file_that_gives_nothing_is_refused(
     tmp_path: Path, content: bytes | None, capfd: pytest.CaptureFixture[str]

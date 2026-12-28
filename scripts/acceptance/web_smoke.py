@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -80,6 +80,13 @@ def _is_safe(url: str) -> bool:
     return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in _LOCAL)
 
 
+def _login_url_is_safe(console: str, login_url: str) -> bool:
+    """Reject HTTPS-to-HTTP downgrades (even to localhost) when *console* is on HTTPS."""
+    if urlsplit(console).scheme == "https":
+        return urlsplit(login_url).scheme == "https"
+    return _is_safe(login_url)
+
+
 def console_address(text: str) -> str:
     """*text* as the address of a console, without a ``/`` at the end."""
     try:
@@ -111,8 +118,13 @@ def _first_line(error: BrowserError) -> str:
 
 def clean(text: str, password: str) -> str:
     """*text* on one short line, without the password and the query of any address."""
-    text = text.replace(password, "***")
-    text = re.sub(r"(/[^\s?#\"'<>()]*)[?#][^\s\"'<>()]*", r"\1?***", text)
+    if password:
+        text = text.replace(password, "***")
+    text = re.sub(
+        r"(?<![^\s\"'<>()])([^/\s?#\"'<>()]*/[^\s?#\"'<>()]*)[?#][^\s\"'<>()]*",
+        r"\1?***",
+        text,
+    )
     return " ".join(text.split())[:_LONGEST_TEXT]
 
 
@@ -202,7 +214,8 @@ def visit(context: BrowserContext, console: str, path: str) -> Visit:
         watch.problems.append(f"the browser could not open the page: {_first_line(error)}")
     # A copy: closing the tab stops its live feed, which is no problem of the page.
     problems = list(dict.fromkeys(watch.problems))
-    page.close()
+    with suppress(BrowserError):
+        page.close()
     return Visit(problems, tenant, menu)
 
 
@@ -219,7 +232,7 @@ def sign_in(context: BrowserContext, console: str, username: str, password: str)
         raise SignInError(f"the sign-in page did not open: {_first_line(error)}") from None
     if origin(page.url) == console:
         raise SignInError("the console did not send the browser to the login server")
-    if not _is_safe(page.url):
+    if not _login_url_is_safe(console, page.url):
         raise SignInError(f"the login server is not on HTTPS: {origin(page.url)}")
     step = "the login page has no form with a user name and a password"
     try:
@@ -279,13 +292,17 @@ def open_browser(ca_file: Path | None) -> Iterator[Browser]:
     with sync_playwright() as playwright:
         if ca_file is None:
             browser = playwright.chromium.launch()
-            yield browser
-            browser.close()
+            try:
+                yield browser
+            finally:
+                browser.close()
             return
         with _home_with_ca(ca_file) as home:
             browser = playwright.chromium.launch(env={**os.environ, "HOME": home})
-            yield browser
-            browser.close()
+            try:
+                yield browser
+            finally:
+                browser.close()
 
 
 def run(

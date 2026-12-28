@@ -70,6 +70,7 @@ from starlette.requests import Request
 
 from meho_backplane.connector_packages import installed_connector_packages
 from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP
+from meho_backplane.ui.formatters import FILTERS
 from meho_backplane.ui.maturity import surface_maturity
 from meho_backplane.ui.paths import templates_dir
 from meho_backplane.version import deployed_version_label
@@ -161,6 +162,8 @@ def get_jinja_env() -> Environment:
         # shows, rendered next to the deployed version on the dashboard.
         _ENV.globals["connector_packages"] = installed_connector_packages
         _ENV.filters["visible_marks"] = visible_marks
+        # Times, ids and cell values as text (``_ui_kit.html`` uses them).
+        _ENV.filters.update(FILTERS)
     return _ENV
 
 

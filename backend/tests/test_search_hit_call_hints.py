@@ -244,16 +244,13 @@ def test_output_schema_always_includes_call_hints(monkeypatch: pytest.MonkeyPatc
     assert not CALL_HINT_FIELDS & set(exact["properties"]["operation"]["properties"])
 
 
-def test_retired_search_hints_guidance_and_group_ops_absent_from_backend_src() -> None:
+def test_retired_search_hints_and_group_ops_absent_from_backend_src() -> None:
     src_root = Path(__file__).resolve().parents[1] / "src"
     retired = (
         "SEARCH_HIT_CALL_HINTS",
-        "OPERATION_CONTRACT_GUIDANCE",
         "GROUP_LISTING_OPERATIONS",
         ".search_hit_call_hints",
         "search_hit_call_hints:",
-        ".operation_contract_guidance",
-        "operation_contract_guidance:",
         ".group_listing_operations",
         "group_listing_operations:",
     )

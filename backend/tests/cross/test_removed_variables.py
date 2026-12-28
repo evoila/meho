@@ -87,6 +87,7 @@ _REMOVED_FIELDS = (
     "mcp_topology_off_default_list",
     "mcp_profile_connector_lists",
     "mcp_run_approved_request",
+    "operation_contract_guidance",
     "audit_wrapper_rows_retired",
     "audit_session_links",
     "operation_search_store_query_text",

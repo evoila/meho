@@ -3121,8 +3121,9 @@ the Light and the Dark theme.
 
 ### Who sees which node
 
-The table and the drawer show only the nodes the caller may see. The rules are
-in `meho_backplane.topology.visibility`; the routes read them through
+The table, the drawer, the timeline, the history, the diff, the status and the
+focus answers show only the nodes the caller may see. The rules are in
+`meho_backplane.topology.visibility`; the first five read them through
 `meho_backplane.ui.routes.topology.read_access`.
 
 * Two limits count, and both must allow a target: the bound target view and
@@ -3146,8 +3147,29 @@ in `meho_backplane.topology.visibility`; the routes read them through
   It is never an empty table. The log line `ui_topology_read_unavailable` has
   only the tenant id and the class of the error.
 
-`list_nodes` needs a `visibility` argument, so a new caller cannot leave the
-question out. Tests: `tests/test_ui_topology_table_scope.py`.
+The timeline, the history and the diff judge each history row:
+
+* A node row shows one state: `after`, or `before` when the node was removed.
+  The target in that state must be visible, and so must the node as it is now,
+  when it still exists. A row that names no target key is hidden.
+* An edge row needs both of its nodes to exist and to be visible.
+* When a node came from a hidden target to a visible one, its history leaves out
+  the `before` state of that row.
+* The rows are left out in the database, so a page of the timeline and the
+  1000-row cap of the diff count visible rows only.
+* A hidden node in the history, and a hidden target in the timeline filter, get
+  the same 404 as a name that never existed. Neither is in a list of names or
+  kinds to pick from.
+
+In the status, a hidden node or target that the caller names is in
+`missing_nodes` or `missing_groups`, and no count holds it.
+
+`list_nodes`, `query_timeline`, `query_history`, `query_diff` and
+`read_topology_status` need a `visibility` argument, so a new caller cannot leave
+the question out. The REST routes and the MCP tool pass `EVERY_NODE`: they do not
+apply the read scope of a service login. Tests:
+`tests/test_ui_topology_table_scope.py`, `tests/test_ui_topology_read_scope.py`
+and, on PostgreSQL, `tests/integration/test_topology_read_scope_pg.py`.
 
 ### Cross-tenant isolation
 

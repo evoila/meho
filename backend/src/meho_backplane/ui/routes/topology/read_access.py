@@ -3,8 +3,8 @@
 
 """What the signed-in caller may see, and the answer when that cannot be read.
 
-Shared by the table and the node drawer, which list nodes by row. The address of
-the old graph uses :data:`UNREADABLE` too. When the target view or the database
+Shared by the table, the node drawer, and the timeline, history and diff pages.
+The address of the old graph uses :data:`UNREADABLE` too. When the target view or the database
 cannot answer, nothing is known about the caller's nodes, so these pages say 503.
 They never show an empty list instead, and never a list without the limit.
 """

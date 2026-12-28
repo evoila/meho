@@ -46,6 +46,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 import pytest
 
@@ -60,8 +61,12 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.settings import get_settings
-from meho_backplane.topology.query import query_history
+from meho_backplane.topology import query
 from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
+from meho_backplane.topology.visibility import EVERY_NODE
+
+#: The tests here ask for the whole tenant. Who sees what is in test_ui_topology_read_scope.py.
+query_history = partial(query.query_history, visibility=EVERY_NODE)
 
 
 @pytest.fixture(autouse=True)

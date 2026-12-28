@@ -10,6 +10,7 @@ import dataclasses
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +27,17 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.topology import drift as drift_mod
+from meho_backplane.topology import query
 from meho_backplane.topology.drift import (
     DriftReport,
     RemovedAssetDetail,
     compute_drift,
     removed_asset_detail,
 )
-from meho_backplane.topology.query import query_diff
+from meho_backplane.topology.visibility import EVERY_NODE
+
+#: The tests here ask for the whole tenant. Who sees what is in test_ui_topology_read_scope.py.
+query_diff = partial(query.query_diff, visibility=EVERY_NODE)
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 SINCE = NOW - timedelta(hours=24)

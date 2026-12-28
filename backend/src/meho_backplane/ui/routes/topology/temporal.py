@@ -68,6 +68,16 @@ mirroring the REST layer's status codes:
   ``_DIFF_HARD_CAP``) surfaces as a "narrow the time window" banner rather
   than a silently-clipped list.
 
+Who sees what
+-------------
+
+The bound target view and the read scope of a service login limit all three
+(:mod:`~meho_backplane.topology.visibility`; which history rows go with which
+node is in :mod:`~meho_backplane.topology.query`). A hidden node or target gets
+the same answer as a name that nothing has, and is in no list of names to pick
+from. When the limit or the rows cannot be read, the answer is 503, never an
+empty list.
+
 Tenant isolation
 ----------------
 
@@ -80,9 +90,12 @@ so a cross-tenant target / node name is indistinguishable from a missing one.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import Any, Final
 from urllib.parse import urlencode
 
+import sqlalchemy as sa
 import structlog
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import HTMLResponse
@@ -90,7 +103,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_raw_session
-from meho_backplane.targets.resolver import TargetNotFoundError, resolve_target
+from meho_backplane.db.models import Target
+from meho_backplane.no_store import set_no_store
+from meho_backplane.targets.resolver import (
+    AmbiguousTargetError,
+    TargetNotFoundError,
+    resolve_target,
+)
+from meho_backplane.targets.schemas import project_target_to_summary
 from meho_backplane.topology.query import (
     query_diff,
     query_history,
@@ -98,8 +118,10 @@ from meho_backplane.topology.query import (
 )
 from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
 from meho_backplane.topology.timeline_cursor import InvalidTimelineCursorError
+from meho_backplane.topology.visibility import NodeVisibility, read_node_visibility
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.routes.topology.read_access import UNREADABLE, unavailable
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_temporal_router"]
@@ -124,6 +146,13 @@ _AUDIT_QUERY_CLASS = "audit_query"
 #: (``_TIMELINE_LIMIT_DEFAULT``); the keyset cursor carries the rest of the
 #: chronology behind an HTMX "load more" swap.
 _TIMELINE_PAGE_SIZE = 50
+
+#: How many names the "did you mean" list has at most, as in the resolver.
+_NEAR_MISS_LIMIT = 5
+
+_UNAVAILABLE: Final[dict[int | str, dict[str, Any]]] = {
+    503: {"description": "The database cannot answer. Nothing is known."}
+}
 
 #: Module-level ``Depends`` closures (ruff B008 guard), matching the
 #: convention every UI surface router follows.
@@ -159,10 +188,57 @@ def _bind_row_count(count: int) -> None:
     structlog.contextvars.bind_contextvars(audit_row_count=count)
 
 
+async def _answer(
+    request: Request,
+    session_ctx: UISessionContext,
+    render: Callable[[Operator, NodeVisibility], Awaitable[HTMLResponse]],
+) -> HTMLResponse:
+    """What *render* makes for the signed-in caller, or a 503 when it cannot read."""
+    try:
+        # The full login: a service login may have a read scope.
+        operator = await ui_roles.lift_ui_operator(session_ctx)
+        return set_no_store(await render(operator, await read_node_visibility(operator)))
+    except UNREADABLE as exc:
+        return unavailable(request, session_ctx, exc, page=not _is_htmx_request(request))
+
+
+async def _find_target(
+    session: AsyncSession, operator: Operator, name: str, visibility: NodeVisibility
+) -> uuid.UUID:
+    """The id of the target *name*, by its name or an alias.
+
+    For a caller with a limit only the visible targets are looked at. So a
+    hidden target gives the same error, with the same names in it, as a name
+    that no target has.
+    """
+    if visibility.target_ids is None:
+        return (await resolve_target(session, operator.tenant_id, name)).id
+    targets = (
+        await session.scalars(
+            sa.select(Target)
+            .where(
+                Target.tenant_id == operator.tenant_id,
+                Target.deleted_at.is_(None),
+                Target.id.in_(visibility.target_ids),
+            )
+            .order_by(Target.name, Target.id)
+        )
+    ).all()
+    found = [t for t in targets if t.name == name] or [t for t in targets if name in t.aliases]
+    if len(found) == 1:
+        return found[0].id
+    near = [t for t in targets if t.name.casefold().startswith(name.casefold())]
+    names = [
+        project_target_to_summary(t, hide_secret_ref=True) for t in found or near[:_NEAR_MISS_LIMIT]
+    ]
+    raise AmbiguousTargetError(name, names) if found else TargetNotFoundError(name, names)
+
+
 async def _render_timeline(
     request: Request,
     *,
     operator: Operator,
+    visibility: NodeVisibility,
     db_session: AsyncSession,
     target: str | None,
     since: datetime | None,
@@ -181,14 +257,14 @@ async def _render_timeline(
     target_id = None
     if target is not None and target.strip():
         try:
-            resolved = await resolve_target(db_session, operator.tenant_id, target.strip())
+            target_id = await _find_target(db_session, operator, target.strip(), visibility)
         except TargetNotFoundError as exc:
             return _render_timeline_target_error(request, target=target.strip(), exc=exc)
-        target_id = resolved.id
 
     try:
         result = await query_timeline(
             operator,
+            visibility=visibility,
             target_id=target_id,
             since=since,
             until=until,
@@ -231,6 +307,7 @@ async def _render_history(
     name: str,
     *,
     operator: Operator,
+    visibility: NodeVisibility,
     kind: str | None,
     node_id: uuid.UUID | None = None,
     back_filters: dict[str, str] | None = None,
@@ -248,7 +325,9 @@ async def _render_history(
     500.
     """
     try:
-        result = await query_history(operator, name, kind=kind, node_id=node_id)
+        result = await query_history(
+            operator, name, visibility=visibility, kind=kind, node_id=node_id
+        )
     except AmbiguousNodeError as exc:
         return _render_history_ambiguous(request, name=name, exc=exc)
     except NodeNotFoundError as exc:
@@ -281,6 +360,7 @@ async def _render_diff(
     request: Request,
     *,
     operator: Operator,
+    visibility: NodeVisibility,
     ts1: datetime,
     ts2: datetime,
     kind: str | None,
@@ -293,7 +373,7 @@ async def _render_diff(
     window" banner rather than presenting a silently-clipped list as if it
     were complete.
     """
-    result = await query_diff(operator, ts1=ts1, ts2=ts2, kind_filter=kind)
+    result = await query_diff(operator, visibility=visibility, ts1=ts1, ts2=ts2, kind_filter=kind)
 
     _bind_row_count(len(result.entries))
     _log.info(
@@ -480,7 +560,7 @@ def build_temporal_router() -> APIRouter:
     """
     router = APIRouter(tags=["ui-topology"])
 
-    @router.get("/ui/topology/timeline", response_class=HTMLResponse)
+    @router.get("/ui/topology/timeline", response_class=HTMLResponse, responses=_UNAVAILABLE)
     async def timeline(
         request: Request,
         session_ctx: UISessionContext = _require_operator,
@@ -492,18 +572,22 @@ def build_temporal_router() -> APIRouter:
     ) -> HTMLResponse:
         """``GET /ui/topology/timeline`` — the tenant-wide change feed."""
         _bind_audit_query(_OP_TIMELINE)
-        operator = await ui_roles.lift_ui_operator(session_ctx)
-        return await _render_timeline(
+        return await _answer(
             request,
-            operator=operator,
-            db_session=db_session,
-            target=target,
-            since=since,
-            until=until,
-            cursor=cursor,
+            session_ctx,
+            lambda operator, visibility: _render_timeline(
+                request,
+                operator=operator,
+                visibility=visibility,
+                db_session=db_session,
+                target=target,
+                since=since,
+                until=until,
+                cursor=cursor,
+            ),
         )
 
-    @router.get("/ui/topology/diff", response_class=HTMLResponse)
+    @router.get("/ui/topology/diff", response_class=HTMLResponse, responses=_UNAVAILABLE)
     async def diff(
         request: Request,
         session_ctx: UISessionContext = _require_operator,
@@ -513,16 +597,15 @@ def build_temporal_router() -> APIRouter:
     ) -> HTMLResponse:
         """``GET /ui/topology/diff?ts1=&ts2=`` — the point-in-time diff."""
         _bind_audit_query(_OP_DIFF)
-        operator = await ui_roles.lift_ui_operator(session_ctx)
-        return await _render_diff(
+        return await _answer(
             request,
-            operator=operator,
-            ts1=ts1,
-            ts2=ts2,
-            kind=kind,
+            session_ctx,
+            lambda operator, visibility: _render_diff(
+                request, operator=operator, visibility=visibility, ts1=ts1, ts2=ts2, kind=kind
+            ),
         )
 
-    @router.get("/ui/topology/history/{name}", response_class=HTMLResponse)
+    @router.get("/ui/topology/history/{name}", response_class=HTMLResponse, responses=_UNAVAILABLE)
     async def history(
         request: Request,
         name: str,
@@ -540,14 +623,20 @@ def build_temporal_router() -> APIRouter:
     ) -> HTMLResponse:
         """``GET /ui/topology/history/{name}`` — per-resource history."""
         _bind_audit_query(_OP_HISTORY)
-        operator = await ui_roles.lift_ui_operator(session_ctx)
-        return await _render_history(
+        return await _answer(
             request,
-            name,
-            operator=operator,
-            kind=kind,
-            node_id=node_id,
-            back_filters={key: value for key, value in (("kind", filter_kind), ("q", q)) if value},
+            session_ctx,
+            lambda operator, visibility: _render_history(
+                request,
+                name,
+                operator=operator,
+                visibility=visibility,
+                kind=kind,
+                node_id=node_id,
+                back_filters={
+                    key: value for key, value in (("kind", filter_kind), ("q", q)) if value
+                },
+            ),
         )
 
     return router

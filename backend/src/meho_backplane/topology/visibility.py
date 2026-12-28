@@ -24,8 +24,9 @@ reads for MEHO itself says so with :data:`EVERY_NODE`.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final, Protocol
 
 import sqlalchemy as sa
 from sqlalchemy.orm.util import AliasedClass
@@ -36,7 +37,12 @@ from meho_backplane.db.models import GraphNode, Target
 from meho_backplane.operations.service_read_scopes import split_by_read_scope
 from meho_backplane.targets.caller_view import rows_in_view, view_hides_rows
 
-__all__ = ["EVERY_NODE", "NodeVisibility", "read_node_visibility"]
+__all__ = ["EVERY_NODE", "NodeVisibility", "read_node_visibility", "visible_targets"]
+
+
+class _HasId(Protocol):
+    @property
+    def id(self) -> Any: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +77,35 @@ class NodeVisibility:
             return sa.or_(node.target_id.is_(None), on_visible_target)
         return on_visible_target
 
+    def history_binds(self) -> dict[str, object]:
+        """The values for the visibility part of the history statements.
+
+        The statements and the rule are in :mod:`~meho_backplane.topology.query`.
+        """
+        targets = self.target_ids or frozenset()
+        states = [f'"{target_id}"' for target_id in targets]
+        return {
+            "limited_marker": "x" if self.hides_nodes else None,
+            "unassigned_marker": "x" if self.unassigned else None,
+            "visible_target_ids": list(targets),
+            "visible_states": [*states, "null"] if self.unassigned else states,
+        }
+
+    def allows_state(self, state: Mapping[str, object]) -> bool:
+        """Whether a node state out of a history snapshot is on a visible target.
+
+        A state without a ``target_id`` key does not say where the node was, so
+        a caller with a limit does not get it.
+        """
+        if self.target_ids is None:
+            return True
+        if "target_id" not in state:
+            return False
+        target_id = state["target_id"]
+        if target_id is None:
+            return self.unassigned
+        return target_id in {str(visible) for visible in self.target_ids}
+
 
 #: For a caller that nothing limits.
 EVERY_NODE: Final = NodeVisibility(target_ids=None, unassigned=True)
@@ -92,12 +127,25 @@ async def read_node_visibility(operator: Operator) -> NodeVisibility:
         targets = (
             await session.scalars(sa.select(Target).where(Target.tenant_id == operator.tenant_id))
         ).all()
+    return (await visible_targets(operator, targets))[1]
+
+
+async def visible_targets[T: _HasId](
+    operator: Operator, targets: Iterable[T]
+) -> tuple[list[T], NodeVisibility]:
+    """The *targets* that *operator* may see, and the nodes that go with them.
+
+    *targets* is every target of the tenant, deleted ones too. When
+    :func:`~meho_backplane.targets.caller_view.view_hides_rows` is true, they
+    must be whole rows: the view needs them to find the connector.
+    """
+    limited = view_hides_rows()
     in_view = await rows_in_view(targets)
     scoped = await split_by_read_scope(operator, in_view)
     if scoped is None and not limited:
-        return EVERY_NODE
+        return in_view, EVERY_NODE
     kept, without_target = (in_view, True) if scoped is None else scoped
-    return NodeVisibility(
+    return kept, NodeVisibility(
         target_ids=frozenset(target.id for target in kept),
         unassigned=without_target and not limited,
     )

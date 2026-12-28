@@ -1498,7 +1498,9 @@ edges of that kind; repeat it for more, up to 20.
 - **Left out:** the same rows as in `topology/grouping.py`, plus targets
   hidden by the bound target view or a service login's read scope (and
   unassigned nodes when the view or read scope hides them). Edges never cross
-  into a hidden target, and a hidden node gives 404 as the start.
+  into a hidden target, and a hidden node gives 404 as the start. A node whose
+  target is gone is hidden from every caller with a limit. The rule is in
+  `topology/visibility.py`, the same as for the table.
 - **Fields:** only those of the models in `topology/focus.py`. `properties`
   never leave.
 - **Errors:** 404 for a node that is not live and visible to the caller in
@@ -2846,8 +2848,10 @@ view that polls. `?node=<id>` (at most 100) and `?group=<target id>` or
   `last_seen` cannot answer this, because a normal read moves it too. MEHO
   does not store why a scheduled refresh failed: such a target turns `stale`.
 - **Sensor gaps:** sensors with no answer, late, skipped, paused, and
-  `not_on_map` (on no live node, so no node shows their state).
-- **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant.
+  `not_on_map` (on no live node, so no node shows their state). A caller with a
+  limit gets the sensors of the nodes it may see, and `null` for `not_on_map`.
+- **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant, or
+  that the caller may not see.
   An id of another tenant looks the same as one that never existed.
 - **`structure`**, only with `?structure=true`: the structure mark of the estate
   page (below). `?cursor=` is the cursor of that page.

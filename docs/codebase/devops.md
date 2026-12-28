@@ -4888,11 +4888,11 @@ operator surface** — seven assertions, no Keycloak access token:
 | six files under `/ui/static/` | HTTP 200, not empty, and a CSS or JS content type | Without them the console shows without its style or does not react |
 
 `install-verify.sh` runs the same three console checks. Both scripts hold
-the same file list; `backend/tests/test_console_smoke_assets.py` fails when
-the lists differ or name a file the console pages do not load. The scripts
-never print the redirect address: it holds the one-time `state`.
-`scripts/tests/test_console_smoke_checks.py` runs both scripts against a
-small web server, for a working console and for each failure.
+the same file list. The scripts never print the redirect address: it holds
+the one-time `state`. `scripts/tests/test_console_smoke_checks.py` compares
+the lists and runs both scripts against a small web server, for a working
+console and for each failure. `backend/tests/test_console_smoke_assets.py`
+fails when the list names a file the console pages do not load.
 
 The full authenticated federation-chain smoke (the consumer's own
 `smoke.sh` — operator-facing, real Keycloak + Vault credentials, against

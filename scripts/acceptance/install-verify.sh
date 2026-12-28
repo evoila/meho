@@ -289,7 +289,7 @@ curl_info() {
 
 # The CSS and JS files every console page needs, one from each place MEHO
 # serves them from. pr-smoke.sh and install-verify.sh hold the same list
-# (backend/tests/test_console_smoke_assets.py compares them).
+# (scripts/tests/test_console_smoke_checks.py compares them).
 CONSOLE_ASSETS=(
     /ui/static/dist/tailwind.css
     /ui/static/brand/evoila-tokens.css

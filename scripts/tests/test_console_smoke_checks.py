@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -181,6 +182,14 @@ class ConsoleSmokeChecksTests(unittest.TestCase):
                 # The one-time state and the login server stay out of the log.
                 self.assertNotIn(STATE, output)
                 self.assertNotIn("login.example.test", output)
+
+    def test_both_scripts_check_the_same_files(self) -> None:
+        lists = [
+            re.findall(r"^ +(/ui/static/\S+)$", script.read_text("utf-8"), re.MULTILINE)
+            for script in (INSTALL_VERIFY, PR_SMOKE)
+        ]
+        self.assertEqual(len(lists[0]), 6)
+        self.assertEqual(lists[0], lists[1])
 
     def test_a_working_console_passes(self) -> None:
         res = run_script(INSTALL_VERIFY)

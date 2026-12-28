@@ -123,7 +123,7 @@ def _field(page: Page) -> Locator:
 
 
 def _open(page: Page) -> None:
-    page.keyboard.press("Control+k")
+    page.keyboard.press("ControlOrMeta+k")
     expect(_field(page)).to_be_focused()
     # The first list is there: it always ends with the pages.
     expect(page.locator("#meho-palette-list")).to_contain_text("Account")
@@ -192,7 +192,7 @@ def test_the_button_the_keys_and_escape_open_and_close_it(console: Console) -> N
     expect(_field(page)).to_be_focused()
     page.keyboard.type("prod")
     expect(page.locator("#meho-palette-list")).to_contain_text("6 of 31 shown")
-    page.keyboard.press("Control+k")
+    page.keyboard.press("ControlOrMeta+k")
     expect(dialog).not_to_be_visible()
     _open(page)
     expect(_field(page)).to_have_value("")  # it starts again

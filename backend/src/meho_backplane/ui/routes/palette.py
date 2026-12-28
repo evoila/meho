@@ -49,11 +49,11 @@ from meho_backplane.db.models import (
     RunbookTemplate,
     Target,
 )
-from meho_backplane.db.timestamps import as_utc
 from meho_backplane.no_store import NO_STORE_HEADERS, set_no_store
 from meho_backplane.operations.service_read_scopes import targets_in_read_scope
 from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
+from meho_backplane.ui.formatters import format_utc
 from meho_backplane.ui.roles import lift_ui_operator, role_probe
 from meho_backplane.ui.templating import get_templates
 
@@ -250,7 +250,7 @@ async def _find_approvals(session: AsyncSession, operator: Operator, text: str) 
     rows, total = await _read(session, stmt)
     items = []
     for row in rows:
-        asked = as_utc(row.created_at).strftime("%Y-%m-%d %H:%M UTC")
+        asked = format_utc(row.created_at)
         # The ticket is last: it can be long, and the end is cut off.
         about = [row.target_name or row.connector_id, asked, row.work_ref]
         items.append(

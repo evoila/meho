@@ -13,6 +13,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.base import Connector
 from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations._available_targets import with_available_targets
 from meho_backplane.operations._catalog_guard import select_catalog_for_target
 from meho_backplane.operations._dispatch.audit_rows import _elapsed_ms
 from meho_backplane.operations._errors import (
@@ -381,8 +382,14 @@ async def _target_refusal(
     # bound to a connector) and got none fails here with one clear line,
     # before the catalog guard, the policy gate or a wait for approval.
     if target is None and descriptor_requires_target(descriptor):
-        return await audit_pre_policy_refusal(
+        missing = await with_available_targets(
             result_target_required(op_id, _elapsed_ms(started)),
+            operator=operator,
+            product=descriptor.product,
+            descriptor=descriptor,
+        )
+        return await audit_pre_policy_refusal(
+            missing,
             operator=operator,
             connector_id=connector_id,
             op_id=op_id,

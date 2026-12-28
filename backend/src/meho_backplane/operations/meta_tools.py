@@ -96,6 +96,7 @@ from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict, Target
 from meho_backplane.operations._audit import work_ref_var
+from meho_backplane.operations._available_targets import with_available_targets
 from meho_backplane.operations._code_presence import connector_code_missing
 from meho_backplane.operations._contract import UnknownOperationError, build_operation_contract
 from meho_backplane.operations._errors import (
@@ -1920,6 +1921,16 @@ async def _resolve_target_or_error(
     return resolved_target, None
 
 
+async def _named_target_error(
+    operator: Operator, connector_id: str, target_error: dict[str, Any]
+) -> OperationResult:
+    """*target_error* as a result; a ``target_required`` one names the usable targets."""
+    product, _version, _impl_id = parse_connector_id(connector_id)
+    return await with_available_targets(
+        OperationResult.model_validate(target_error), operator=operator, product=product
+    )
+
+
 def apply_target_fqdn_override(resolved_target: Any, target_arg: Any) -> None:
     """Apply the per-call ``fqdn`` of a dict-shaped *target_arg* to *resolved_target*.
 
@@ -2013,7 +2024,7 @@ async def _call_operation_impl(
             )
             if target_error is not None:
                 audited = await audit_pre_policy_refusal(
-                    OperationResult.model_validate(target_error),
+                    await _named_target_error(operator, connector_id, target_error),
                     operator=operator,
                     connector_id=connector_id,
                     op_id=op_id,
@@ -2261,7 +2272,8 @@ async def preview_operation(
         operator, op_id, arguments.get("target"), bind_audit_target=False
     )
     if target_error is not None:
-        return target_error
+        named = await _named_target_error(operator, connector_id, target_error)
+        return named.model_dump(mode="json")
 
     try:
         envelope = await preview_dispatch(

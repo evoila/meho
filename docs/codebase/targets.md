@@ -848,7 +848,8 @@ context window, which the REST front does not feed.
    `tls_server_name`, `high_risk` and `high_risk_source` for the high
    risk mark (see "The high risk mark"; the rows carry it only while
    `AGENT_TARGET_HIGH_RISK` is on) — keyset on `name`,
-   `limit` default 100 / max 500, optionally narrowed by the product
+   `limit` default 100 / max 500 (a row shows `id` only with
+   `include_id: true`), optionally narrowed by the product
    component of `connector_id`. No joins, no per-row follow-up query,
    and the `fingerprint` / `extras` JSON and CA pin are never loaded.
 3. **JSONFlux.** The page `{targets, next_cursor}` goes through

@@ -66,7 +66,15 @@ Examples in current use:
   needs a `target` and none was given — every ingested op, and a
   connector-bound typed/composite op. Message:
   `target_required: this operation needs a target; call list_targets and
-  pass a target name` — #1506, #4139)
+  pass a target name` — #1506, #4139. When the caller has targets it can
+  use, the message lists their names instead, and `extras` carries
+  `available_targets` (at most 10 names) and
+  `available_targets_incomplete` (`true` when more exist). The names are
+  live targets of the caller's own tenant with the operation's product,
+  inside the caller's connector list, MCP profile and read scope. An empty
+  list means there is none. When MEHO cannot read the targets, both keys are
+  absent. MEHO never picks a target, and the audit row holds no names.
+  Code: `operations/_available_targets.py`)
 - `license_read_off` (`call_operation` and `preview_operation`: an
   ingested read whose path names licences; its answer would carry licence
   keys unmasked, so MEHO keeps it off. Refused before the target check and

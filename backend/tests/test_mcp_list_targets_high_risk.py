@@ -120,9 +120,7 @@ async def test_list_targets_is_as_before_while_the_switch_is_off(
 
     rows = _list(client)
 
-    assert [sorted(row) for row in rows] == [["aliases", "host", "id", "name", "product"]] * len(
-        _TARGETS
-    )
+    assert [sorted(row) for row in rows] == [["aliases", "host", "name", "product"]] * len(_TARGETS)
 
 
 @pytest.mark.parametrize("on", [True, False])

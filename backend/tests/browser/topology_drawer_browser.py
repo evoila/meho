@@ -147,12 +147,17 @@ def _hard_to_read(page: Page) -> list[str]:
     """The texts in the panel without enough contrast.
 
     The panel can cover a part of a card of the map, so the rest of the page is hidden.
+    The check makes the window as high as the page; the real size comes back after it.
     """
+    size = page.viewport_size
+    assert size is not None
     hide = page.add_style_tag(
         content="body { visibility: hidden; } #node-drawer { visibility: visible; }"
     )
     texts = page_text(page)
     hide.evaluate("e => e.remove()")
+    page.set_viewport_size(size)
+    page.locator("#node-drawer").evaluate("e => e.scrollIntoView({block: 'nearest'})")
     assert len(texts) > 15, "the check found almost no text"
     return too_low(texts)
 
@@ -232,6 +237,7 @@ def test_a_busy_node_stays_in_the_window(
             drawer.evaluate("e => e.scrollTo(0, e.scrollHeight)")
             expect(drawer.locator("[data-test=node-history-link]")).to_be_in_viewport()
             assert page.evaluate("window.scrollY") == scrolled, where
+            _assert_fits(page.evaluate(_GEOMETRY), f"{where}, end")
             page.screenshot(path=tmp_path / f"{view}-{theme}-{width}-end.png")
             assert not _hard_to_read(page), where
         console.assert_clean()

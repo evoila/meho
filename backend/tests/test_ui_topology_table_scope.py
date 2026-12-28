@@ -41,7 +41,7 @@ from meho_backplane.topology import visibility as visibility_module
 from meho_backplane.ui.auth import middleware
 from meho_backplane.ui.auth.session_store import create_session
 from meho_backplane.ui.routes.topology import detail as detail_route
-from meho_backplane.ui.routes.topology import graph as graph_route
+from meho_backplane.ui.routes.topology import old_graph as old_graph_route
 from meho_backplane.ui.routes.topology import table as table_route
 from tests import test_ui_operator_read_floor as floor_tests
 from tests._oidc_jwt_helpers import (
@@ -338,11 +338,11 @@ def test_a_person_and_a_service_login_without_a_scope_see_the_whole_tenant(ids: 
     person = _rows(_get())
     assert list(person) == _EVERY_NAME
     assert person["alpha-host"] == 4
-    # Rows, counts and the old graph agree, also on the node of a deleted target.
+    # Rows, counts and the old graph address agree, also on the node of a deleted target.
     assert _rows(_get(login=_SERVICE)) == person
-    graph = _get(login=_SERVICE, view="graph")
-    assert graph.status_code == 200, graph.text
-    assert "stray-node" in graph.text
+    old = _get(login=_SERVICE, view="graph", **{"from": "stray-node"})
+    assert old.status_code == 303, old.text
+    assert old.headers["location"] == f"{_ESTATE}?mode=impact&focus={ids['stray-node']}"
     # A scope is for a service login only.
     _scope(_ALPHA)
     assert list(_rows(_get(headers=_HTMX))) == _EVERY_NAME
@@ -434,28 +434,41 @@ def test_the_drawer_of_a_visible_node_names_no_hidden_one(ids: _Ids) -> None:
     _assert_hidden(limited, ids, "beta-node", "rack-node", "stray-node", "beta")
 
 
+def _assert_old_address_leads_to(ids: _Ids, address: str, **params: str) -> None:
+    """Where ``view=graph`` sends a service login: a page, and an old page that polls.
+
+    The address may repeat a name that the caller sent. It never holds the id of a node.
+    """
+    page = _get(login=_SERVICE, view="graph", **params)
+    assert (page.status_code, page.headers.get("location")) == (303, address)
+    poll = _get(login=_SERVICE, headers=_HTMX, view="graph", **params)
+    assert (poll.status_code, poll.headers.get("hx-redirect")) == (204, address)
+    for response in (page, poll):
+        assert response.headers["cache-control"] == "no-store"
+        _assert_hidden(response, ids, *_EVERY_NAME)
+        for name in _EVERY_NAME:
+            assert str(ids[name]) not in str(response.headers)
+
+
 @pytest.mark.parametrize(
-    "params",
+    ("params", "address"),
     [
-        {},
-        {"q": "beta-node"},
-        {"from": "beta-node"},
-        {"from": "alpha-vm", "to": "beta-node"},
-        {"drift": "24h"},
+        ({}, _ESTATE),
+        ({"q": "beta-node"}, f"{_ESTATE}?q=beta-node"),
+        ({"from": "beta-node"}, f"{_TABLE}?view=table&q=beta-node"),
+        ({"from": "alpha-vm", "to": "beta-node"}, f"{_TABLE}?view=table&q=beta-node"),
+        ({"drift": "24h"}, f"{_ESTATE}?drift=24h"),
     ],
     ids=["all", "search", "dependents", "path", "drift"],
 )
-def test_the_old_graph_sends_a_limited_caller_to_the_estate_page(
-    ids: _Ids, params: dict[str, str]
+def test_the_old_graph_address_tells_a_limited_caller_nothing(
+    ids: _Ids, params: dict[str, str], address: str
 ) -> None:
     _scope(_ALPHA)
-    page = _get(login=_SERVICE, view="graph", **params)
-    assert (page.status_code, page.headers["location"]) == (303, _ESTATE)
-    poll = _get(login=_SERVICE, headers=_HTMX, view="graph", **params)
-    assert (poll.status_code, poll.headers["hx-redirect"]) == (204, _ESTATE)
-    for response in (page, poll):
-        _assert_hidden(response, ids, *_EVERY_NAME)
-    assert "beta-node" in _get(view="graph").text
+    _assert_old_address_leads_to(ids, address, **params)
+    # A person who sees the whole tenant does get to the node.
+    person = _get(view="graph", **{"from": "beta-node"})
+    assert person.headers["location"] == f"{_ESTATE}?mode=impact&focus={ids['beta-node']}"
 
 
 @pytest.mark.parametrize(
@@ -511,23 +524,24 @@ def test_a_scope_that_covers_every_target_still_hides_nodes_of_deleted_ones(
     _assert_hidden(drawer, ids, *hidden)
     assert _get(f"{_TABLE}/node/{ids['stray-node']}", login=_SERVICE).status_code == 404
 
-    for params in ({}, {"from": "stray-node"}):
-        page = _get(login=_SERVICE, view="graph", **params)
-        assert (page.status_code, page.headers.get("location")) == (303, _ESTATE)
-        poll = _get(login=_SERVICE, headers=_HTMX, view="graph", **params)
-        assert (poll.status_code, poll.headers.get("hx-redirect")) == (204, _ESTATE)
-        for response in (page, poll):
-            _assert_hidden(response, ids, *_EVERY_NAME)
+    _assert_old_address_leads_to(ids, _ESTATE)
+    nowhere = f"{_TABLE}?view=table&q=stray-node"
+    _assert_old_address_leads_to(ids, nowhere, **{"from": "stray-node"})
+    _assert_old_address_leads_to(ids, nowhere, **{"from": visible, "to": "stray-node"})
 
 
-def _assert_unavailable(response: httpx.Response, logs: list[Any], error_class: str) -> None:
+def _assert_unavailable(
+    response: httpx.Response, logs: list[Any], error_class: str, *, old_graph: bool
+) -> None:
     assert response.status_code == 503
     assert response.headers["cache-control"] == "no-store"
+    assert "location" not in response.headers and "hx-redirect" not in response.headers
     for text in (*_EVERY_NAME, "No nodes match", _SECRET):
         assert text not in response.text
-    (entry,) = [entry for entry in logs if entry["event"] == "ui_topology_read_unavailable"]
+    event = f"ui_topology_{'old_graph' if old_graph else 'read'}_unavailable"
+    (entry,) = [entry for entry in logs if entry["event"] == event]
     assert entry == {
-        "event": "ui_topology_read_unavailable",
+        "event": event,
         "log_level": "warning",
         "tenant_id": str(_TENANT_A),
         "error_class": error_class,
@@ -540,13 +554,13 @@ _PAGES = pytest.mark.parametrize(
     [
         ("", {}, None),
         ("", {}, _HTMX),
-        ("", {"view": "graph"}, None),
-        ("", {"view": "graph"}, _HTMX),
         ("", {"view": "graph", "from": "alpha-host"}, None),
+        ("", {"view": "graph", "from": "alpha-host"}, _HTMX),
+        ("", {"view": "graph", "from": "alpha-vm", "to": "alpha-host"}, None),
         ("", {"view": "graph", "from": "alpha-vm", "to": "alpha-host"}, _HTMX),
         ("/node/{alpha-host}", {}, _HTMX),
     ],
-    ids=["page", "fragment", "graph", "graph-poll", "graph-dependents", "graph-path", "drawer"],
+    ids=["page", "fragment", "old-name", "old-name-poll", "old-path", "old-path-poll", "drawer"],
 )
 
 
@@ -561,8 +575,9 @@ def test_without_a_bound_view_nothing_is_listed(
     monkeypatch.setattr(middleware, "bound_target_view", lambda _view: contextlib.nullcontext())
     with capture_logs() as logs:
         response = _get(_TABLE + path.format_map(ids), headers=headers, **params)
-    _assert_unavailable(response, logs, "NoTargetViewError")
-    if not path and not headers:
+    old_graph = "view" in params
+    _assert_unavailable(response, logs, "NoTargetViewError", old_graph=old_graph)
+    if not path and not headers and not old_graph:
         assert 'data-test="topology-unavailable"' in response.text
 
 
@@ -588,11 +603,10 @@ def test_a_failed_read_is_503_and_never_an_empty_table(
     else:
         monkeypatch.setattr(table_route, "list_nodes", _fail)
         monkeypatch.setattr(detail_route, "_fetch_node", _fail)
-        for name in ("list_nodes", "fetch_dependents_subgraph", "fetch_path_subgraph"):
-            monkeypatch.setattr(graph_route, name, _fail)
+        monkeypatch.setattr(old_graph_route, "_find_node", _fail)
     with capture_logs() as logs:
         response = _get(
             _TABLE + path.format_map(ids), login=_SERVICE, headers=headers, q=_SECRET, **params
         )
     expected = "ConnectionRefusedError" if error == "network" else "OperationalError"
-    _assert_unavailable(response, logs, expected)
+    _assert_unavailable(response, logs, expected, old_graph="view" in params)

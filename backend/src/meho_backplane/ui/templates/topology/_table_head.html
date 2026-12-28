@@ -39,22 +39,6 @@
 {% if oob %}<template>{% endif %}
 <thead id="topology-table-head" class="text-muted"{% if oob %} hx-swap-oob="true"{% endif %}>
   <tr>
-    <th class="w-8" scope="col">
-      <input
-        type="checkbox"
-        class="checkbox checkbox-sm"
-        aria-label="Select all visible nodes"
-        x-on:change="
-          const rows = $el.closest('table').querySelectorAll('tbody input[type=checkbox][data-node-id]');
-          if ($el.checked) {
-            rows.forEach(r => { r.checked = true; selected.add(r.dataset.nodeId); });
-          } else {
-            rows.forEach(r => { r.checked = false; selected.delete(r.dataset.nodeId); });
-          }
-          selected = new Set(selected);
-        "
-      />
-    </th>
     {%- set columns = [
       ("name", "Name"),
       ("kind", "Kind"),
@@ -70,7 +54,7 @@
           ``urlencode`` filter (see https://jinja.palletsprojects.com/en/stable/templates/#jinja-filters.urlencode)
           encodes the unreserved-byte set the same way
           ``urllib.parse.quote(safe='')`` does on the Python side. -#}
-      <th scope="col">
+      <th scope="col"{% if col_value == "first_seen" %} class="hidden @min-[52rem]:table-cell"{% endif %}>
         <a
           href="/ui/topology?sort={{ col_value }}&direction={{ next_dir }}{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}{% if selected_id %}&selected={{ selected_id }}{% endif %}"
           hx-get="/ui/topology?sort={{ col_value }}&direction={{ next_dir }}{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}{% if selected_id %}&selected={{ selected_id }}{% endif %}"
@@ -87,10 +71,9 @@
         </a>
       </th>
     {% endfor %}
-    <th scope="col">Product</th>
-    <th scope="col">Parents</th>
-    <th class="text-right" scope="col">Children</th>
-    <th class="w-12" scope="col"><span class="sr-only">Actions</span></th>
+    <th class="hidden @min-[52rem]:table-cell" scope="col">Product</th>
+    <th class="hidden text-right @min-[52rem]:table-cell" scope="col">Children</th>
+    <th scope="col"><span class="sr-only">Actions</span></th>
   </tr>
 </thead>
 {% if oob %}</template>{% endif %}

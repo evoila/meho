@@ -15,14 +15,10 @@
       flips the sort direction (asc->desc or vice versa) via the
       ``next_direction_for`` Jinja closure the route handler binds
       into the context.
-    * Multi-row checkbox <tbody> -- one checkbox per row plus a
-      "select all on page" master checkbox in the header. Selection
-      is purely client-side via Alpine.js for T1 (the bulk-action
-      endpoints land with T2/T3); the Alpine model is exposed so a
-      future bulk-action button reads selection state without a
-      template rewrite.
-    * Empty ``#node-drawer`` slot -- drawer fragments swap into it
-      when a row's "view" button is clicked.
+    * Table -- it has the full width until the details of a node are open.
+      A click on a row, or on its "View" button, opens them.
+    * ``#node-drawer`` slot -- hidden while it is empty. The drawer
+      fragments swap into it.
 
   HTMX wiring:
     * Filter <select>/<input>: ``hx-get`` to ``/ui/topology`` with
@@ -43,19 +39,16 @@
 <section
   class="space-y-4"
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
-  x-data="{ selected: new Set() }"
 >
   <header class="flex flex-wrap items-center justify-between gap-4">
     <div>
       <h1 class="flex items-center gap-2 text-2xl font-semibold">Topology{% include "_maturity_badge.html" %}</h1>
       <p class="text-sm text-muted">
         Tenant inventory of nodes (targets, VMs, hosts, clusters, networks, datastores, ...).
+        Click a row to see its details.
       </p>
     </div>
     <div class="flex items-center gap-3">
-      <div class="text-sm text-muted">
-        <span x-text="'Selected: ' + selected.size" aria-live="polite"></span>
-      </div>
       {#- Bulk-import affordance -- soft-hidden for non-admins (Task #1954).
           The server-side ``tenant_admin`` gate on ``/ui/topology/edges/bulk``
           is the authority; this button is a UX hint. ``hx-get`` opens the
@@ -155,35 +148,20 @@
     </div>
   </form>
 
-  {# ---------- Table + drawer grid ----------
-     The table and the ``#node-drawer`` slot share one grid so the
-     drawer lands *beside* the table on ``lg:`` viewports instead of
-     stacking ~1300px below it (issue #141: the "View" button swapped
-     the drawer off-screen, hiding the Annotate-edge affordance with
-     it). ``lg:grid-cols-[minmax(0,1fr)_28rem]`` gives the table the
-     flexible column and the drawer a fixed 28rem sidebar; on narrower
-     viewports the single-column grid stacks table over drawer. The
-     ``minmax(0,1fr)`` (not a bare ``1fr``, which resolves to
-     ``minmax(auto,1fr)``) lets the table cell shrink below the table's
-     min-content width so the ``overflow-x-auto`` wrapper scrolls instead
-     of the table blowing the column out and overlapping the drawer
-     (issue #164).
+  {# ---------- Table + details ----------
+     ``estate-split`` (styles.css, as on the estate page): the table has the
+     full width, and gives room on its right only while details are open. On
+     a narrow screen the details come below the table, and topology-table.js
+     scrolls to them.
 
-     ``hx-on::after-swap`` brings the details into view: when a
-     row's "View" swap settles the drawer fragment in (target
-     ``#node-drawer``, which lives inside this wrapper, so the
-     ``htmx:afterSwap`` event bubbles up to here), scroll it into view.
-     ``event.detail.target`` is the panel from before the swap, which is
-     not on the page any more, so the new one is looked up by its id.
-     The panel never is higher than the window (``#node-drawer`` in
-     styles.css), so all of it is in view then, on every width. -#}
-  <div
-    class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_28rem]"
-    hx-on::after-swap="if (event.detail.target && event.detail.target.id === 'node-drawer') document.getElementById('node-drawer')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })"
-  >
+     ``@container``: with less than 52rem for the table, "First seen",
+     "Product" and "Children" are left out, so that no column and no button is
+     cut off. The details of a node have the same facts. The scroll bar is only
+     for screens that are too narrow even for the other columns. -#}
+  <div class="estate-split">
   {# ---------- Table ---------- #}
-  <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100 min-w-0">
-    <table class="table table-sm min-w-max whitespace-nowrap">
+  <div class="@container overflow-x-auto rounded-box border border-base-300 bg-base-100 min-w-0 self-start" data-test="topology-table-box">
+    <table class="table table-sm">
       {#- Sortable head, rendered in-place on the full page (``oob`` unset).
           The HTMX sort / filter swap re-emits this same partial out-of-band
           from ``_table_rows.html`` so the recomputed ``next_dir`` links +
@@ -193,25 +171,14 @@
     </table>
   </div>
 
-  {# ---------- Drawer slot ----------
-     Second cell of the grid opened above: on ``lg:`` viewports it
-     renders to the right of the table; on smaller viewports it stacks
-     below (single-column grid). ``self-start`` keeps the drawer from
-     stretching to the full table height so a short detail card sits at
-     the top of its column. Row "view" buttons swap the drawer fragment
-     into this slot (``hx-target="#node-drawer"``, ``hx-swap="outerHTML"``);
-     the fragment carries the same ``id`` so the swap is stable.
-  -#}
-  <aside
-    id="node-drawer"
-    class="card bg-base-100 border-base-300 border shadow-sm self-start"
-    aria-live="polite"
-    aria-label="Node detail drawer"
-  >
-    <div class="card-body text-sm text-muted">
-      Click <strong>View</strong> on any row for details.
-    </div>
-  </aside>
+  {# ---------- Details slot ----------
+     The drawer fragments replace the ``<aside>`` (``hx-target="#node-drawer"``,
+     ``hx-swap="outerHTML"``) and carry the same id. Close puts this empty one
+     back. ``topology-details`` keeps the details in view next to a row far down
+     the table. -#}
+  <div class="topology-details">
+    <aside id="node-drawer" class="hidden" aria-label="Node detail drawer"></aside>
+  </div>
   </div>
 </section>
 {% endblock %}

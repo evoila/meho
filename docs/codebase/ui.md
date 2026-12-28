@@ -2996,7 +2996,7 @@ the template.
 
 | Template | Purpose |
 | -------- | ------- |
-| `topology/table.html` | Full-page surface. Extends `base.html`; renders the filter bar + the sortable `<thead>` (via `{% include topology/_table_head.html %}`) + the multi-row checkbox `<tbody>` + the `#node-drawer` slot. Alpine.js holds the selection state (`x-data="{ selected: new Set() }"`) so a future bulk-action button reads selection without a template rewrite. |
+| `topology/table.html` | Full-page surface. Extends `base.html`; renders the filter bar + the sortable `<thead>` (via `{% include topology/_table_head.html %}`) + the `<tbody>` + the `#node-drawer` slot, which is hidden while it is empty. See [Layout of the table](#layout-of-the-table). |
 | `topology/_table_head.html` | Sortable `<thead id="topology-table-head">` partial. Rendered in-place from `table.html` on the full page (`oob` false) and re-emitted **out-of-band** from `_table_rows.html` on every HTMX swap (`oob` true, wrapped in a `<template>` per the htmx table-element caveat). The OOB re-render refreshes the server-computed `next_dir` sort links + active-column arrow so the direction toggles back on repeated clicks (issue #140) — without it the swap replaced only the `<tbody>` and the head stayed frozen at the pre-click direction. |
 | `topology/_table_rows.html` | `<tbody id="topology-table-body">` fragment swapped in by HTMX on a sort / filter change. Idempotent shape — re-rendered standalone on an HTMX request or included from the full page on a browser nav. On the standalone (`is_fragment`) render it also emits the OOB `_table_head.html` head alongside the body so the header sort state stays live. |
 | `topology/_drawer.html` | Drawer fragment. Like every fragment in this slot it scrolls inside, is never higher than the window, and wraps long names (`#node-drawer` in `styles.css`). It has the node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and links to the focused views of the estate map (**Impact**, **Root cause**, **Path**). |
@@ -3086,14 +3086,34 @@ audit class `audit_query`, the same as their REST routes.
   reproduces the filtered view. Column headers use the same shape:
   the `href` is the next sort URL the `next_direction_for` Jinja
   closure computes.
-* **Row "view" buttons on each row** — `hx-get="/ui/topology/node/{id}"`
+* **"View" button on each row** — `hx-get="/ui/topology/node/{id}"`
   + `hx-target="#node-drawer"` + `hx-swap="outerHTML"` swaps the
-  drawer fragment in place without a full-page reload.
+  drawer fragment in place without a full-page reload. A click anywhere
+  else in the row clicks this button (`topology-table.js`), but not a click
+  on the "Estate" link, and not the end of marking text with the mouse. The
+  keyboard uses the button.
+* **Order** — `last_seen`, newest first. Without `?direction=`, and on the
+  first click on a column, `name` and `kind` start with A, and the two times
+  with the newest. The filter form keeps the order of the address.
 * **HX-Request header branch** — the table handler reads
   `request.headers["hx-request"]` to decide between the full page
   and the fragment template. Per the
   [HTMX 2 reference](https://htmx.org/reference/#request_headers),
   HTMX sets `HX-Request: true` on every fetch its directives drive.
+
+### Layout of the table
+
+* The table has the full width of the page. Only while details are open it gives
+  up 26rem on its right (`.estate-split` in `styles.css`, as on the estate page).
+* Long names, kinds and products wrap. The times and the two buttons never do.
+* With less than 52rem for the table, "First seen", "Product" and "Children" are
+  left out (`@container`), so nothing is cut off. The details have these facts.
+* The details stay in view next to a row far down the table
+  (`.topology-details`), and the page scrolls until all of the panel is in the
+  window. Below 64rem they are under the table, and the page scrolls to them.
+
+`tests/browser/topology_browser.py` measures this at 1280x800 and 1440x900, in
+the Light and the Dark theme.
 
 ### Who sees which node
 

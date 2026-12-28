@@ -351,32 +351,18 @@ def test_table_full_page_renders_seeded_nodes() -> None:
     assert "vmware-prod" in body
     assert "vm-app-01" in body
     assert "vm-app-02" in body
-    # The multi-select master + per-row checkboxes are present.
-    assert 'aria-label="Select all visible nodes"' in body
-    assert body.count('type="checkbox"') >= 4  # master + 3 rows
     # Per-row "View" button drives the drawer HTMX swap.
     assert 'hx-target="#node-drawer"' in body
-    # The drawer placeholder slot is in place for the swap.
-    assert 'id="node-drawer"' in body
-    # Issue #141: the table + drawer share a grid so the drawer lands
-    # beside the table on ``lg:`` viewports instead of stacking
-    # off-screen below it. The comment at table.html once promised this
-    # grid but the markup was absent; assert it is now present.
-    # Issue #164: the flexible track is ``minmax(0,1fr)`` (not a bare
-    # ``1fr``, which resolves to ``minmax(auto,1fr)``) so the table's
-    # ``overflow-x-auto`` wrapper can shrink and scroll instead of blowing
-    # the column out and overlapping the drawer.
-    assert "lg:grid-cols-[minmax(0,1fr)_28rem]" in body
-    # And the narrow-viewport scroll-into-view handler is wired so a
-    # stacked drawer is brought into view on swap.
-    assert "hx-on::after-swap" in body
+    # The slot for the details is there, empty and not visible.
+    assert '<aside id="node-drawer" class="hidden"' in body
+    # The table gives up room only while details are open (styles.css).
+    assert '<div class="estate-split">' in body
     # Issue #165: the last_seen / first_seen cells no longer dump the raw
     # ISO string into the visible text — they render the console-standard
     # ``%Y-%m-%d`` date stacked over a ``%H:%M UTC`` time. The ISO value
     # survives only in the machine-readable ``<time datetime=...>`` attr.
     assert "UTC</span>" in body  # stacked time line
     assert '<time datetime="' in body  # ISO retained for semantics
-    assert "scrollIntoView" in body
     # CSRF cookie set by the route.
     assert CSRF_COOKIE_NAME in response.cookies
 
@@ -421,21 +407,72 @@ def test_table_htmx_request_returns_fragment_only() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_table_sort_by_name_ascending_is_default() -> None:
-    """Default sort is name ascending -- ``apple`` renders before ``banana``."""
-    _seed_tenant_row(_TENANT_A, "tenant-a")
-    _seed_node(tenant_id=_TENANT_A, kind="vm", name="banana")
-    _seed_node(tenant_id=_TENANT_A, kind="vm", name="apple")
+def _names(body: str) -> list[str]:
+    """The names in the table, from the top."""
+    return re.findall(r'<span class="font-mono text-sm">(.*?)</span>', body)
 
-    session_id = _seed_session_sync(tenant_id=_TENANT_A)
-    with respx.mock(assert_all_called=False):
-        client = _authenticated_client(session_id)
-        response = client.get("/ui/topology")
-    # Only the page body: the head names "apple-touch-icon".
-    body = response.text.split("</head>", 1)[1]
-    assert body.index("apple") < body.index("banana"), (
-        "expected ascending name sort to place 'apple' before 'banana'"
-    )
+
+def test_every_column_has_something_to_show() -> None:
+    """No column of dashes, no checkbox without a use, and full-width rows fit the head."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-1")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    body = client.get("/ui/topology").text
+    head = body.split('id="topology-table-head"')[1].split("</thead>")[0]
+    row = body.split('id="topology-table-body"')[1].split("</tr>")[0]
+    assert head.count("<th ") == head.count("</th>") == row.count("</td>") == 7
+    assert "Parents" not in head and 'type="checkbox"' not in head + row
+    empty = client.get("/ui/topology?kind=pod").text
+    assert '<td colspan="7"' in empty and "No nodes match the current filter." in empty
+
+
+def test_the_node_seen_last_comes_first() -> None:
+    """The default order, for the page and for a swap. Another tenant's newer node is not there."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_tenant_row(_TENANT_B, "tenant-b")
+    day = datetime(2026, 12, 1, tzinfo=UTC)
+    # The order by name, by kind and by first_seen is a different one each.
+    for name, kind, first, last in (("b", "vm", 3, 5), ("a", "pod", 1, 4), ("c", "host", 2, 6)):
+        _seed_node(
+            tenant_id=_TENANT_A,
+            kind=kind,
+            name=name,
+            first_seen=day + timedelta(days=first),
+            last_seen=day + timedelta(days=last),
+        )
+    _seed_node(tenant_id=_TENANT_B, kind="vm", name="foreign", last_seen=day + timedelta(days=9))
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+
+    for headers in ({}, {"HX-Request": "true"}):
+        body = client.get("/ui/topology", headers=headers).text
+        assert _names(body) == ["c", "b", "a"] and "foreign" not in body
+        # The arrow says so, and the next click turns the order round.
+        assert body.count("&darr;") == 1 and "sort=last_seen&direction=asc" in body
+        # The first click on another column: names from A, times from the newest.
+        for first_click in (
+            "name&direction=asc",
+            "kind&direction=asc",
+            "first_seen&direction=desc",
+        ):
+            assert f"sort={first_click}" in body
+
+    # An address with a column only has the same first order. Both at once win.
+    for query, expected in (
+        ("sort=name", ["a", "b", "c"]),
+        ("sort=kind", ["c", "a", "b"]),
+        ("sort=first_seen", ["b", "c", "a"]),
+        ("direction=asc", ["a", "b", "c"]),
+        ("sort=last_seen&direction=asc", ["a", "b", "c"]),
+        ("sort=name&direction=desc", ["c", "b", "a"]),
+    ):
+        assert _names(client.get(f"/ui/topology?{query}").text) == expected, query
+
+
+@pytest.mark.parametrize("direction", ["", "DESC", "dependents", "desc;drop"])
+def test_an_order_that_the_table_does_not_know_is_refused(direction: str) -> None:
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    assert client.get("/ui/topology", params={"direction": direction}).status_code == 422
 
 
 def test_table_sort_by_name_descending_inverts_order() -> None:
@@ -1137,9 +1174,9 @@ def test_a_selected_node_outside_the_list_comes_first_and_says_so() -> None:
 
     def names(query: str, **headers: str) -> tuple[list[str], str]:
         body = client.get(f"/ui/topology?{query}&selected={chosen}", headers=headers).text
-        return re.findall(r'<span class="font-mono text-sm">(.*?)</span>', body), body
+        return _names(body), body
 
-    for query in ("kind=vm", "limit=2"):
+    for query in ("sort=name&kind=vm", "sort=name&limit=2"):
         for headers in ({}, {"HX-Request": "true"}):
             shown, body = names(query, **headers)
             assert shown == ["z-host", "vm-1", "vm-2"], (query, headers)

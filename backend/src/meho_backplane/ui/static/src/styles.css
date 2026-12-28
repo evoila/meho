@@ -498,14 +498,6 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   max-width: 50%;
 }
 
-/* Next to a long table it stays in view. */
-@media (min-width: 64rem) {
-  #node-drawer {
-    position: sticky;
-    top: calc(var(--meho-topbar-height) + 1rem);
-  }
-}
-
 /* ════════════════════════════════════════════════════════════════════
    The estate overview (topology/estate.html).
 
@@ -527,6 +519,13 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
 @media (min-width: 64rem) {
   .estate-split:has(#node-drawer header) {
     grid-template-columns: minmax(0, 1fr) 26rem;
+  }
+
+  /* In the table: next to every row, also far down. #node-drawer has the scroll bar. */
+  .topology-details {
+    position: sticky;
+    top: calc(var(--meho-topbar-height) + 1rem);
+    align-self: start;
   }
 }
 

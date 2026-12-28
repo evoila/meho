@@ -23,6 +23,11 @@ together with the graph. ``last_seen`` of a node does not show it: a normal
 read of the target moves it too. MEHO does not store why a scheduled refresh
 failed, so a target whose refreshes fail shows as ``stale`` or ``never``.
 
+**Who sees what.** Every number is about the nodes and the targets that the
+caller may see (:mod:`~meho_backplane.topology.visibility`). A hidden node or
+target that the caller names is in ``missing_*``, as one that never existed.
+No failure of a hidden node reaches a visible one in the answer.
+
 **Size.** The answer holds counts, plus the nodes and groups the caller
 named. The caller limits how many it names. A failed read raises; it never
 gives zero counts.
@@ -58,6 +63,7 @@ from meho_backplane.topology.health import (
 )
 from meho_backplane.topology.identity_mode import NOT_LEGACY_SCOPE
 from meho_backplane.topology.scheduler import REFRESH_INTERVAL_SECONDS
+from meho_backplane.topology.visibility import NodeVisibility
 
 __all__ = [
     "UNASSIGNED",
@@ -112,14 +118,21 @@ class HealthCounts(_Answer):
 
 
 class SensorCounts(_Answer):
-    """Every sensor of the tenant, and how many give no usable answer."""
+    """Every sensor of the tenant, and how many give no usable answer.
+
+    A caller who may see only a part of the tenant gets the sensors of the nodes
+    that it may see.
+    """
 
     total: int
     no_answer: int = Field(description="The last result is unknown, and the sensor is not late.")
     late: int = Field(description="The next run is overdue.")
     skipped: int = Field(description="The last run was skipped.")
     paused: int
-    not_on_map: int = Field(description="On no live node, so no node shows their state.")
+    not_on_map: int | None = Field(
+        description="On no live node, so no node shows their state. Null for a caller who "
+        "may see only a part of the tenant: such a sensor can belong to a hidden target."
+    )
 
 
 class DiscoveryStatus(_Answer):
@@ -181,9 +194,11 @@ class TopologyStatus(_Answer):
     estate: EstateStatus
     groups: list[GroupStatus]
     nodes: list[NodeStatus]
-    missing_groups: list[GroupId] = Field(description="Asked for, but not a group of this tenant.")
+    missing_groups: list[GroupId] = Field(
+        description="Asked for, but not a group of this tenant that the caller may see."
+    )
     missing_nodes: list[uuid.UUID] = Field(
-        description="Asked for, but not a live node of this tenant."
+        description="Asked for, but not a live node of this tenant that the caller may see."
     )
     structure: str | None = Field(
         default=None,
@@ -207,31 +222,41 @@ def _as_utc(value: datetime) -> datetime:
 async def read_topology_status(
     tenant_id: uuid.UUID,
     *,
+    visibility: NodeVisibility,
     node_ids: Collection[uuid.UUID] = (),
     group_ids: Collection[GroupId] = (),
     now: datetime | None = None,
 ) -> TopologyStatus:
-    """Read the status of the tenant and of the named nodes and groups."""
+    """Read the status of what the caller may see, and of the named nodes and groups."""
     now = now if now is not None else datetime.now(UTC)
     async with get_sessionmaker()() as session:
         if session.get_bind().dialect.name == "postgresql":
             await session.execute(_ONE_SNAPSHOT_SQL)
-        totals = await _count_live_nodes(session, tenant_id, now)
-        health = await load_estate_health(session, tenant_id, now=now)
-        rows = await _load_live_nodes(session, tenant_id, {*health.by_node, *node_ids})
-        discovery, live_targets = await _load_discovery(session, tenant_id, group_ids, now)
+        totals = await _count_live_nodes(session, tenant_id, visibility, now)
+        health = await load_estate_health(
+            session,
+            tenant_id,
+            now=now,
+            visible=visibility.condition if visibility.hides_nodes else None,
+        )
+        rows = await _load_live_nodes(session, tenant_id, visibility, {*health.by_node, *node_ids})
+        discovery, live_targets = await _load_discovery(
+            session, tenant_id, visibility, group_ids, now
+        )
 
     tallies = _tally(rows, health)
     per_target = Counter(discovery[target_id].state for target_id in live_targets)
     successes = [at for target_id in live_targets if (at := discovery[target_id].last_success_at)]
-    known_groups = {*discovery, UNASSIGNED}
+    known_groups: set[GroupId] = {*discovery}
+    if visibility.unassigned:
+        known_groups.add(UNASSIGNED)
     asked_groups = list(dict.fromkeys(group_ids))
     asked_nodes = list(dict.fromkeys(node_ids))
     return TopologyStatus(
         as_of=now,
         estate=EstateStatus(
             health=_counts(totals.values(), tallies.values()),
-            sensors=_count_sensors(rows, health),
+            sensors=_count_sensors(rows, health, visibility),
             discovery=DiscoveryCounts(
                 targets=len(live_targets),
                 fresh=per_target["fresh"],
@@ -269,8 +294,10 @@ class _Totals:
     old: int
 
 
-def _of_live_nodes[T: tuple[object, ...]](stmt: sa.Select[T], tenant_id: uuid.UUID) -> sa.Select[T]:
-    """*stmt* over the tenant's live nodes; ``Target.id`` is the group of the node."""
+def _of_live_nodes[T: tuple[object, ...]](
+    stmt: sa.Select[T], tenant_id: uuid.UUID, visibility: NodeVisibility
+) -> sa.Select[T]:
+    """*stmt* over the live nodes of the caller; ``Target.id`` is the group of the node."""
     return (
         stmt.select_from(GraphNode)
         .outerjoin(
@@ -281,12 +308,13 @@ def _of_live_nodes[T: tuple[object, ...]](stmt: sa.Select[T], tenant_id: uuid.UU
             GraphNode.tenant_id == tenant_id,
             GraphNode.last_seen.is_not(None),
             NOT_LEGACY_SCOPE,
+            visibility.condition(),
         )
     )
 
 
 async def _count_live_nodes(
-    session: AsyncSession, tenant_id: uuid.UUID, now: datetime
+    session: AsyncSession, tenant_id: uuid.UUID, visibility: NodeVisibility, now: datetime
 ) -> dict[GroupId, _Totals]:
     """Live and old nodes per group."""
     before = old_observation_before(now, refresh_interval_seconds=REFRESH_INTERVAL_SECONDS)
@@ -294,6 +322,7 @@ async def _count_live_nodes(
     stmt = _of_live_nodes(
         sa.select(Target.id, sa.func.count(), sa.func.sum(sa.case((is_old, 1), else_=0))),
         tenant_id,
+        visibility,
     ).group_by(Target.id)
     return {
         group if group is not None else UNASSIGNED: _Totals(nodes=nodes, old=int(old))
@@ -302,11 +331,16 @@ async def _count_live_nodes(
 
 
 async def _load_live_nodes(
-    session: AsyncSession, tenant_id: uuid.UUID, node_ids: Collection[uuid.UUID]
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    visibility: NodeVisibility,
+    node_ids: Collection[uuid.UUID],
 ) -> dict[uuid.UUID, _NodeRow]:
-    """The live nodes of the tenant among *node_ids*."""
+    """The live nodes among *node_ids* that the caller may see."""
     stmt = _of_live_nodes(
-        sa.select(GraphNode.id, Target.id, GraphNode.source, GraphNode.last_seen), tenant_id
+        sa.select(GraphNode.id, Target.id, GraphNode.source, GraphNode.last_seen),
+        tenant_id,
+        visibility,
     )
     rows: dict[uuid.UUID, _NodeRow] = {}
     for chunk in chunked(node_ids):
@@ -326,10 +360,13 @@ async def _load_live_nodes(
 async def _load_discovery(
     session: AsyncSession,
     tenant_id: uuid.UUID,
+    visibility: NodeVisibility,
     group_ids: Collection[GroupId],
     now: datetime,
 ) -> tuple[dict[uuid.UUID, DiscoveryStatus], set[uuid.UUID]]:
     """Discovery of each live target and each named deleted one, and the live ids.
+
+    Only of targets that the caller may see.
 
     One index lookup per target, however long the audit log is.
     """
@@ -349,6 +386,7 @@ async def _load_discovery(
         .scalar_subquery()
     )
     named = [group for group in group_ids if isinstance(group, uuid.UUID)]
+    seen = visibility.target_ids
     rows = await session.execute(
         sa.select(
             Target.id,
@@ -360,6 +398,7 @@ async def _load_discovery(
         .where(
             Target.tenant_id == tenant_id,
             sa.or_(Target.deleted_at.is_(None), Target.id.in_(named)),
+            sa.true() if seen is None else Target.id.in_(seen),
         )
     )
     found: dict[uuid.UUID, DiscoveryStatus] = {}
@@ -438,7 +477,9 @@ def _counts(totals: Iterable[_Totals], tallies: Iterable[Counter[str]]) -> Healt
     )
 
 
-def _count_sensors(rows: Mapping[uuid.UUID, _NodeRow], health: EstateHealth) -> SensorCounts:
+def _count_sensors(
+    rows: Mapping[uuid.UUID, _NodeRow], health: EstateHealth, visibility: NodeVisibility
+) -> SensorCounts:
     no_answer = late = skipped = paused = on_map = 0
     for node_id, node_health in health.by_node.items():
         if node_id not in rows:
@@ -452,13 +493,15 @@ def _count_sensors(rows: Mapping[uuid.UUID, _NodeRow], health: EstateHealth) -> 
                 no_answer += 1
             elif sensor.state == "none":
                 skipped += 1
+    # ``health.sensor_count`` counts the whole tenant, also what is hidden.
+    whole = not visibility.hides_nodes
     return SensorCounts(
-        total=health.sensor_count,
+        total=health.sensor_count if whole else on_map,
         no_answer=no_answer,
         late=late,
         skipped=skipped,
         paused=paused,
-        not_on_map=health.sensor_count - on_map,
+        not_on_map=health.sensor_count - on_map if whole else None,
     )
 
 

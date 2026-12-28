@@ -81,7 +81,7 @@ import hashlib
 import heapq
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import structlog
 from fastapi import HTTPException
@@ -103,6 +103,7 @@ __all__ = [
     "reset_read_revalidation_cache_for_testing",
     "revalidate_read_session",
     "session_client_block",
+    "session_is_reader",
     "session_is_tenant_admin",
     "session_role_from_platform_admin",
 ]
@@ -128,15 +129,25 @@ _last_validated: dict[uuid.UUID, float] = {}
 #: its login client without a new token check.
 _client_blocks: dict[uuid.UUID, dict[str, Any]] = {}
 
-#: session id -> (tenant id, whether the last token check of the session
-#: in this process showed a person with the ``tenant_admin`` role in that
-#: tenant). The
-#: console menu reads it to show the entries that only an admin can open.
+
+class _MenuRole(NamedTuple):
+    """What the console menu knows about the role of a session."""
+
+    tenant_id: uuid.UUID | None
+    #: A person with the ``tenant_admin`` role in that tenant.
+    admin: bool
+    #: The ``read_only`` role in that tenant.
+    reader: bool
+
+
+#: session id -> the role that the last token check of the session in this
+#: process showed. The console menu reads it to show the entries that only an
+#: admin can open, and to send a Reader to the pages a Reader can open.
 #: The tenant id is part of the entry, so a switch to another tenant
 #: never shows the role of the old one. The tenant id is ``None`` while the
 #: session waits for a tenant choice, so the first page after the choice
 #: checks the token. Kept and dropped together with the anchor.
-_tenant_admins: dict[uuid.UUID, tuple[uuid.UUID | None, bool]] = {}
+_menu_roles: dict[uuid.UUID, _MenuRole] = {}
 
 #: session id -> (tenant id, SHA-256 of the access token that was checked,
 #: whether the last token check of the session in this process showed a
@@ -162,14 +173,20 @@ def reset_read_revalidation_cache_for_testing() -> None:
     """Drop every revalidation anchor. Test-only."""
     _last_validated.clear()
     _client_blocks.clear()
-    _tenant_admins.clear()
+    _menu_roles.clear()
     _platform_admin_roles.clear()
 
 
 def session_is_tenant_admin(session_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
     """Whether the last token check showed ``tenant_admin`` in *tenant_id*; ``False`` if unknown."""
-    known = _tenant_admins.get(session_id)
-    return known is not None and known[0] == tenant_id and known[1]
+    known = _menu_roles.get(session_id)
+    return known is not None and known.tenant_id == tenant_id and known.admin
+
+
+def session_is_reader(session_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
+    """Whether the last token check showed ``read_only`` in *tenant_id*; ``False`` if unknown."""
+    known = _menu_roles.get(session_id)
+    return known is not None and known.tenant_id == tenant_id and known.reader
 
 
 def session_role_from_platform_admin(session_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:
@@ -207,6 +224,7 @@ def mark_session_validated(
     *,
     tenant_id: uuid.UUID | None = None,
     tenant_admin: bool | None = None,
+    reader: bool = False,
     access_token: str | None = None,
     tenant_chosen: bool = True,
     client_block: dict[str, Any] | None = None,
@@ -217,8 +235,9 @@ def mark_session_validated(
     callback creates rows only from a token it verified through the
     JWT chain, so the first reads after login render without a second
     check. Read-path revalidation records its own successes itself.
-    *tenant_admin* is the role the login token showed in *tenant_id*. Without them the menu
-    hides the admin entries until the next token check. With *tenant_chosen*
+    *tenant_admin* and *reader* are the role the login token showed in
+    *tenant_id*. Without them the menu hides the admin entries until the next
+    token check. With *tenant_chosen*
     ``False`` the login waits for a tenant choice, and the first page after
     the choice checks the token.
     A login never works in a tenant through the platform admin group (that
@@ -229,7 +248,9 @@ def mark_session_validated(
     if client_block is not None:
         _client_blocks[session_id] = client_block
     if tenant_admin is not None and tenant_id is not None:
-        _tenant_admins[session_id] = (tenant_id if tenant_chosen else None, tenant_admin)
+        _menu_roles[session_id] = _MenuRole(
+            tenant_id if tenant_chosen else None, tenant_admin, reader
+        )
     if access_token is not None and tenant_id is not None:
         _platform_admin_roles[session_id] = (tenant_id, _token_digest(access_token), False)
 
@@ -243,7 +264,7 @@ def _mark_validated(session_id: uuid.UUID, now_mono: float) -> None:
     for sid in heapq.nsmallest(excess, _last_validated, key=_last_validated.__getitem__):
         del _last_validated[sid]
         _client_blocks.pop(sid, None)
-        _tenant_admins.pop(sid, None)
+        _menu_roles.pop(sid, None)
         _platform_admin_roles.pop(sid, None)
 
 
@@ -251,7 +272,7 @@ def _forget(session_id: uuid.UUID) -> None:
     """Drop the anchor and the ``client`` block of a session."""
     _last_validated.pop(session_id, None)
     _client_blocks.pop(session_id, None)
-    _tenant_admins.pop(session_id, None)
+    _menu_roles.pop(session_id, None)
     _platform_admin_roles.pop(session_id, None)
 
 
@@ -300,9 +321,9 @@ async def revalidate_read_session(
     has_block = decrypted.id in _client_blocks
     # After a switch to another tenant, or the first tenant choice, the role
     # of the entry is stale: check once.
-    role_known = _tenant_admins.get(decrypted.id)
+    role_known = _menu_roles.get(decrypted.id)
     role_tenant = decrypted.tenant_id if decrypted.tenant_chosen else None
-    has_role = role_known is None or role_known[0] == role_tenant
+    has_role = role_known is None or role_known.tenant_id == role_tenant
     # The role note belongs to one token: after another route refreshed the
     # stored token, check the new one once.
     note_known = _platform_admin_roles.get(decrypted.id)
@@ -339,9 +360,10 @@ async def revalidate_read_session(
     _mark_validated(decrypted.id, now_mono)
     # The tenant the check ran in: a refresh reads the row again, and
     # another tab may have switched its tenant in the meantime.
-    _tenant_admins[decrypted.id] = (
+    _menu_roles[decrypted.id] = _MenuRole(
         refreshed.tenant_id if refreshed.tenant_chosen else None,
         is_menu_admin(operator),
+        operator.effective_tenant_role is TenantRole.READ_ONLY,
     )
     _platform_admin_roles[decrypted.id] = (
         refreshed.tenant_id,

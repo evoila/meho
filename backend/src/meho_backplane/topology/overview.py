@@ -14,7 +14,9 @@ view of the targets (:mod:`~meho_backplane.targets.caller_view`) and the read
 scope of a service login both apply. A hidden target is in no number, no
 group and no link, and the answer does not say that it exists. Nodes without
 a target (group *Unassigned*) are left out when the view hides targets, or
-when the read scope has no "no target" entry.
+when the read scope has no "no target" entry. A node that names a target MEHO
+has no row of is in *Unassigned* for a caller without a limit, and hidden from
+every other one (:mod:`~meho_backplane.topology.visibility`).
 
 **Groups.** Every target has a group, also one without nodes. A deleted
 target has one while it still has live nodes. An asset that two targets
@@ -48,8 +50,7 @@ from sqlalchemy.orm import aliased
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphNode, Target
-from meho_backplane.operations.service_read_scopes import targets_in_read_scope
-from meho_backplane.targets.caller_view import rows_in_view, view_hides_rows
+from meho_backplane.targets.caller_view import view_hides_rows
 from meho_backplane.topology.evidence import RELATION_CLASSES, RelationClass, relation_class_for
 from meho_backplane.topology.grouping import (
     SAME_AS,
@@ -60,6 +61,7 @@ from meho_backplane.topology.grouping import (
     live_edge_conditions,
     live_node_conditions,
 )
+from meho_backplane.topology.visibility import NodeVisibility, visible_targets
 
 __all__ = [
     "GROUPS_CURSOR_PATTERN",
@@ -181,16 +183,16 @@ class _Visible:
     """The targets the caller may see, and which group a node is in."""
 
     targets: Mapping[uuid.UUID, _TargetRow]
-    hidden: frozenset[uuid.UUID]
-    unassigned: bool
+    nodes: NodeVisibility
 
     def group(self, target_id: uuid.UUID | None) -> str | None:
         """Group of a node with this ``target_id``; ``None`` when it is hidden."""
         if target_id in self.targets:
             return str(target_id)
-        if target_id in self.hidden or not self.unassigned:
-            return None
-        return UNASSIGNED  # no target, or one of another tenant
+        if target_id is None:
+            return UNASSIGNED if self.nodes.unassigned else None
+        # The tenant has no row of this target.
+        return None if self.nodes.hides_nodes else UNASSIGNED
 
 
 @dataclass(slots=True)
@@ -215,7 +217,8 @@ async def read_topology_overview(
         targets = await _load_targets(session, operator.tenant_id, whole_rows=limited)
         per_target = await _count_nodes(session, operator.tenant_id)
         edges = await _load_linking_edges(session, operator.tenant_id)
-    visible = await _visible(operator, targets, limited=limited)
+    kept, visible_nodes = await visible_targets(operator, targets)
+    visible = _Visible({row.id: row for row in kept}, visible_nodes)
 
     nodes: Counter[str] = Counter()
     for target_id, count in per_target:
@@ -281,17 +284,6 @@ async def _load_targets(
         )
     )
     return rows.all()
-
-
-async def _visible(operator: Operator, targets: Sequence[Any], *, limited: bool) -> _Visible:
-    in_view = await rows_in_view(targets)
-    kept, without_target, _ = await targets_in_read_scope(operator, in_view)
-    shown = {row.id: row for row in kept}
-    return _Visible(
-        targets=shown,
-        hidden=frozenset(row.id for row in targets if row.id not in shown),
-        unassigned=without_target and not limited,
-    )
 
 
 async def _count_nodes(

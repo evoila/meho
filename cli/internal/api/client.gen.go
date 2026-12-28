@@ -7418,6 +7418,9 @@ type EstateStatus struct {
 	Health HealthCounts `json:"health"`
 
 	// Sensors Every sensor of the tenant, and how many give no usable answer.
+	//
+	// A caller who may see only a part of the tenant gets the sensors of the nodes
+	// that it may see.
 	Sensors SensorCounts `json:"sensors"`
 }
 
@@ -12842,6 +12845,9 @@ type SensorConnectorFit struct {
 }
 
 // SensorCounts Every sensor of the tenant, and how many give no usable answer.
+//
+// A caller who may see only a part of the tenant gets the sensors of the nodes
+// that it may see.
 type SensorCounts struct {
 	// Late The next run is overdue.
 	Late int `json:"late"`
@@ -12849,9 +12855,9 @@ type SensorCounts struct {
 	// NoAnswer The last result is unknown, and the sensor is not late.
 	NoAnswer int `json:"no_answer"`
 
-	// NotOnMap On no live node, so no node shows their state.
-	NotOnMap int `json:"not_on_map"`
-	Paused   int `json:"paused"`
+	// NotOnMap On no live node, so no node shows their state. Null for a caller who may see only a part of the tenant: such a sensor can belong to a hidden target.
+	NotOnMap *int `json:"not_on_map"`
+	Paused   int  `json:"paused"`
 
 	// Skipped The last run was skipped.
 	Skipped int `json:"skipped"`
@@ -14886,10 +14892,10 @@ type TopologyStatus struct {
 	Estate EstateStatus  `json:"estate"`
 	Groups []GroupStatus `json:"groups"`
 
-	// MissingGroups Asked for, but not a group of this tenant.
+	// MissingGroups Asked for, but not a group of this tenant that the caller may see.
 	MissingGroups []TopologyStatus_MissingGroups_Item `json:"missing_groups"`
 
-	// MissingNodes Asked for, but not a live node of this tenant.
+	// MissingNodes Asked for, but not a live node of this tenant that the caller may see.
 	MissingNodes []openapi_types.UUID `json:"missing_nodes"`
 	Nodes        []NodeStatus         `json:"nodes"`
 

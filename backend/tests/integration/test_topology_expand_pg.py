@@ -182,8 +182,8 @@ async def test_pages_of_a_10k_estate(
             assert ("graph_edge", "Seq Scan") not in read, read
 
     # A refresh that commits between two reads of one page does not mix in.
-    async def _tree_then_refresh(*args: Any) -> Any:
-        tree = await load_tree_part(*args)
+    async def _tree_then_refresh(*args: Any, **options: Any) -> Any:
+        tree = await load_tree_part(*args, **options)
         async with get_sessionmaker()() as other, other.begin():
             await other.execute(
                 update(GraphNode).where(GraphNode.id == host).values(last_seen=None)

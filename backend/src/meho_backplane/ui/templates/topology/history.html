@@ -14,6 +14,7 @@
 -#}
 
 {% from "_components.html" import badge %}
+{% from "_ui_kit.html" import timestamp %}
 {% extends "base.html" %}
 
 {% block page_title %}Topology &middot; History &middot; MEHO Operator Console{% endblock %}
@@ -43,9 +44,7 @@
         {% for row in rows %}
           <li class="border-base-300 border-b pb-1" data-test="history-row">
             <div class="flex flex-wrap items-center gap-2">
-              <time class="text-xs text-muted font-mono" datetime="{{ row.valid_from.isoformat() }}">
-                {{ row.valid_from.isoformat() }}
-              </time>
+              {{ timestamp(row.valid_from, class="whitespace-nowrap text-xs text-muted") }}
               {{ badge(row.source, variant="outline", size="xs") }}
               {{ badge(row.change_kind, variant="quiet", size="xs") }}
             </div>

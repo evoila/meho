@@ -196,6 +196,7 @@ from meho_backplane.topology.schemas import (
     TopologyTimelineResult,
 )
 from meho_backplane.topology.timeline_cursor import InvalidTimelineCursorError
+from meho_backplane.topology.visibility import EVERY_NODE
 
 __all__ = ["router"]
 
@@ -1666,6 +1667,8 @@ async def timeline_route(
     try:
         result = await query_timeline(
             operator,
+            # The REST graph reads do not apply the read scope of a service login.
+            visibility=EVERY_NODE,
             target_id=target_id,
             since=since,
             until=until,
@@ -1821,6 +1824,7 @@ async def history_route(
         result = await query_history(
             operator,
             name,
+            visibility=EVERY_NODE,
             kind=kind,
             since=since,
             until=until,
@@ -1929,6 +1933,7 @@ async def diff_route(
     try:
         result = await query_diff(
             operator,
+            visibility=EVERY_NODE,
             ts1=ts1,
             ts2=ts2,
             changed_only=changed_only,

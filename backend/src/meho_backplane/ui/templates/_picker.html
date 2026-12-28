@@ -1,0 +1,24 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Turns a text field into a search field for one kind of record, so nobody
+  copies an id by hand. The attributes go into an ``<input type="text">``; the
+  label, the name, the class and the error of the field stay as they are.
+
+    {% from "_picker.html" import picker %}
+    <input type="text" name="target" class="input input-sm w-full" {{ picker("targets") }} />
+
+  kind             targets, operations, connectors, agents or principals.
+  writes           "name", or "id" when the form needs the id of a target or an
+                   agent: the field shows the name and a hidden field sends the
+                   id. Operations, connectors and principals have one value for both.
+  connector_field  for operations: the name of the form field with the connector.
+
+  ``static/src/app/picker.js`` does the work and ``ui/routes/pickers.py`` answers.
+  See "Search fields" in docs/codebase/ui-conventions.md.
+-#}
+{% macro picker(kind, writes="name", connector_field=none) -%}
+data-picker="{{ kind }}" data-picker-writes="{{ writes }}"
+{%- if connector_field %} data-picker-connector="{{ connector_field }}"{% endif %} autocomplete="off" spellcheck="false"
+{%- endmacro %}

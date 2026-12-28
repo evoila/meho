@@ -1249,7 +1249,8 @@ code. One bad file stops the load with `GuideError`; nothing is skipped.
 `filter_guides_for_estate` keeps the guides whose connectors are all
 installed and where at least one detected version fits a range. Several
 `applies_to` rows for one connector are alternatives. A target with an
-unknown version fits only `"*"`.
+unknown version fits only `"*"`. A version is read the way the connector
+resolver reads it, so `v1.33.5-gke.1080000` counts as `1.33.5`.
 
 `validate_guide_operations` returns each op ID in `operations`, or in a
 body code span that starts with a connector or op prefix the guide names,
@@ -1299,6 +1300,21 @@ Limits and errors:
 - The guides are read once per process.
 
 The first guide is `connectors/kubernetes/guides/change-a-deployment.md`.
+
+These guides ship today:
+
+| Guide | File under `connectors/` |
+|---|---|
+| `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
+| `vault.kv.replace-password` | `vault/guides/replace-password.md` |
+
+`backend/tests/cross/test_connector_guides_catalog.py` checks every guide of
+a built-in connector against the operations that MEHO registers at
+start-up. When you rename or remove an operation that a guide names, the
+test fails and says which guide to change. In `applies_to`, `connector` is
+the product name of the connector, such as `k8s`, and `versions` should be
+the range the connector supports. The secret check also reads prose: write
+"the rules for it" and not "password" directly before a colon.
 
 ## Known limits
 

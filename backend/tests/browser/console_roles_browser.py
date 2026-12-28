@@ -233,7 +233,7 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
         PageRule("/ui/grants/create", "", ADMIN, refusal_only=_FRAGMENT),
     ),
     "knowledge": (
-        PageRule("/ui/memory", "", READER, refusal_only="see _FAULTY"),
+        PageRule("/ui/memory", "Memory", READER, {"Create": READER}),
         PageRule("/ui/kb", "Knowledge Base", OPERATOR, {"New entry": OPERATOR, "View": OPERATOR}),
         PageRule("/ui/kb/{word}-entry", "{word}-entry", OPERATOR, {"Show history": OPERATOR}),
         PageRule("/ui/kb/{word}-entry/edit", "Edit {word}-entry", ADMIN, {"Save": ADMIN}),
@@ -280,15 +280,6 @@ _FAULTY = (
             raises=PageFaultError,
             reason="an apostrophe in a comment ends the x-data attribute of the page, so its "
             "script never starts; and a text reads files[0].name while no file is chosen",
-        ),
-    ),
-    pytest.param(
-        PageRule("/ui/memory", "Memory", READER, {"Create": READER}),
-        id="memory",
-        marks=pytest.mark.xfail(
-            strict=True,
-            raises=PageFaultError,
-            reason='htmx reads hx-include="none" as a selector and reports that nothing matches',
         ),
     ),
 )

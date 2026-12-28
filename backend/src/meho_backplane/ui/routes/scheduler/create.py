@@ -89,16 +89,14 @@ async def _modal_context(
     error_message: str | None,
 ) -> tuple[str, dict[str, object]]:
     """Mint a CSRF token and build the create-modal template context."""
-    agents = AgentDefinitionService()
-    definitions = await agents.list_(session_ctx.tenant_id, limit=500)
+    # One is enough: the field searches them (``ui/routes/pickers.py``).
+    has_agents = bool(await AgentDefinitionService().list_(session_ctx.tenant_id, limit=1))
     async with get_sessionmaker()() as db_session:
         check_choices = await list_check_source_choices(db_session, session_ctx.tenant_id)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "csrf_token": csrf_token,
-        "agent_definitions": [
-            {"id": str(d.id), "name": d.name, "enabled": d.enabled} for d in definitions
-        ],
+        "has_agents": has_agents,
         "kind_values": [k.value for k in ScheduledTriggerKind],
         "in_flight_policy_values": [p.value for p in ScheduledTriggerInFlightPolicy],
         "in_flight_policy_default": ScheduledTriggerInFlightPolicy.FAIL_INTO_AUDIT.value,
@@ -114,10 +112,9 @@ async def render_create_modal(
 ) -> HTMLResponse:
     """Render the HTMX-loaded create-trigger modal fragment.
 
-    The agent dropdown is populated from the tenant's agent definitions;
-    when the tenant has none, the modal renders an empty-state hint
-    (a trigger needs a definition to dispatch) rather than a dropdown
-    with no options. The in_flight_policy radio defaults to
+    The agent field searches the tenant's agent definitions. When the tenant
+    has none, the modal renders an empty-state hint (a trigger needs a
+    definition to dispatch) and the submit button is off. The in_flight_policy radio defaults to
     ``fail_into_audit`` per the consumer doc.
     """
     csrf_token, context = await _modal_context(session_ctx, error_message=None)
@@ -280,7 +277,7 @@ def _build_create_payload(
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="agent_definition_id must be a UUID",
+            detail="Pick an agent from the list.",
         ) from exc
     try:
         policy = ScheduledTriggerInFlightPolicy(in_flight_policy)

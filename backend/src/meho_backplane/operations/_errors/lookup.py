@@ -446,7 +446,7 @@ def result_target_invalid_type(
         op_id=op_id,
         error=(
             f"target_invalid_type: target must be a string name, an object "
-            f"with a 'name' field, or null; got {received_type}"
+            f"with a text 'name' field, or null; got {received_type}"
         ),
         duration_ms=duration_ms,
         extras={

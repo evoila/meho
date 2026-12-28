@@ -171,7 +171,8 @@ async def declared_target(
         problem = params_problem(
             declared.param,
             f"{expected} that names one target",
-            f"Name the target in `{declared.param}`, as `list_targets` shows it.",
+            f"Name the target in `{declared.param}`, as `list_targets` shows it"
+            + (" with `include_id: true`." if declared.ids_only else "."),
         )
         structlog.contextvars.unbind_contextvars("target_id", "target_name")
         return None, result_invalid_params(op_id, [problem], 0.0)

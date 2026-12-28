@@ -290,10 +290,13 @@ def test_call_operation_input_schema_accepts_both_target_shapes(
     tools = {t["name"]: t for t in response.json()["result"]["tools"]}
     target_schema = tools["call_operation"]["inputSchema"]["properties"]["target"]
     assert sorted(target_schema["type"]) == sorted(["string", "object", "null"])
-    # The dict-shape ``name`` / ``fqdn`` inner properties stay declared
-    # so dict callers still see the inner contract.
-    assert "name" in target_schema["properties"]
-    assert "fqdn" in target_schema["properties"]
+    # The schema is flat: the text carries the object form, so a small model
+    # reads one plain rule instead of a nested schema.
+    assert set(target_schema) == {"type", "description"}
+    assert '{"name": "<target-name>"}' in target_schema["description"]
+    assert "`fqdn`" in target_schema["description"]
+    assert "target_required" in target_schema["description"]
+    assert target_schema == tools["preview_operation"]["inputSchema"]["properties"]["target"]
 
 
 @pytest.mark.parametrize(

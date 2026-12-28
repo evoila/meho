@@ -37,10 +37,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -1184,6 +1185,42 @@ async def test_list_targets_returns_own_tenant_rows(
     payload = json.loads(body["result"]["content"][0]["text"])
     assert [t["name"] for t in payload["targets"]] == ["example-vault", "example-vcenter"]
     assert payload["next_cursor"] is None
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+async def test_list_targets_shows_the_id_only_when_asked(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+) -> None:
+    """A row has no UUID by default; ``include_id: true`` adds it, own tenant only."""
+    client, _op = client_with_operator
+    other_tenant = uuid4()
+    await _seed_tenant(OPERATOR_TENANT_ID, "op-tenant")
+    await _seed_tenant(other_tenant, "other-tenant")
+    await _seed_target(OPERATOR_TENANT_ID, "example-vault", "vault", "vault.example")
+    await _seed_target(other_tenant, "foreign-vault", "vault", "foreign.example")
+    async with get_sessionmaker()() as session:
+        ids = dict((await session.execute(select(TargetORM.name, TargetORM.id))).tuples().all())
+
+    def rows(arguments: dict[str, Any]) -> list[dict[str, Any]]:
+        body = _list_targets_call(client, 30, arguments).json()
+        listed: list[dict[str, Any]] = json.loads(body["result"]["content"][0]["text"])["targets"]
+        return listed
+
+    plain = {"name": "example-vault", "aliases": [], "product": "vault", "host": "vault.example"}
+    assert rows({}) == [plain]
+    assert rows({"include_id": False}) == [plain]
+    assert rows({"include_id": True}) == [{**plain, "id": str(ids["example-vault"])}]
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+@pytest.mark.parametrize("wrong", ["true", 1, None, []])
+async def test_list_targets_refuses_an_include_id_that_is_no_boolean(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    wrong: Any,
+) -> None:
+    client, _op = client_with_operator
+    body = _list_targets_call(client, 31, {"include_id": wrong}).json()
+    assert body["error"]["code"] == -32602
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)

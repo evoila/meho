@@ -57,6 +57,7 @@ _log = structlog.get_logger(__name__)
 #: The most options in one answer. A person who sees this many types more.
 MAX_OPTIONS: Final = 50
 _MAX_QUERY_LENGTH: Final = 200
+_MAX_WORDS: Final = 12
 _MAX_CONNECTOR_ID_LENGTH: Final = 256
 _MAX_DETAIL_LENGTH: Final = 160
 #: PostgreSQL text cannot hold a NUL character.
@@ -95,11 +96,16 @@ class PickerPage(BaseModel):
     complete: bool = Field(description="False when more records match than are listed.")
 
 
+def _words(text: str) -> list[str]:
+    """The first different words of *text*. More words do not narrow the search."""
+    return list(dict.fromkeys(text.split()))[:_MAX_WORDS]
+
+
 def _contains_all(text: str, *columns: Any) -> sa.ColumnElement[bool]:
     """Each word of *text* is in at least one of *columns*. True for no words."""
     return sa.and_(
         sa.true(),
-        *(sa.or_(*(c.icontains(word, autoescape=True) for c in columns)) for word in text.split()),
+        *(sa.or_(*(c.icontains(word, autoescape=True) for c in columns)) for word in _words(text)),
     )
 
 
@@ -181,7 +187,7 @@ async def _operations(
 async def _connectors(operator: Operator, text: str, limit: int, _: str) -> list[PickerOption]:
     async with get_sessionmaker()() as session:
         names = await rule_connector_choices(session, operator.tenant_id)
-    words = text.lower().split()
+    words = _words(text.lower())
     options = [PickerOption(id=n, name=n, detail=parse_connector_id(n)[0]) for n in names]
     found = [o for o in options if all(w in f"{o.name} {o.detail}".lower() for w in words)]
     return found[: limit + 1]

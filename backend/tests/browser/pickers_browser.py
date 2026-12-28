@@ -84,7 +84,7 @@ def _records() -> Iterator[object]:
         (f"{role}-{site}-{n:02}", product)
         for site in _SITES
         for role, product in _PRODUCTS
-        for n in range(1, 6)
+        for n in range(1, 11)
     ]
     for name, product in [*names, (_MARKUP, "linux"), (_LONG, "fortios")]:
         yield Target(
@@ -229,11 +229,11 @@ def test_the_keyboard_picks_and_escape_closes_the_list_only(console: Console) ->
     field.focus()
     expect(page.locator(".picker-popup")).to_have_count(0)  # focus alone opens nothing
     field.press_sequentially("vienna vcenter")
-    expect(_options(page)).to_have_count(5)
-    expect(_status(page)).to_have_text("5 found.")
+    expect(_options(page)).to_have_count(10)
+    expect(_status(page)).to_have_text("10 found.")
     expect(field).to_have_attribute("aria-expanded", "true")
 
-    for key, marked in (("ArrowDown", 0), ("ArrowDown", 1), ("ArrowUp", 0), ("ArrowUp", 4)):
+    for key, marked in (("ArrowDown", 0), ("ArrowDown", 1), ("ArrowUp", 0), ("ArrowUp", 9)):
         field.press(key)
         row = _options(page).nth(marked)
         expect(row).to_have_attribute("aria-selected", "true")
@@ -246,7 +246,7 @@ def test_the_keyboard_picks_and_escape_closes_the_list_only(console: Console) ->
     expect(field).to_have_value("vienna vcenter")
 
     field.press("ArrowDown")
-    expect(_options(page)).to_have_count(5)
+    expect(_options(page)).to_have_count(10)
     field.press("ArrowDown")
     field.press("Enter")
     name = "vcenter-core-vienna-01"
@@ -322,6 +322,32 @@ def test_the_list_opens_above_a_low_field_and_a_pick_shows_its_note(
         console.assert_clean()
 
 
+def test_a_browser_without_the_popover_api_opens_picks_and_closes(console: Console) -> None:
+    page = console.page
+    # Such a browser also refuses the selector, as it does not know it.
+    page.add_init_script(
+        """
+        for (const name of ["popover", "showPopover", "hidePopover", "togglePopover"])
+          delete HTMLElement.prototype[name];
+        const matches = Element.prototype.matches;
+        Element.prototype.matches = function (selector) {
+          if (selector.includes(":popover-open")) throw new DOMException("", "SyntaxError");
+          return matches.call(this, selector);
+        };
+        """
+    )
+    dialog = _open_grant_form(console)
+    assert not page.evaluate("'popover' in HTMLElement.prototype")
+    field = dialog.get_by_role("combobox", name="Target scope")
+    field.fill("cluster-apps-zurich-02")
+    _options(page).first.click()
+
+    expect(page.locator(".picker-popup")).to_be_hidden()
+    expect(field).to_have_attribute("aria-expanded", "false")
+    sent = dialog.locator("[name=target_scope]")
+    expect(sent).to_have_value(str(_target_id("cluster-apps-zurich-02")))
+
+
 def test_operations_follow_the_connector_and_a_service_gets_no_agents(console: Console) -> None:
     page = console.page
     dialog = _open_grant_form(console, "service")
@@ -329,6 +355,7 @@ def test_operations_follow_the_connector_and_a_service_gets_no_agents(console: C
     principal.click()
     principal.press_sequentially("agent")
     expect(page.locator(".picker-popup")).to_have_count(0)
+    expect(principal).to_have_css("background-image", "none")
 
     dialog.get_by_role("combobox", name="Exact connector ID").click()
     expect(_options(page)).to_have_count(2)
@@ -423,6 +450,13 @@ def _policy(console: Console) -> Locator:
     return field
 
 
+def _always_waits(console: Console) -> Locator:
+    console.open("/ui/policy")
+    field = console.page.locator("[data-policy-operation-form] [name=op_id]")
+    field.click()
+    return field
+
+
 def _agent(console: Console) -> Locator:
     console.open("/ui/agents")
     console.page.locator("[hx-get='/ui/agents/create']").first.click()
@@ -465,6 +499,7 @@ _FORMS = {
     "grant-targets": _all_targets,
     "scheduler-agent": _scheduler,
     "policy-operation": _policy,
+    "policy-always-waits": _always_waits,
 }
 
 

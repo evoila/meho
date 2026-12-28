@@ -24,6 +24,8 @@ const WAIT_MS = 200;
 const GAP = 4;
 const MAX_HEIGHT = 320;
 const MIN_WIDTH = 440;
+// Older browsers have no top layer: there the fixed place and the z-index do the work.
+const HAS_POPOVER = "popover" in HTMLElement.prototype;
 const FAILED = "MEHO could not read the list. You can still type the value.";
 
 const known = new WeakSet();
@@ -40,7 +42,7 @@ function element(tag, className, text = "") {
 
 function makePopup() {
   const box = element("div", "picker-popup");
-  box.popover = "manual";
+  if (HAS_POPOVER) box.popover = "manual";
   box.hidden = true;
   const list = element("ul", "picker-popup__list");
   list.id = "picker-options";
@@ -70,10 +72,10 @@ function place(input) {
 
 // The hidden field that sends the id, and the line that says which record it is.
 function sendTheId(input) {
-  // A page from the browser history has both already.
-  let hidden = input.parentElement.querySelector(":scope > input[data-picker-id]");
-  let note = input.parentElement.querySelector(":scope > [data-picker-note]");
-  if (!hidden) {
+  // Both come right after the field. A page from the browser history has them already.
+  let hidden = input.nextElementSibling;
+  let note = hidden?.nextElementSibling;
+  if (!hidden?.matches("input[data-picker-id]")) {
     hidden = element("input", "");
     hidden.type = "hidden";
     hidden.name = input.name;
@@ -88,9 +90,13 @@ function sendTheId(input) {
     input.setAttribute("aria-describedby", described.filter(Boolean).join(" "));
   }
   return {
-    set(id, detail = "") {
+    pick({ id, detail }) {
       hidden.value = id;
-      note.textContent = detail && `${detail} · ${id}`;
+      note.textContent = [detail, id].filter(Boolean).join(" · ");
+    },
+    type(text) {
+      hidden.value = text;
+      note.textContent = "";
     },
     get: () => hidden.value,
   };
@@ -106,6 +112,7 @@ function setUp(input) {
   let active = -1;
   let timer = 0;
   let newest = 0; // an answer to an older text is thrown away
+  let running = null; // the request that is on its way
   let choosing = false;
 
   input.setAttribute("role", "combobox");
@@ -117,6 +124,7 @@ function setUp(input) {
   function forget() {
     newest += 1;
     window.clearTimeout(timer);
+    running?.abort();
     options = [];
     popup?.list.replaceChildren();
     setActive(-1);
@@ -140,7 +148,7 @@ function setUp(input) {
     popup.list.setAttribute("aria-label", label);
     input.setAttribute("aria-controls", popup.list.id);
     popup.box.hidden = false;
-    popup.box.showPopover?.();
+    if (HAS_POPOVER) popup.box.showPopover();
     current = { input, close };
   }
 
@@ -148,7 +156,7 @@ function setUp(input) {
     if (!isOpen()) return;
     forget();
     current = null;
-    if (popup.box.matches(":popover-open")) popup.box.hidePopover();
+    if (HAS_POPOVER && popup.box.matches(":popover-open")) popup.box.hidePopover();
     popup.box.hidden = true;
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-controls");
@@ -168,7 +176,7 @@ function setUp(input) {
 
   function choose(option) {
     input.value = option.name;
-    sent?.set(option.id, option.detail);
+    sent?.pick(option);
     close();
     // htmx, Alpine and the preview check listen to the field.
     choosing = true;
@@ -188,20 +196,21 @@ function setUp(input) {
     return row;
   }
 
-  function read(text) {
+  function read(text, signal) {
     const query = { q: text.slice(0, 200) };
     const field = input.dataset.pickerConnector;
     const connector = field && input.form?.elements.namedItem(field)?.value.trim();
     if (connector) query.connector_id = connector;
-    return readJson(`/ui/pickers/${encodeURIComponent(kind)}`, query);
+    return readJson(`/ui/pickers/${encodeURIComponent(kind)}`, query, signal);
   }
 
   async function search() {
     const mine = newest;
+    running = new AbortController();
     // An operation field may hold a pattern; its fixed parts are searched.
     const text = kind === "operations" ? input.value.replace(/[*?]+/g, " ") : input.value;
     try {
-      const page = await read(text.trim());
+      const page = await read(text.trim(), running.signal);
       if (mine !== newest || !isOpen() || !page) return;
       const rows = page.options.map(makeRow);
       options = page.options;
@@ -230,7 +239,7 @@ function setUp(input) {
 
   input.addEventListener("input", () => {
     if (choosing) return;
-    sent?.set(input.value.trim());
+    sent?.type(input.value.trim());
     start(WAIT_MS);
   });
   input.addEventListener("click", () => {
@@ -273,7 +282,7 @@ function setUp(input) {
         const found = page?.options.find((option) => option.id === id);
         if (!found || sent.get() !== id) return;
         input.value = found.name;
-        sent.set(id, found.detail);
+        sent.pick(found);
       })
       .catch(() => {}); // the field keeps the id, which is still right
   }

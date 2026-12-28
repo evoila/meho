@@ -39,7 +39,6 @@ from meho_backplane.ui.auth.session_store import create_session
 from meho_backplane.ui.paths import templates_dir
 from meho_backplane.ui.routes import pickers
 from meho_backplane.ui.templating import get_templates
-from tests import test_ui_operator_read_floor as floor_tests
 from tests._console_app import console_app, console_app_guard  # noqa: F401
 from tests._oidc_jwt_helpers import (
     make_rsa_keypair,
@@ -47,8 +46,7 @@ from tests._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
-
-_bff_env = floor_tests._bff_env
+from tests.test_ui_operator_read_floor import _bff_env  # noqa: F401
 
 _A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _B = uuid.UUID("22222222-2222-2222-2222-222222222222")
@@ -126,7 +124,7 @@ def _save(*rows: Any) -> None:
 
 
 @pytest.fixture
-def records(_bff_env: None) -> None:
+def records(_bff_env: None) -> None:  # noqa: F811
     """One record of each kind in each of two tenants."""
     _save(*(Tenant(id=t, slug=w, name=w) for t, w in _WORD.items()))
     for tenant, word in _WORD.items():
@@ -318,6 +316,9 @@ def test_every_word_counts_and_the_start_of_a_name_comes_first(records: None) ->
     assert _names("targets", q="core") == ["CORE-VC-2", "core-db", "core-vc", "a-core-vc"]
     assert _names("targets", q=" vc  CORE ") == ["CORE-VC-2", "a-core-vc", "core-vc"]
     assert _names("connectors", q="REST amber") == ["amber-rest-1.x"]
+    # A repeated word counts once, and the search takes the first twelve words.
+    assert _names("targets", q="core " * 30 + "db") == ["core-db"]
+    assert len(pickers._words(" ".join(map(str, range(100))))) == 12
 
 
 def test_signs_of_a_query_language_are_plain_text(records: None) -> None:

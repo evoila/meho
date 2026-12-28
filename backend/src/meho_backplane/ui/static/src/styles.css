@@ -499,6 +499,15 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   .estate-split:has(#node-drawer header) {
     grid-template-columns: minmax(0, 1fr) 26rem;
   }
+
+  /* In the table: next to every row, also far down, with its own scroll bar. */
+  .topology-details {
+    position: sticky;
+    top: calc(var(--meho-topbar-height) + 1rem);
+    align-self: start;
+    max-height: calc(100dvh - var(--meho-topbar-height) - 2rem);
+    overflow-y: auto;
+  }
 }
 
 .estate-canvas {

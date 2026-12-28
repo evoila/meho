@@ -242,6 +242,10 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   theme, the Dark theme, or `evoila-system` on a light and on a dark
   computer. A script error, an answer with an error status, or a request to
   any address other than the console fails the test.
+- **Details panel.** `topology_drawer_browser.py` opens a node with 15 links and
+  10 operations next to the table and next to the map, in both themes at 1280x800
+  and 1440x900. The panel stays in the window, scrolls inside, and nothing in it is
+  wider than the panel, also with names that have no place to break a line.
 - **Contrast.** `_contrast.py` measures all visible text, hints in empty
   fields included, and asks for 4.5:1 (WCAG AA). It reads the background
   from a picture of the page, so gradients and half-transparent layers count
@@ -2995,7 +2999,7 @@ the template.
 | `topology/table.html` | Full-page surface. Extends `base.html`; renders the filter bar + the sortable `<thead>` (via `{% include topology/_table_head.html %}`) + the multi-row checkbox `<tbody>` + the `#node-drawer` slot. Alpine.js holds the selection state (`x-data="{ selected: new Set() }"`) so a future bulk-action button reads selection without a template rewrite. |
 | `topology/_table_head.html` | Sortable `<thead id="topology-table-head">` partial. Rendered in-place from `table.html` on the full page (`oob` false) and re-emitted **out-of-band** from `_table_rows.html` on every HTMX swap (`oob` true, wrapped in a `<template>` per the htmx table-element caveat). The OOB re-render refreshes the server-computed `next_dir` sort links + active-column arrow so the direction toggles back on repeated clicks (issue #140) — without it the swap replaced only the `<tbody>` and the head stayed frozen at the pre-click direction. |
 | `topology/_table_rows.html` | `<tbody id="topology-table-body">` fragment swapped in by HTMX on a sort / filter change. Idempotent shape — re-rendered standalone on an HTMX request or included from the full page on a browser nav. On the standalone (`is_fragment`) render it also emits the OOB `_table_head.html` head alongside the body so the header sort state stays live. |
-| `topology/_drawer.html` | Drawer fragment with node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and links to the focused views of the estate map (**Impact**, **Root cause**, **Path**). |
+| `topology/_drawer.html` | Drawer fragment. Like every fragment in this slot it scrolls inside, is never higher than the window, and wraps long names (`#node-drawer` in `styles.css`). It has the node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and links to the focused views of the estate map (**Impact**, **Root cause**, **Path**). |
 | `topology/_drawer_not_found.html` | 404 drawer fragment for an unknown / cross-tenant node id. Same outer `aside#node-drawer` shape so the HTMX `outerHTML` swap remains semantically consistent. It has a **Close** button. By itself htmx does not show the answer of a 404; `topology-views.js` allows it for this drawer, so that the details of the node before never stay. |
 
 ### Curated-edge writes (Task #1953)

@@ -98,9 +98,13 @@ def base_url(
 
 
 @pytest.fixture
-def sessions(base_url: str) -> Iterator[dict[uuid.UUID, uuid.UUID]]:
-    """A console session of an operator in each tenant, with a real signed token."""
+def sessions(base_url: str, request: pytest.FixtureRequest) -> Iterator[dict[uuid.UUID, uuid.UUID]]:
+    """A console session in each tenant, with a real signed token.
+
+    The person is an operator, or what ``SIGN_IN_ROLE`` of the test file says.
+    """
     key = make_rsa_keypair("browser-tests")
+    role = getattr(request.module, "SIGN_IN_ROLE", "operator")
 
     async def sign_in(tenant_id: uuid.UUID) -> uuid.UUID:
         async with get_sessionmaker()() as session, session.begin():
@@ -108,7 +112,9 @@ def sessions(base_url: str) -> Iterator[dict[uuid.UUID, uuid.UUID]]:
                 session,
                 operator_sub="test-person",
                 tenant_id=tenant_id,
-                access_token=mint_token(key, sub="test-person", tenant_id=str(tenant_id)),
+                access_token=mint_token(
+                    key, sub="test-person", tenant_id=str(tenant_id), tenant_role=role
+                ),
                 refresh_token="made-up-refresh-token",
                 lifetime=timedelta(hours=1),
             )

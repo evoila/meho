@@ -239,6 +239,7 @@ def _seed_audit_row(
     method: str = "GET",
     path: str = "/api/v1/example",
     status_code: int = 200,
+    occurred_at: datetime | None = None,
 ) -> None:
     """Insert one ``audit_log`` row associated with *target_id*."""
 
@@ -248,7 +249,7 @@ def _seed_audit_row(
             session.add(
                 AuditLog(
                     id=uuid.uuid4(),
-                    occurred_at=datetime.now(UTC),
+                    occurred_at=occurred_at or datetime.now(UTC),
                     operator_sub="op-1",
                     method=method,
                     path=path,
@@ -876,6 +877,46 @@ def test_drawer_renders_recent_ops_for_target_backed_node() -> None:
     # Task #166: the ``Target ID`` Properties row was removed, so the raw
     # target UUID is no longer surfaced in the drawer.
     assert str(target_id) not in body
+
+
+def test_drawer_shows_each_time_in_utc_without_microseconds() -> None:
+    """No time of the node or of an operation is printed as the database has it.
+
+    An operation of another tenant on the same target id stays out.
+    """
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_tenant_row(_TENANT_B, "tenant-b")
+    target_id = uuid.uuid4()
+    at = datetime(2026, 12, 28, 9, 15, 2, 123456, tzinfo=UTC)
+    node_id = _seed_node(
+        tenant_id=_TENANT_A,
+        kind="target",
+        name="vmware-prod",
+        target_id=target_id,
+        first_seen=at,
+        last_seen=at,
+    )
+    call = "/mcp/tools/call/call_operation"
+    # Midnight without microseconds, and the last moment of a year.
+    edges = (datetime(2027, 1, 1, tzinfo=UTC), datetime(2026, 12, 31, 23, 59, 59, 999999, UTC))
+    for moment in (at, *edges):
+        _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, path=call, occurred_at=moment)
+    _seed_audit_row(tenant_id=_TENANT_B, target_id=target_id, path="/other-tenant", occurred_at=at)
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get(f"/ui/topology/node/{node_id}")
+    assert response.status_code == 200, response.text
+    shown = re.findall(r"<time [^>]*>([^<]*)</time>", response.text)
+    assert shown == [
+        "2026-12-28 09:15 UTC",
+        "2026-12-28 09:15 UTC",
+        "2027-01-01 00:00:00 UTC",
+        "2026-12-31 23:59:59 UTC",
+        "2026-12-28 09:15:02 UTC",
+    ]
+    assert not re.search(r"\d\d:\d\d:\d\d\.\d+", response.text)
+    assert "/other-tenant" not in response.text
 
 
 def test_drawer_shows_inner_node_has_no_audit_trail() -> None:

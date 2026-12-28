@@ -169,16 +169,17 @@
      of the table blowing the column out and overlapping the drawer
      (issue #164).
 
-     ``hx-on::after-swap`` handles the narrow-viewport case: when a
+     ``hx-on::after-swap`` brings the details into view: when a
      row's "View" swap settles the drawer fragment in (target
      ``#node-drawer``, which lives inside this wrapper, so the
      ``htmx:afterSwap`` event bubbles up to here), scroll it into view.
-     On ``lg:`` the drawer is already beside the table, so the scroll
-     is a harmless no-op; on a stacked layout it brings the freshly
-     rendered detail into the viewport. -#}
+     ``event.detail.target`` is the panel from before the swap, which is
+     not on the page any more, so the new one is looked up by its id.
+     The panel never is higher than the window (``#node-drawer`` in
+     styles.css), so all of it is in view then, on every width. -#}
   <div
     class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_28rem]"
-    hx-on::after-swap="if (event.detail.target && event.detail.target.id === 'node-drawer') event.detail.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' })"
+    hx-on::after-swap="if (event.detail.target && event.detail.target.id === 'node-drawer') document.getElementById('node-drawer').scrollIntoView({ block: 'nearest', behavior: 'smooth' })"
   >
   {# ---------- Table ---------- #}
   <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100 min-w-0">

@@ -8,7 +8,9 @@
 //     the time of the changes: the selected node would lead back;
 //   * [data-drawer-close] puts the page's own empty #node-drawer back;
 //   * "node not found" is shown in the drawer. By itself htmx throws the
-//     answer of a 404 away, and the drawer would still show the node before.
+//     answer of a 404 away, and the drawer would still show the node before;
+//   * a refresh that failed is shown under the Refresh button, for the same
+//     reason.
 //
 // A plain script, loaded before the script of the view.
 
@@ -58,7 +60,10 @@
 
   document.body.addEventListener("htmx:beforeSwap", (event) => {
     const { target, xhr } = event.detail;
-    if (!target || target.id !== "node-drawer" || xhr.status !== 404) return;
+    if (!target) return;
+    const nodeGone = target.id === "node-drawer" && xhr.status === 404;
+    const refreshFailed = target.id === "topology-refresh-result" && xhr.status >= 400;
+    if (!nodeGone && !refreshFailed) return;
     if (!(xhr.getResponseHeader("Content-Type") || "").startsWith("text/html")) return;
     event.detail.shouldSwap = true;
     event.detail.isError = false;

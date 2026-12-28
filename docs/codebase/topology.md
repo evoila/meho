@@ -2267,6 +2267,27 @@ Load-bearing details:
   `500 text/plain "Internal Server Error"`. A resolvable connector
   without a topology populator returns 200 with all-zero counts, the
   `no_populator_for_product` slug and the `populated_products` list.
+- **`refresh` that cannot read its target.** `refresh_failure`
+  (`topology/refresh_errors.py`) builds the answer of the REST route, the
+  console route and `meho_topology_refresh`: a status, a stable code in
+  `detail.error`, and in `detail.message` what to fix. A 4xx means a person
+  can fix it in MEHO; a 502 means the target or the secret store did not give
+  what MEHO asked for.
+
+  | Status | `detail.error` |
+  | --- | --- |
+  | 403 | `read_scope_denied`, `agent_no_grant`, `agent_grant_denied`, `policy_denied` |
+  | 409 | `ambiguous_connector` |
+  | 422 | `no_matching_connector`, `connector_unsupported`, `connector_insecure_transport`, `target_address_refused`, `ssh_host_key_unpinned`, `connector_login_required`, `target_changed`, `target_no_login`, `target_secret_not_found`, `connector_vault_forbidden`, `target_credentials_unreadable` |
+  | 502 | `connector_tls_verify_failed`, `connector_auth_failed`, `connector_http_403`, `target_name_unresolved`, `connector_unreachable`, `secret_store_error`, `connector_error` |
+
+  The refresh service adds `DISCOVERY_FAILED_NOTE` to every error that the
+  connector raises while it reads the target. An error without that note, for
+  example of MEHO's own database, stays a 500 and is not blamed on the target.
+  The answer and the log line `topology_refresh_failed` never hold the text of
+  an error that MEHO did not write itself, because it can hold a password or a
+  URL. The log line has the class of the error and the file and line that
+  raised it. The graph stays as it was.
 - **Curated-edge writes are `tenant_admin`.** `POST /edges` and
   `DELETE /edges/{id}` sit behind `require_role(TenantRole.TENANT_ADMIN)`
   — Initiative #364 §5: annotation is a policy-layer assertion, so an

@@ -89,6 +89,7 @@ from meho_backplane.topology.history import (
 )
 from meho_backplane.topology.identity_mode import read_identity_mode, scope_for_discovered_node
 from meho_backplane.topology.refresh_dns import keep_skipped_zone_records
+from meho_backplane.topology.refresh_errors import DISCOVERY_FAILED_NOTE
 
 __all__ = ["RefreshResult", "refresh_target_topology"]
 
@@ -1432,6 +1433,10 @@ async def refresh_target_topology(
             let it refresh *target* at once, or a service login and
             *target* is outside its read scope. MEHO checks this first,
             so the connector is not called.
+        Exception: any error of the connector while it reads *target*, with
+            its own type and :data:`DISCOVERY_FAILED_NOTE`. The callers turn
+            it into an answer with
+            :func:`~meho_backplane.topology.refresh_errors.refresh_failure`.
     """
     await ensure_live_read_allowed(operator, op_id=_REFRESH_OP_ID, target=target)
     started = time.perf_counter()
@@ -1454,11 +1459,17 @@ async def refresh_target_topology(
     no_populator_for_product: str | None = None
     populated_products: tuple[str, ...] | None = None
     if _has_populator(connector_cls):
-        if login == "background":
-            hints = await _discover_on_own_connector(connector_cls, target, operator)
-        else:
-            connector = get_or_create_connector_instance(connector_cls)
-            hints = await _invoke_discover_topology(connector, target, operator)
+        try:
+            if login == "background":
+                hints = await _discover_on_own_connector(connector_cls, target, operator)
+            else:
+                connector = get_or_create_connector_instance(connector_cls)
+                hints = await _invoke_discover_topology(connector, target, operator)
+        except Exception as exc:
+            # The error keeps its type; the note says that the read of the
+            # target raised it, not the reconcile below.
+            exc.add_note(DISCOVERY_FAILED_NOTE)
+            raise
     else:
         hints = TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
         no_populator_for_product = discovered_by

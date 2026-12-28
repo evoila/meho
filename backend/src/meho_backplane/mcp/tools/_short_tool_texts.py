@@ -299,7 +299,8 @@ CALL_OPERATION_SHORT: Final = ShortText(
         "(ok, error, denied, awaiting_approval, ...) and `result`.\n"
         "Never retry `invalid_params` unchanged (fix from `extras.validation_errors`). "
         "On `delivery='partial'`, read more via `result_query` (already ran). "
-        "For slow ops pass `async: true`, then use `check_operation_run`."
+        "For slow ops pass `async: true`, then use `check_operation_run`. "
+        "Check a waiting approval with `approval_request_id`."
     ),
     inputs={
         "op_id": "From `search_operations`.",
@@ -315,8 +316,8 @@ CALL_OPERATION_SHORT: Final = ShortText(
         "idempotency_key": "Retry key for approval wait.",
         "async": "Run in background.",
         "approval_request_id": (
-            "Check your approval (`extras.approval_request_id`). "
-            "Send only `connector_id`, `op_id` and this. Nothing runs."
+            "`extras.approval_request_id`. Send only `connector_id`, `op_id` and "
+            "this. Nothing runs."
         ),
     },
 )

@@ -2517,8 +2517,8 @@ Sizes are UTF-8 bytes of the whole `tools/list` entry as compact JSON.
 
 The two tables are the sizes when the limits were set. Now that
 `check_operation_run` is a tool of its own, `investigate` has 10 tools
-(16,313 bytes, 3,974 Qwen2.5 tokens), `operate` has 14 (23,951 bytes, 5,846
-tokens) and the full default list has 27 (48,839 bytes, 11,834 tokens).
+(16,344 bytes, 3,981 Qwen2.5 tokens), `operate` has 14 (23,982 bytes, 5,853
+tokens) and the full default list has 27 (48,870 bytes, 11,841 tokens).
 
 The tokens are counted on the list as one compact JSON text. The byte
 count divided by 4 is a little higher than every tokenizer count.

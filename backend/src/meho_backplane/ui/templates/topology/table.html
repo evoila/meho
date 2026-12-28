@@ -179,7 +179,7 @@
      styles.css), so all of it is in view then, on every width. -#}
   <div
     class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_28rem]"
-    hx-on::after-swap="if (event.detail.target && event.detail.target.id === 'node-drawer') document.getElementById('node-drawer').scrollIntoView({ block: 'nearest', behavior: 'smooth' })"
+    hx-on::after-swap="if (event.detail.target && event.detail.target.id === 'node-drawer') document.getElementById('node-drawer')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })"
   >
   {# ---------- Table ---------- #}
   <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100 min-w-0">

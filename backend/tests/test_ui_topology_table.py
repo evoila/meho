@@ -32,7 +32,7 @@ import asyncio
 import re
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from html import unescape
 from urllib.parse import parse_qsl, urlsplit
@@ -64,7 +64,8 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
-from meho_backplane.ui.templating import reset_templating_for_testing
+from meho_backplane.ui.routes.topology.detail import _build_drawer_context
+from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._ui_role_helpers import allow_ui_operator_role
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 
@@ -916,7 +917,61 @@ def test_drawer_shows_each_time_in_utc_without_microseconds() -> None:
         "2026-12-28 09:15:02 UTC",
     ]
     assert not re.search(r"\d\d:\d\d:\d\d\.\d+", response.text)
+    # The database of this test returns times without an offset.
+    machine_times = re.findall(r'<time datetime="([^"]*)"', response.text)
+    assert len(machine_times) == 5
+    assert all(value.endswith("+00:00") for value in machine_times), machine_times
     assert "/other-tenant" not in response.text
+
+
+@pytest.mark.parametrize(
+    "at",
+    [
+        pytest.param(datetime(2026, 12, 31, 23, 15, 2, 123456), id="no-offset"),
+        pytest.param(datetime(2026, 12, 31, 23, 15, 2, 123456, tzinfo=UTC), id="utc"),
+        pytest.param(
+            datetime(2027, 1, 1, 1, 15, 2, 123456, tzinfo=timezone(timedelta(hours=2))),
+            id="two-hours-ahead",
+        ),
+        pytest.param(
+            datetime(2026, 12, 31, 17, 45, 2, 123456, tzinfo=timezone(-timedelta(hours=5.5))),
+            id="behind-utc",
+        ),
+    ],
+)
+@pytest.mark.parametrize("seen", [True, False])
+def test_drawer_converts_each_time_to_utc(at: datetime, seen: bool) -> None:
+    """The same moment is shown the same way, whatever offset it comes with.
+
+    SQLite drops the offset when it saves, so the values go to the template
+    without a database. A node that is gone has no "last seen" time.
+    """
+    node = GraphNode(
+        id=uuid.uuid4(),
+        tenant_id=_TENANT_A,
+        kind="target",
+        name="vmware-prod",
+        properties={},
+        discovered_by="test",
+        first_seen=at,
+        last_seen=at if seen else None,
+    )
+    operation = AuditLog(occurred_at=at, method="GET", path="/api/v1/example", status_code=200)
+    context = _build_drawer_context(
+        node=node,
+        outgoing=[],
+        incoming=[],
+        recent_ops=[operation],
+        is_tenant_admin=False,
+        csrf_token="",
+    )
+    html = get_templates().get_template("topology/_drawer.html").render(context)
+
+    node_time = ("2026-12-31T23:15:02+00:00", "2026-12-31 23:15 UTC")
+    assert re.findall(r'<time datetime="([^"]*)">([^<]*)</time>', html) == [
+        *[node_time] * (2 if seen else 1),
+        ("2026-12-31T23:15:02+00:00", "2026-12-31 23:15:02 UTC"),
+    ]
 
 
 def test_drawer_shows_inner_node_has_no_audit_trail() -> None:

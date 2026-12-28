@@ -248,12 +248,12 @@
         <dd>{{ node.discovered_by }}</dd>
         <dt class="text-subtle">First seen</dt>
         <dd>
-          {{ _when(node.first_seen) }}
+          {{ _when(first_seen) }}
         </dd>
         <dt class="text-subtle">Last seen</dt>
         <dd>
-          {% if node.last_seen %}
-            {{ _when(node.last_seen) }}
+          {% if last_seen %}
+            {{ _when(last_seen) }}
           {% else %}<span class="text-subtle">—</span>{% endif %}
         </dd>
         {% for prop_label, prop_val in structured_props | default([]) %}
@@ -334,14 +334,14 @@
       </h3>
       {% if recent_ops %}
         <ul class="space-y-2 text-sm">
-          {% for op in recent_ops %}
+          {% for op, occurred_at in recent_ops %}
             <li>
               <div class="flex items-start gap-2">
                 {{ badge(op.method, variant="outline", size="xs", class="shrink-0") }}
                 <span class="min-w-0 flex-1 font-mono text-xs">{{ op.path }}</span>
                 <span class="shrink-0 text-xs text-subtle">{{ op.status_code }}</span>
               </div>
-              <p class="text-xs text-muted">{{ _when(op.occurred_at, "%Y-%m-%d %H:%M:%S UTC") }}</p>
+              <p class="text-xs text-muted">{{ _when(occurred_at, "%Y-%m-%d %H:%M:%S UTC") }}</p>
             </li>
           {% endfor %}
         </ul>

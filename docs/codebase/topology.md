@@ -2278,12 +2278,18 @@ Load-bearing details:
   | --- | --- |
   | 403 | `read_scope_denied`, `agent_no_grant`, `agent_grant_denied`, `policy_denied` |
   | 409 | `ambiguous_connector` |
-  | 422 | `no_matching_connector`, `connector_unsupported`, `connector_insecure_transport`, `target_address_refused`, `ssh_host_key_unpinned`, `connector_login_required`, `target_changed`, `target_no_login`, `target_secret_not_found`, `connector_vault_forbidden`, `target_credentials_unreadable` |
+  | 422 | `no_matching_connector` |
+  | 424 | `connector_unsupported`, `connector_insecure_transport`, `target_address_refused`, `ssh_host_key_unpinned`, `connector_login_required`, `target_changed`, `target_no_login`, `target_secret_not_found`, `connector_vault_forbidden`, `target_credentials_unreadable` |
   | 502 | `connector_tls_verify_failed`, `connector_auth_failed`, `connector_http_403`, `target_name_unresolved`, `connector_unreachable`, `secret_store_error`, `connector_error` |
 
   The refresh service adds `DISCOVERY_FAILED_NOTE` to every error that the
   connector raises while it reads the target. An error without that note, for
   example of MEHO's own database, stays a 500 and is not blamed on the target.
+  When MEHO cannot read its own block list during the read, the refresh raises
+  `PrincipalBlockUnavailableError`, and the app answers 503
+  `principal_block_check_unavailable`, never 403.
+  A certificate error names the host that showed the certificate: for a
+  sign-in host the answer does not advise `tls_ca_pin`.
   The answer and the log line `topology_refresh_failed` never hold the text of
   an error that MEHO did not write itself, because it can hold a password or a
   URL. The log line has the class of the error and the file and line that

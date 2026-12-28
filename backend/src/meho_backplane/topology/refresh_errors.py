@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import traceback
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -35,10 +35,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.principal_block import (
-    PrincipalBlockedStepError,
-    PrincipalBlockUnavailableError,
-)
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.auth.store_errors import log_store_error
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.authenticated_tls import InsecureTransportError
@@ -58,8 +55,12 @@ from meho_backplane.connectors.adapters.ssh import (
     SshHostKeyUnpinnedError,
     SshTargetChangedError,
 )
-from meho_backplane.connectors.base import ConnectorUpstreamError
-from meho_backplane.connectors.resolver import AmbiguousConnectorResolution, NoMatchingConnector
+from meho_backplane.connectors.base import Connector, ConnectorUpstreamError
+from meho_backplane.connectors.resolver import (
+    AmbiguousConnectorResolution,
+    NoMatchingConnector,
+    resolve_connector,
+)
 from meho_backplane.operations._dispatch.http_errors import _connect_error_result
 from meho_backplane.operations._errors import (
     MESSAGE_SOURCE_KEY,
@@ -68,6 +69,7 @@ from meho_backplane.operations._errors import (
     result_connector_tls_verify_failed,
 )
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
+from meho_backplane.operations._handler_resolve import get_or_create_connector_instance
 from meho_backplane.operations._target_freshness import (
     TARGET_CHANGED_CODE,
     TARGET_CHANGED_MESSAGE,
@@ -76,7 +78,12 @@ from meho_backplane.operations._target_freshness import (
 from meho_backplane.operations.deny_reasons import POLICY_DENIED
 from meho_backplane.operations.live_read_gate import LiveReadDeniedError
 
-__all__ = ["DISCOVERY_FAILED_NOTE", "RefreshFailure", "refresh_failure"]
+__all__ = [
+    "DISCOVERY_FAILED_NOTE",
+    "RefreshFailure",
+    "block_list_unreadable",
+    "refresh_failure",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -88,6 +95,11 @@ _DOCS_SENTENCE: Final = f" See {_DOCS} for the dispatch error convention."
 #: connector reads the target. It is how :func:`refresh_failure` tells such
 #: an error from a failure of MEHO's own, for example of its database.
 DISCOVERY_FAILED_NOTE: Final = "raised while the topology refresh read the target"
+
+#: The status when a setting of the target, its secret or the caller's login
+#: stops the read. A 422 of the REST route is only ``no_matching_connector``,
+#: and clients rely on that, so these refusals have a status of their own.
+_FIX_IN_MEHO: Final = 424
 
 _GRAPH_KEPT: Final = "The topology map did not change."
 
@@ -126,6 +138,17 @@ def _first[E: BaseException](exc: BaseException, kinds: type[E] | tuple[type[E],
     return next((error for error in _chain(exc) if isinstance(error, kinds)), None)
 
 
+def block_list_unreadable(exc: BaseException) -> bool:
+    """Whether MEHO stopped the read because it could not read its own block list.
+
+    A step then raises :class:`PrincipalBlockedStepError` with ``unavailable``
+    set. It says nothing about the caller, so it is never a "blocked" answer.
+    """
+    return any(
+        isinstance(error, PrincipalBlockedStepError) and error.unavailable for error in _chain(exc)
+    )
+
+
 def _refused_before_the_connector(exc: Exception, target: Any) -> RefreshFailure | None:
     """The answers for a refresh that never reached the connector."""
     if isinstance(exc, NoMatchingConnector):
@@ -161,7 +184,7 @@ def _secret_failure(exc: Exception, operator: Operator) -> RefreshFailure | None
         code = detail.pop("error")
         # The code and the document have fields of their own in the detail.
         text = str(detail.pop("message")).removeprefix(f"{code}: ").replace(_DOCS_SENTENCE, "")
-        return RefreshFailure(422, code, text, extras=detail)
+        return RefreshFailure(_FIX_IN_MEHO, code, text, extras=detail)
     credential_error = _first(exc, _CREDENTIAL_ERRORS)
     if credential_error is not None:
         # MEHO's own words: they name the target and a field, never a value.
@@ -171,7 +194,9 @@ def _secret_failure(exc: Exception, operator: Operator) -> RefreshFailure | None
             else connector_failure_text(credential_error, op_id=_OP_ID, cap=1024)
         )
         return RefreshFailure(
-            422, "target_credentials_unreadable", f"MEHO cannot use the target's login. {why}"
+            _FIX_IN_MEHO,
+            "target_credentials_unreadable",
+            f"MEHO cannot use the target's login. {why}",
         )
     store_error = _first(exc, _STORE_ERRORS)
     if store_error is not None:
@@ -187,27 +212,36 @@ def _secret_failure(exc: Exception, operator: Operator) -> RefreshFailure | None
 
 def _precondition_failure(exc: Exception) -> RefreshFailure | None:
     """The answer when a setting of the target or of the caller stopped the read."""
-    if isinstance(exc, PrincipalBlockedStepError):
-        return RefreshFailure(403, POLICY_DENIED, str(exc))
-    if isinstance(exc, InsecureTransportError):
-        return RefreshFailure(422, "connector_insecure_transport", str(exc))
-    if isinstance(exc, SshHostKeyUnpinnedError):
-        return RefreshFailure(422, "ssh_host_key_unpinned", str(exc))
-    if isinstance(exc, ConnectorLoginRequiredError):
-        return RefreshFailure(422, "connector_login_required", exc.remediation)
-    if isinstance(exc, (SshTargetChangedError, TargetChangedDuringCallError)):
-        return RefreshFailure(422, TARGET_CHANGED_CODE, TARGET_CHANGED_MESSAGE)
+    if (blocked := _first(exc, PrincipalBlockedStepError)) is not None:
+        return RefreshFailure(403, POLICY_DENIED, str(blocked))
+    if (insecure := _first(exc, InsecureTransportError)) is not None:
+        return RefreshFailure(_FIX_IN_MEHO, "connector_insecure_transport", str(insecure))
+    if (unpinned := _first(exc, SshHostKeyUnpinnedError)) is not None:
+        return RefreshFailure(_FIX_IN_MEHO, "ssh_host_key_unpinned", str(unpinned))
+    if (no_login := _first(exc, ConnectorLoginRequiredError)) is not None:
+        return RefreshFailure(_FIX_IN_MEHO, "connector_login_required", no_login.remediation)
+    if _first(exc, (SshTargetChangedError, TargetChangedDuringCallError)) is not None:
+        return RefreshFailure(_FIX_IN_MEHO, TARGET_CHANGED_CODE, TARGET_CHANGED_MESSAGE)
+    # Only the error itself: a connector may catch one and go on another way.
     if isinstance(exc, NotImplementedError):
         return RefreshFailure(
-            422,
+            _FIX_IN_MEHO,
             "connector_unsupported",
             "The connector does not support a setting of this target, for example its "
             "auth_model. Check the settings of the target, then refresh again.",
         )
     refusal = address_refusal(exc)
     if refusal is not None and failure_reason(exc) == "address_refused":
-        return RefreshFailure(422, "target_address_refused", str(refusal))
+        return RefreshFailure(_FIX_IN_MEHO, "target_address_refused", str(refusal))
     return None
+
+
+def _connector_of(target: Any) -> Connector | None:
+    """The connector that read *target*. It knows which host is the target's own."""
+    try:
+        return get_or_create_connector_instance(resolve_connector(target))
+    except LookupError:
+        return None
 
 
 async def _certificate_failure(exc: Exception, target: Any) -> RefreshFailure:
@@ -216,7 +250,9 @@ async def _certificate_failure(exc: Exception, target: Any) -> RefreshFailure:
     result = None
     if connect_error is not None:
         # Tells apart another host (a sign-in host) and a stale CA pin.
-        result = await _connect_error_result(_OP_ID, connect_error, None, target, 0.0)
+        result = await _connect_error_result(
+            _OP_ID, connect_error, _connector_of(target), target, 0.0
+        )
     code = "connector_tls_verify_failed"
     if result is None or (result.extras or {}).get("error_code") != code:
         result = result_connector_tls_verify_failed(_OP_ID, exc, target, 0.0)
@@ -332,16 +368,14 @@ async def refresh_failure(
         return failure
     if DISCOVERY_FAILED_NOTE not in getattr(exc, "__notes__", ()):
         return None
-    if isinstance(exc, (StarletteHTTPException, PrincipalBlockUnavailableError)):
+    if block_list_unreadable(exc) or _first(exc, StarletteHTTPException) is not None:
         return None
     failure = (
         _precondition_failure(exc)
         or _secret_failure(exc, operator)
         or await _target_failure(exc, target)
     )
-    failure = RefreshFailure(
-        failure.status_code, failure.error, f"{failure.message} {_GRAPH_KEPT}", failure.extras
-    )
+    failure = replace(failure, message=f"{failure.message} {_GRAPH_KEPT}")
     _log.warning(
         "topology_refresh_failed",
         error_code=failure.error,

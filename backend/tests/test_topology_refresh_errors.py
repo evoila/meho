@@ -19,6 +19,7 @@ import ssl
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, ClassVar
 from unittest.mock import patch
 
@@ -26,17 +27,24 @@ import asyncssh
 import httpx
 import hvac.exceptions
 import pytest
+from fastapi import HTTPException
 from kubernetes_asyncio.client.exceptions import ApiException
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
+from tenacity import wait_none
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import PrincipalKind
-from meho_backplane.auth.principal_block import PrincipalBlockedStepError
+from meho_backplane.auth.principal_block import (
+    PrincipalBlockedStepError,
+    PrincipalBlockUnavailableError,
+)
 from meho_backplane.auth.vault import VaultUnreachableError
 from meho_backplane.connectors._shared.authenticated_tls import InsecureTransportError
 from meho_backplane.connectors._shared.dial_guard import DialHostUnresolvedError
+from meho_backplane.connectors._shared.url_safety import UnsafePathSegmentError
 from meho_backplane.connectors._shared.vault_creds import (
+    OperatorTokenRequiredError,
     SecretRefScopeError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
@@ -45,6 +53,8 @@ from meho_backplane.connectors._shared.vault_creds import (
     VaultCredentialsReadError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors.adapters import http as http_adapter
+from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.adapters.ssh import (
     ConnectorLoginRequiredError,
     SshHostKeyUnpinnedError,
@@ -61,13 +71,22 @@ from meho_backplane.mcp.server import (
     McpPermissionDeniedError,
 )
 from meho_backplane.mcp.tools.topology_refresh import _refresh_handler
-from meho_backplane.operations._tls_other_host import OtherOrigin
+from meho_backplane.operations._handler_resolve import (
+    get_or_create_connector_instance,
+    reset_connector_instance_cache,
+)
+from meho_backplane.operations._target_freshness import TargetChangedDuringCallError
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
-from meho_backplane.topology.refresh_errors import DISCOVERY_FAILED_NOTE, refresh_failure
+from meho_backplane.topology.refresh import refresh_target_topology
+from meho_backplane.topology.refresh_errors import (
+    DISCOVERY_FAILED_NOTE,
+    refresh_failure,
+)
 
 from .conftest import keep_log_events
+from .test_connectors_http_other_host_tls import _make_ca, _server_context
 from .test_topology_refresh_read_scope import (
     _AGENT,
     _OTHER_TENANT_ID,
@@ -160,7 +179,7 @@ _CASES: dict[str, tuple[Callable[[], Exception], int, str, str]] = {
     ),
     "certificate check turned off": (
         lambda: InsecureTransportError("the target turns the certificate check off"),
-        422,
+        424,
         "connector_insecure_transport",
         "certificate check off",
     ),
@@ -169,7 +188,7 @@ _CASES: dict[str, tuple[Callable[[], Exception], int, str, str]] = {
         lambda: TargetSecretForbiddenError(
             target_name="box", secret_ref=_REF, refused_by="tenant_scope"
         ),
-        422,
+        424,
         "connector_vault_forbidden",
         "secret",
     ),
@@ -177,7 +196,7 @@ _CASES: dict[str, tuple[Callable[[], Exception], int, str, str]] = {
         lambda: SecretRefScopeError(
             param="secret_ref", secret_ref=f"tenants/{_SECRET}", reason="outside the tenant"
         ),
-        422,
+        424,
         "target_credentials_unreadable",
         "outside the tenant",
     ),
@@ -196,20 +215,35 @@ _CASES: dict[str, tuple[Callable[[], Exception], int, str, str]] = {
     ),
     "address MEHO may not call": (
         lambda: TargetDestinationBlockedError("the address is not allowed"),
-        422,
+        424,
         "target_address_refused",
         "not allowed",
+    ),
+    "certificate check turned off, behind a connector error": (
+        lambda: _raised_from(
+            RuntimeError(_SECRET),
+            InsecureTransportError("the target turns the certificate check off"),
+        ),
+        424,
+        "connector_insecure_transport",
+        "certificate check off",
+    ),
+    "blocked login behind a connector error": (
+        lambda: _raised_from(RuntimeError(_SECRET), PrincipalBlockedStepError(unavailable=False)),
+        403,
+        "policy_denied",
+        "blocked",
     ),
     # Credentials
     "no login on the target": (
         lambda: TargetSecretUnconfiguredError(target_name="box"),
-        422,
+        424,
         "target_no_login",
         "no login configured",
     ),
     "no secret in Vault": (
         lambda: TargetSecretNotFoundError(target_name="box", secret_ref=_REF),
-        422,
+        424,
         "target_secret_not_found",
         "Store the credential",
     ),
@@ -217,15 +251,21 @@ _CASES: dict[str, tuple[Callable[[], Exception], int, str, str]] = {
         lambda: _raised_from(
             RuntimeError(_SECRET), TargetSecretNotFoundError(target_name="box", secret_ref=_REF)
         ),
-        422,
+        424,
         "target_secret_not_found",
         "Store the credential",
     ),
     "field missing in the secret": (
         lambda: VaultCredentialsReadError("target 'box' has no field 'username'"),
-        422,
+        424,
         "target_credentials_unreadable",
         "no field 'username'",
+    ),
+    "no token of a person for the secret": (
+        lambda: OperatorTokenRequiredError("target 'box' needs the login of a person"),
+        424,
+        "target_credentials_unreadable",
+        "needs the login of a person",
     ),
     "login refused": (_auth_error, 502, "connector_auth_failed", "refused MEHO's login"),
     "login refused with 401": (
@@ -261,25 +301,37 @@ _CASES: dict[str, tuple[Callable[[], Exception], int, str, str]] = {
     # Other preconditions
     "no pinned host key": (
         lambda: SshHostKeyUnpinnedError("box"),
-        422,
+        424,
         "ssh_host_key_unpinned",
         "known_hosts",
     ),
+    "no pinned host key, behind a connector error": (
+        lambda: _raised_from(RuntimeError(_SECRET), SshHostKeyUnpinnedError("box")),
+        424,
+        "ssh_host_key_unpinned",
+        "known_hosts",
+    ),
+    "target changed meanwhile, behind a connector error": (
+        lambda: _raised_from(RuntimeError(_SECRET), TargetChangedDuringCallError()),
+        424,
+        "target_changed",
+        "Run it again",
+    ),
     "no login of a person": (
         lambda: ConnectorLoginRequiredError(_SECRET),
-        422,
+        424,
         "connector_login_required",
         "Give the caller a login",
     ),
     "target changed meanwhile": (
         lambda: SshTargetChangedError("box"),
-        422,
+        424,
         "target_changed",
         "Run it again",
     ),
     "setting not supported": (
         lambda: NotImplementedError(_SECRET),
-        422,
+        424,
         "connector_unsupported",
         "auth_model",
     ),
@@ -314,13 +366,19 @@ _CASES: dict[str, tuple[Callable[[], Exception], int, str, str]] = {
         "connector_error",
         "HTTP status 500",
     ),
+    "a sentence the connector wrote itself": (
+        lambda: UnsafePathSegmentError("dot_segment"),
+        502,
+        "connector_error",
+        "a URL path part is not safe to send",
+    ),
     "answer in the wrong shape": (
         lambda: ValueError(f"expected a list, got {_SECRET}"),
         502,
         "connector_error",
         "ValueError",
     ),
-    "empty error": (lambda: RuntimeError(), 502, "connector_error", "RuntimeError"),
+    "empty error": (RuntimeError, 502, "connector_error", "RuntimeError"),
 }
 
 
@@ -373,6 +431,7 @@ def test_console_shows_what_to_fix(case: str) -> None:
 
     assert response.status_code == status, response.text
     assert response.headers["content-type"].startswith("text/html")
+    assert response.headers["x-meho-fragment"] == "refresh-error"
     assert 'data-test="refresh-failed"' in response.text
     assert f'data-error-code="{code}"' in response.text
     assert word in html.unescape(response.text)
@@ -449,7 +508,7 @@ def test_an_agent_does_not_see_the_text_of_a_credential_error() -> None:
 
     response = _rest_refresh("box", sub=_AGENT, kind="agent")
 
-    assert response.status_code == 422, response.text
+    assert response.status_code == 424, response.text
     assert response.json()["detail"]["error"] == "target_credentials_unreadable"
     assert _REF not in response.text
 
@@ -518,6 +577,47 @@ def test_a_failure_of_mehos_own_database_is_not_blamed_on_the_target() -> None:
         _rest_refresh("box", sub=_PERSON, kind=None)
 
 
+def _unreadable_block_list() -> Exception:
+    return PrincipalBlockedStepError(unavailable=True)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _unreadable_block_list,
+        PrincipalBlockUnavailableError,
+        lambda: _raised_from(RuntimeError(_SECRET), _unreadable_block_list()),
+    ],
+    ids=["a step", "the check", "behind a connector error"],
+)
+def test_an_unreadable_block_list_is_never_a_blocked_login(
+    error: Callable[[], Exception],
+) -> None:
+    """The app answers this type with 503 ``principal_block_check_unavailable``."""
+    asyncio.run(_register_target("box"))
+    _FailingConnector.error = error
+
+    with pytest.raises(PrincipalBlockUnavailableError):
+        _rest_refresh("box", sub=_PERSON, kind=None)
+
+    assert asyncio.run(_graph()) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_unreadable_block_list(), HTTPException(503, detail="made up")],
+    ids=["block list", "an answer MEHO chose"],
+)
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_a_failure_of_mehos_own_gets_no_answer(error: Exception, wrapped: bool) -> None:
+    target = await _register_target("box")
+    raised = _raised_from(RuntimeError(_SECRET), error) if wrapped else error
+    raised.add_note(DISCOVERY_FAILED_NOTE)
+    operator = _operator(_PERSON, PrincipalKind.USER)
+
+    assert await refresh_failure(raised, target=target, operator=operator) is None
+
+
 async def test_an_error_from_outside_the_read_gets_no_answer() -> None:
     target = await _register_target("box")
     operator = _operator(_PERSON, PrincipalKind.USER)
@@ -555,20 +655,76 @@ async def test_an_old_ca_pin_is_named_as_the_reason(presented: dict[str, str] | 
     assert _SECRET not in str(failure) and "made-up-pin" not in str(failure)
 
 
-async def test_a_bad_certificate_of_another_host_names_that_host() -> None:
+class _HttpsConnector(HttpConnector):
+    """A connector as the real ones are, which signs in at ``login_url`` first."""
+
+    product = _PRODUCT
+    names_its_logins = True
+    login_url: ClassVar[str] = ""
+
+    async def auth_headers(self, target: Any, operator: Any) -> dict[str, str]:
+        return {}
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> Any:
+        raise NotImplementedError
+
+    async def probe(self, target: Any) -> Any:
+        raise NotImplementedError
+
+    async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> Any:
+        raise NotImplementedError
+
+    async def discover_topology(self, target: Any, *, operator: Any = None) -> TopologyHints:
+        await self._get_json(target, type(self).login_url, operator=operator)
+        raise AssertionError("the certificate check passed")
+
+
+@pytest.mark.parametrize("host", ["login.example.test", "box.example.test"])
+async def test_a_bad_certificate_names_the_host_that_showed_it(
+    host: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real handshake: a sign-in host is not blamed on the settings of the target."""
+
+    async def _public(host: str, port: int | None = None) -> None:
+        del host, port
+
+    monkeypatch.setattr(http_adapter, "_pin_target_addresses", lambda *_a, **_k: ["127.0.0.1"])
+    monkeypatch.setattr(http_adapter, "assert_public_destination_async", _public)
+    monkeypatch.setattr(HttpConnector._request_json.retry, "wait", wait_none())
+    server = await asyncio.start_server(
+        lambda _reader, writer: writer.close(),
+        "127.0.0.1",
+        0,
+        ssl=_server_context(_make_ca("meho-test-unknown-ca"), host, tmp_path),
+    )
+    port = server.sockets[0].getsockname()[1]
     target = await _register_target("box")
-    other = OtherOrigin(host="login.example.test", port=8443, same_host=False)
-    with patch(
-        "meho_backplane.operations._dispatch.http_errors.other_host_of_failure", return_value=other
-    ):
-        failure = await refresh_failure(
-            _certificate_error_of_the_read(),
-            target=target,
-            operator=_operator(_PERSON, PrincipalKind.USER),
-        )
+    own = host == target.host
+    target.port = port if own else 443
+    operator = _operator(_PERSON, PrincipalKind.USER)
+    monkeypatch.setattr(_HttpsConnector, "login_url", f"https://{host}:{port}/token")
+    reset_connector_instance_cache()
+    try:
+        with (
+            patch(
+                "meho_backplane.topology.refresh.resolve_connector", return_value=_HttpsConnector
+            ),
+            patch(
+                "meho_backplane.topology.refresh_errors.resolve_connector",
+                return_value=_HttpsConnector,
+            ),
+        ):
+            with pytest.raises(httpx.ConnectError) as caught:
+                await refresh_target_topology(target, operator)
+            failure = await refresh_failure(caught.value, target=target, operator=operator)
+    finally:
+        await get_or_create_connector_instance(_HttpsConnector).aclose()
+        reset_connector_instance_cache()
+        server.close()
+        await server.wait_closed()
 
     assert failure is not None
-    assert failure.error == "connector_tls_verify_failed"
-    assert "login.example.test" in failure.message
-    assert "tls_ca_pin" not in failure.message
-    assert _SECRET not in str(failure)
+    assert (failure.status_code, failure.error) == (502, "connector_tls_verify_failed")
+    assert failure.extras["host"] == host
+    assert host in failure.message
+    assert ("tls_ca_pin" in failure.message) is own

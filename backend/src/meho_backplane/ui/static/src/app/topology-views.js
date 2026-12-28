@@ -62,7 +62,11 @@
     const { target, xhr } = event.detail;
     if (!target) return;
     const nodeGone = target.id === "node-drawer" && xhr.status === 404;
-    const refreshFailed = target.id === "topology-refresh-result" && xhr.status >= 400;
+    // Only the route's own fragment has this header. The error page of a proxy
+    // in front of MEHO, or of a session that ended, does not belong there.
+    const refreshFailed =
+      target.id === "topology-refresh-result" &&
+      xhr.getResponseHeader("X-MEHO-Fragment") === "refresh-error";
     if (!nodeGone && !refreshFailed) return;
     if (!(xhr.getResponseHeader("Content-Type") || "").startsWith("text/html")) return;
     event.detail.shouldSwap = true;

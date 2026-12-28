@@ -62,6 +62,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.connectors.resolver import resolve_connector
@@ -89,7 +90,7 @@ from meho_backplane.topology.history import (
 )
 from meho_backplane.topology.identity_mode import read_identity_mode, scope_for_discovered_node
 from meho_backplane.topology.refresh_dns import keep_skipped_zone_records
-from meho_backplane.topology.refresh_errors import DISCOVERY_FAILED_NOTE
+from meho_backplane.topology.refresh_errors import DISCOVERY_FAILED_NOTE, block_list_unreadable
 
 __all__ = ["RefreshResult", "refresh_target_topology"]
 
@@ -1433,7 +1434,9 @@ async def refresh_target_topology(
             let it refresh *target* at once, or a service login and
             *target* is outside its read scope. MEHO checks this first,
             so the connector is not called.
-        Exception: any error of the connector while it reads *target*, with
+        PrincipalBlockUnavailableError: MEHO could not read its block list
+            while the connector read *target*.
+        Exception: any other error of the connector while it reads *target*, with
             its own type and :data:`DISCOVERY_FAILED_NOTE`. The callers turn
             it into an answer with
             :func:`~meho_backplane.topology.refresh_errors.refresh_failure`.
@@ -1466,6 +1469,9 @@ async def refresh_target_topology(
                 connector = get_or_create_connector_instance(connector_cls)
                 hints = await _invoke_discover_topology(connector, target, operator)
         except Exception as exc:
+            if block_list_unreadable(exc):
+                # MEHO's own failure. The app answers this type with a 503.
+                raise PrincipalBlockUnavailableError() from exc
             # The error keeps its type; the note says that the read of the
             # target raised it, not the reconcile below.
             exc.add_note(DISCOVERY_FAILED_NOTE)

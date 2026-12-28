@@ -152,6 +152,9 @@ _BULK_MAX_BYTES = 256 * 1024
 #: widening of :class:`GraphEdgeKind` lands in the hint list for free).
 _EDGE_KIND_OPTIONS = [k.value for k in GraphEdgeKind]
 
+#: Marks an error answer that ``topology-views.js`` may show under **Refresh**.
+_REFRESH_ERROR_HEADERS = {"X-MEHO-Fragment": "refresh-error"}
+
 
 # ---------------------------------------------------------------------------
 # Module-level Depends closures (ruff B008 guard)
@@ -486,6 +489,7 @@ async def _refresh(
                 "topology/_refresh_failed.html",
                 {"failure": failure, "target_name": target_name},
                 status_code=failure.status_code,
+                headers=_REFRESH_ERROR_HEADERS,
             )
 
     _log.info(
@@ -534,6 +538,7 @@ def _render_refresh_not_found(
             "is_ambiguous": status_code == 409,
         },
         status_code=status_code,
+        headers=_REFRESH_ERROR_HEADERS,
     )
 
 

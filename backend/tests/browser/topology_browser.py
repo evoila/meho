@@ -537,3 +537,28 @@ def test_a_refresh_that_failed_says_what_to_fix(
         assert not too_low(page_text(page))
         # The failed answer itself is the only problem the browser saw.
         assert console.problems == [f"HTTP 502: {base_url}/ui/topology/refresh/site-01"]
+
+
+@pytest.mark.parametrize("status", [401, 502, 504])
+def test_an_error_page_that_is_not_the_answer_of_the_refresh_is_not_shown(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], status: int
+) -> None:
+    """A proxy in front of MEHO, or a session that ended, answers with a whole page."""
+    page_of_a_proxy = "<!doctype html><html><body><h1>Made-up proxy page</h1></body></html>"
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = console.page
+        page.route(
+            "**/ui/topology/refresh/*",
+            lambda route: route.fulfill(
+                status=status, content_type="text/html", body=page_of_a_proxy
+            ),
+        )
+        console.open("/ui/topology?view=table&q=site-01")
+        page.get_by_text("site-01", exact=True).first.click()
+        drawer = page.locator("#node-drawer")
+        with page.expect_response("**/ui/topology/refresh/*"):
+            drawer.locator("[data-test=refresh-target]").click()
+
+        expect(drawer.locator("[data-test=refresh-target]")).to_be_enabled()
+        expect(page.locator("#topology-refresh-result")).to_be_empty()
+        expect(page.get_by_text("Made-up proxy page")).to_have_count(0)

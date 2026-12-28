@@ -448,7 +448,7 @@ _REFRESH_FAILED_SCHEMA: Final[dict[str, Any]] = {
 }
 
 
-#: OpenAPI 409, 422 and 502 declarations for the ``refresh`` route (#2092).
+#: OpenAPI 409, 422, 424 and 502 declarations for the ``refresh`` route (#2092).
 #: :func:`~meho_backplane.topology.refresh_errors.refresh_failure` builds the
 #: answers; they are declared here so the generated CLI / SDK pick up the
 #: error envelopes.
@@ -501,9 +501,39 @@ _REFRESH_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     },
     422: {
         "description": (
-            "A setting of the target, its secret, or its ``product`` (no "
-            "connector supports it) stops the refresh. ``message`` says what "
-            "to fix. The graph stays as it was."
+            "No registered connector advertises support for the "
+            "target's ``product`` (e.g. a legacy pre-standardization "
+            "product slug such as ``kubernetes`` instead of ``k8s``), "
+            "so there is nothing to discover topology with."
+        ),
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "detail": {
+                            "type": "object",
+                            "properties": {
+                                "error": {
+                                    "type": "string",
+                                    "enum": ["no_matching_connector"],
+                                },
+                                "product": {"type": "string"},
+                                "message": {"type": "string"},
+                            },
+                            "required": ["error", "product", "message"],
+                        },
+                    },
+                    "required": ["detail"],
+                },
+            },
+        },
+    },
+    424: {
+        "description": (
+            "A setting of the target, its secret, or the login of the caller "
+            "stops the read of the target. ``message`` says what to fix. The "
+            "graph stays as it was."
         ),
         "content": {"application/json": {"schema": _REFRESH_FAILED_SCHEMA}},
     },
@@ -730,9 +760,10 @@ async def refresh(
 
     A refresh that cannot read the target answers with ``detail.error`` (a
     stable code) and ``detail.message`` (what to fix), never with a bare 500
-    (#2092). 422: a setting of the target or its secret stops the read, or no
-    connector supports its ``product``. 409 ``ambiguous_connector``: more than
-    one connector fits; ``candidates`` lists them. 502: the target or the
+    (#2092). 422 ``no_matching_connector``: no connector supports its
+    ``product``. 409 ``ambiguous_connector``: more than one connector fits;
+    ``candidates`` lists them. 424: a setting of the target, its secret or the
+    login of the caller stops the read. 502: the target or the
     secret store refused MEHO, did not answer, showed a certificate MEHO does
     not trust, or gave an answer MEHO cannot use. In each case the graph stays
     as it was. The text never holds a secret or an answer of the target.

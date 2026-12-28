@@ -174,6 +174,9 @@ Goal G10 (Operator web UI, [#336](https://github.com/evoila/meho/issues/336)) sh
 > the detail drawer. No page may use React: the owner turned React Flow down on
 > 2026-12-24. Until the new map is live, Cytoscape.js stays. See
 > [2026-12-22-topology-canvas-island.md](2026-12-22-topology-canvas-island.md).
+>
+> **Note (2026-12-27):** the new map is live at `/ui/topology/estate`, and Cytoscape.js
+> is gone. Where decisions #9 and #10 name it below, that is the record as first written.
 
 - **HTMX 2** for partial-page swaps over the wire. GA Jun 2024; 2.x supported in perpetuity per [htmx.org/posts/2024-06-17-htmx-2-0-0-is-released](https://htmx.org/posts/2024-06-17-htmx-2-0-0-is-released/). Operator-driven actions (e.g., `meho vsphere vm.list`) render a Jinja2 template fragment that HTMX swaps into the page; no full-page reload.
 - **Jinja2** for HTML templates — already FastAPI's recommended templating. One template tree per surface (broadcast feed, topology, KB search, memory, audit, connectors).

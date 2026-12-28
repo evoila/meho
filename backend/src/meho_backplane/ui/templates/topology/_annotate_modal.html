@@ -10,8 +10,7 @@
   The form posts ``hx-post="/ui/topology/edges"`` carrying the CSRF
   double-submit token on its OWN ``hx-headers`` (HTMX does not inherit
   ``hx-headers`` to children -- the element issuing the request must carry
-  it). On success the response swaps in the created-edge fragment + fires an
-  ``HX-Trigger`` the graph view listens for; on a recoverable error this
+  it). On success the response swaps in the created-edge fragment; on a recoverable error this
   modal re-renders with the typed banner (and, for an ambiguous node, the
   candidate ``kinds``).
 

@@ -14,6 +14,8 @@ After the [benchmark](../codebase/topology-canvas-benchmark.md#go-or-no-go) the 
 
 Why: plain is faster and smaller, and it needs no second user interface library. The price: moving, zooming and touch are our own code.
 
+**Done on 2026-12-27.** The new map is at `/ui/topology/estate`. Cytoscape.js, its layout files and the old map at `/ui/topology?view=graph` are gone. That address now leads to the new map ([details](../codebase/ui.md#old-graph-addresses-uitopologyviewgraph)).
+
 **This section wins over the text below it.** The rest is the record as first written, with React Flow. Read it like this:
 
 | Below | Now |

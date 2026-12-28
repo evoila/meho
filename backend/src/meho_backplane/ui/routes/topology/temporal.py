@@ -4,9 +4,9 @@
 """Temporal **read** views for the topology console (in-process BFF).
 
 Initiative #1941 (G10.17 Topology console), Task #1955 (T3). The read-only
-topology surface ships the inventory table, the Cytoscape graph, the node
-drawer, and the dependents / dependencies closure overlays (#880 / #881 /
-#882) — but the *temporal* trio (per-resource history, the tenant-wide
+topology surface ships the inventory table, the estate map with its focused
+views, and the node drawer — but the *temporal* trio (per-resource history,
+the tenant-wide
 change feed, and a point-in-time diff) has no non-graph presentation. Those
 three verbs exist only on the CLI (``meho topology history`` / ``timeline``
 / ``diff``) and the Bearer REST API (``GET /api/v1/topology/{timeline,

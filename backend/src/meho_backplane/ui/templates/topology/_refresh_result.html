@@ -11,9 +11,7 @@
   this fragment swaps in.
 
   Renders all SIX disjoint reconcile counts — added/updated/removed for both
-  nodes and edges — plus ``duration_ms``. When the reconcile changed the
-  graph the POST response also carries ``HX-Trigger:
-  meho:topology-edge-changed`` so an open graph view re-pulls.
+  nodes and edges — plus ``duration_ms``.
 
   When the result carries ``no_populator_for_product`` (#2093 / #2210) a
   warning callout names the coverage gap — the target's product ships no

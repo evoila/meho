@@ -20,11 +20,8 @@ shows:
   populated for ``target``-kind nodes -- inner graph nodes carry
   no target id and therefore have no audit-trail surface). Filtered
   by ``tenant_id`` and ordered ``occurred_at DESC``.
-* **"Show dependents" link** -- an ``hx-get`` to the future T3
-  graph-view route. The link is rendered today (so the URL contract
-  surfaces to operators as soon as T1 ships); T3 (#882) wires the
-  handler. The link does not navigate yet -- it carries the URL the
-  graph view will accept.
+* **Links to the focused views** -- impact, root cause and path on the
+  estate page, starting at this node.
 
 A node of a target the caller may not see gets the same 404 as an id that
 never existed, and the drawer of a visible node names no hidden one: not in
@@ -116,10 +113,8 @@ class _EdgeRow:
 _RECENT_OPS_LIMIT = 10
 
 #: Edge-listing per-direction cap. The drawer shows the immediate
-#: neighbours, not the full closure (the graph view in T2 visualises
-#: the closure). 50 per direction is a sensible eyeball-scan bound;
-#: operators with denser graphs reach for the dependents / path
-#: query overlays T3 ships.
+#: neighbours, not the full closure (the focused views of the estate page
+#: show the closure). 50 per direction is a sensible eyeball-scan bound.
 _EDGE_LIMIT = 50
 
 
@@ -319,7 +314,7 @@ def format_structured_props(properties: dict[str, object] | None) -> list[tuple[
     return rows
 
 
-#: The filters of the table and graph views, with their longest value there.
+#: The filters of the table and the estate map, with their longest value there.
 _PAGE_FILTERS: Final = {"kind": 64, "q": 256, "drift": 64}
 
 
@@ -328,7 +323,7 @@ def _page_filters(request: Request) -> dict[str, str]:
 
     HTMX sends the address of that page with each request. A link in the
     drawer carries the filters on, so that a person who comes back to the
-    whole graph or the table finds the same view.
+    whole estate or the table finds the same view.
     """
     try:
         page = urlsplit(request.headers.get("hx-current-url", ""))
@@ -367,7 +362,7 @@ def _build_drawer_context(
 ) -> dict[str, object]:
     """Assemble the Jinja2 context dict the drawer template renders.
 
-    Both links name the node by its id too: two targets can each have a node
+    The links name the node by its id: two targets can each have a node
     with the same kind and name.
     """
     filters = page_filters or {}
@@ -393,13 +388,6 @@ def _build_drawer_context(
         "is_tenant_admin": is_tenant_admin,
         "csrf_token": csrf_token,
         "annotate_modal_href": "/ui/topology/edges/annotate",
-        "dependents_href": (
-            f"/ui/topology?view=graph"
-            f"&from={quote(node.name, safe='')}"
-            f"&from_kind={quote(node.kind, safe='')}"
-            f"&from_id={node.id}"
-            f"&{urlencode({**filters, **selection}, quote_via=quote)}"
-        ),
         "history_href": (
             f"/ui/topology/history/{quote(node.name, safe='')}"
             f"?kind={quote(node.kind, safe='')}"

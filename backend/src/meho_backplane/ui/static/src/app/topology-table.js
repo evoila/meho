@@ -4,7 +4,7 @@
 // The selected node of the topology table (topology/table.html).
 //
 // "View" selects a node: its id goes into the address as ``?selected=``, so a
-// reload, a shared link and the other two views keep it. When the page opens
+// reload, a shared link and the estate map keep it. When the page opens
 // with a selected node, its row (``data-selected="true"``, set by the server)
 // scrolls into view and its details open. No row: the node is gone or belongs
 // to another tenant, and the table says that it was not found.

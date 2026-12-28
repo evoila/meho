@@ -1,87 +1,42 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``GET /ui/topology`` -- the tenant topology tabular + graph surface.
+"""``GET /ui/topology`` -- the tenant topology as a table.
 
-Initiative #342 (G10.5 Topology UI), Task #880 (G10.5-T1) shipped the
-tabular view; Task #881 (G10.5-T2) layered the Cytoscape graph view on
-top of the same path via the ``?view=graph`` branch.
+One handler gives two answers:
 
-Three response shapes share one handler:
+* **Full page** -- a normal browser navigation returns the full
+  ``topology/table.html`` page (extends ``base.html``; top bar, sidebar,
+  filter bar, sort headers, table body, and the empty ``#node-drawer``
+  slot the per-node drawer swaps into).
 
-* **Tabular full page** (``?view=table`` or unset) -- a normal browser
-  navigation returns the full ``topology/table.html`` page (extends
-  ``base.html``; top bar, sidebar, filter bar, sort headers, table
-  body, and the empty ``#node-drawer`` slot the per-node drawer
-  swaps into).
+* **HTMX fragment** (``HX-Request: true``) -- a sort / filter swap
+  returns the ``topology/_table_rows.html`` partial swapped into the
+  existing table without a full-page reload.
 
-* **Tabular HTMX fragment** (``?view=table`` or unset with
-  ``HX-Request: true``) -- a sort / filter swap returns the
-  ``topology/_table_rows.html`` partial swapped into the existing
-  table without a full-page reload.
+The map of the same nodes is the estate page
+(:mod:`~meho_backplane.ui.routes.topology.estate`). ``?view=graph`` is the
+address of an older map that is gone. It leads to the estate page, see
+:mod:`~meho_backplane.ui.routes.topology.old_graph`. Only that address reads
+``from``, ``to`` and the parameters that go with them, and there
+``direction`` can be ``dependents`` or ``dependencies``.
 
-* **Graph full page** (``?view=graph``) -- returns the
-  ``topology/graph.html`` page with a server-rendered Cytoscape.js
-  island; elements + cross-link selection ride into the page as a
-  ``<script type="application/json">`` data island the init script
-  reads on load. The graph view does not have an HTMX-fragment
-  variant: layout switches happen client-side via
-  ``cy.layout({name}).run()``; filter / kind changes round-trip to
-  the server (full-page reload) so the URL captures the active mode
-  for copy/paste.
-
-Tenant scoping is non-overrideable. Every call to
-:func:`meho_backplane.topology.query.list_nodes` (table) and the
-graph-route's edge-and-node fetch passes ``operator.tenant_id`` from
-the session-bound :class:`UISessionContext`; no query parameter or
-body field carries a tenant id. Another tenant's node never renders
--- the acceptance criterion is enforced at the substrate layer (the
-listing SQL's first ``WHERE`` clause), not the template.
+Tenant scoping is non-overrideable. :func:`meho_backplane.topology.query.list_nodes`
+gets ``operator.tenant_id`` from the session-bound :class:`UISessionContext`;
+no query parameter or body field carries a tenant id. Another tenant's node
+never renders -- the acceptance criterion is enforced at the substrate layer
+(the listing SQL's first ``WHERE`` clause), not the template.
 
 Inside the tenant a caller sees only the nodes of the targets it may
 see: the bound target view and the read scope of a service login both
 count (:mod:`meho_backplane.topology.visibility`). A hidden node is not
-in a row, not in a "Children" count and not found by ``q``. The old graph
-walks the graph by name and does not know these limits, so a caller that
-has one is sent to the estate page, which does. When the view, the scope
-or the nodes cannot be read, the answer is 503, never an empty table.
+in a row, not in a "Children" count and not found by ``q``. When the view,
+the scope or the nodes cannot be read, the answer is 503, never an empty
+table.
 
 Sort column + direction defaults are the ``name`` column ascending
--- a stable, human-meaningful order. ``view=graph`` switches to the
-Cytoscape view; ``view=table`` (or unset) keeps the tabular surface.
-``selected`` (a UUID) cross-links between the two: a graph node's
-tap arrives at ``?view=table&selected=<id>`` (the row scrolls into
-view + highlights) and vice versa.
-
-T3 (#882) URL contract::
-
-    GET /ui/topology
-        [?view=table|graph
-         &sort=...&direction=...
-         &kind=...&q=...
-         &selected=<uuid>
-         # G10.5-T3 graph overlays (view=graph only):
-         &from=<name>[&from_kind=<kind>][&from_id=<uuid>][&depth=N]
-         [&direction=dependents|dependencies]
-         &from=A&to=B[&from_kind=...&to_kind=...&max_hops=N]]
-
-``direction`` is dual-purpose by branch:
-
-* **Table branch** (default) -- the sort direction: ``asc`` (default)
-  or ``desc``. Out-of-range -> 422.
-* **Graph branch** with ``?from=<name>&to=`` unset -- the overlay
-  direction: ``dependents`` (default) or ``dependencies``. Out-of-
-  range silently defaults so a graph<->table toggle preserving
-  ``direction=asc`` does not 422 on the graph side.
-* **Graph branch** with ``?from=A&to=B`` -- ignored (a path has no
-  direction).
-* **Graph branch** with ``?from=`` unset -- ignored (the full-
-  inventory view has no direction).
-
-The dual-purpose contract keeps the URL surface aligned with the
-issue #882 spec (``?direction=dependencies``) without forcing the
-table-sort and graph-overlay senses into separate params, which
-would have widened the OpenAPI footprint with no operator benefit.
+-- a stable, human-meaningful order. ``?selected=<id>`` marks one node: its
+row scrolls into view and its details open.
 """
 
 from __future__ import annotations
@@ -91,25 +46,20 @@ from enum import StrEnum
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse
 from pydantic import StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS
-from meho_backplane.no_store import NO_STORE_HEADERS, set_no_store
+from meho_backplane.no_store import set_no_store
+from meho_backplane.topology.focus_path import MAX_PATH_HOPS
 from meho_backplane.topology.query import TopologyNodeListEntry, list_nodes
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.query_filters import EMPTY_STR_TO_NONE
 from meho_backplane.ui.routes.connectors.operator import resolve_role_probe
-from meho_backplane.ui.routes.topology.graph import OverlayDirection, render_graph
-from meho_backplane.ui.routes.topology.queries import (
-    DEFAULT_OVERLAY_DEPTH,
-    DEFAULT_PATH_MAX_HOPS,
-    MAX_OVERLAY_DEPTH,
-    MAX_PATH_MAX_HOPS,
-)
+from meho_backplane.ui.routes.topology.old_graph import OldGraphAddress, leave_old_graph
 from meho_backplane.ui.routes.topology.read_access import UNREADABLE, nodes_seen_by, unavailable
 from meho_backplane.ui.templating import get_templates
 
@@ -117,14 +67,10 @@ __all__ = ["build_table_router"]
 
 
 class _ViewMode(StrEnum):
-    """Closed enum of view modes exposed on ``GET /ui/topology``.
+    """What ``GET /ui/topology`` can be asked for.
 
-    ``table`` is the default (T1 / #880); ``graph`` switches to the
-    Cytoscape.js surface (T2 / #881). The enum's ``str`` mixin keeps
-    template URL building stable -- ``str(_ViewMode.GRAPH)`` is
-    ``"graph"`` (not ``"_ViewMode.GRAPH"``). An out-of-range value
-    fails Pydantic validation (422) at the HTTP boundary so the route
-    body never sees an unknown mode.
+    ``table`` is the page. ``graph`` is the address of the old graph, which
+    leads to the estate map. Any other value is refused with 422.
     """
 
     TABLE = "table"
@@ -164,8 +110,8 @@ class _SortDirection(StrEnum):
 _LIMIT_DEFAULT: Final[int] = 50
 _LIMIT_MAX: Final[int] = 500
 
-#: Where a caller that may not see every node goes instead of the old graph.
-_ESTATE_PATH: Final[str] = "/ui/topology/estate"
+#: The largest ``depth`` that an address of the old graph can have.
+_OLD_DEPTH_MAX: Final[int] = 16
 
 
 def _is_htmx_request(request: Request) -> bool:
@@ -211,7 +157,7 @@ async def _render_table(
     session_ctx: UISessionContext = Depends(require_ui_operator),
     db_session: AsyncSession = Depends(get_raw_session),
 ) -> HTMLResponse:
-    """Render ``GET /ui/topology[?view=table]``.
+    """Render the table.
 
     Pulls the nodes the caller may see via :func:`list_nodes` and renders
     either the full page (browser nav) or the table-body fragment
@@ -224,8 +170,8 @@ async def _render_table(
     the page and the fragment receive the same context shape so the
     template fragments stay interchangeable.
 
-    ``selected_id`` is the cross-link payload from the graph view's
-    node tap: when present, the matching row is marked with
+    ``selected_id`` is the node that was selected on the estate map: when
+    present, the matching row is marked with
     ``data-selected="true"`` so a small script can scroll it into view
     and open its details. A selected node that the filter or the limit
     leaves out comes first, in a row that says so: a person who comes from
@@ -295,8 +241,7 @@ async def _render_table(
         "bulk_import_href": "/ui/topology/edges/bulk",
         "next_direction_for": _next_direction_factory(sort, direction),
         "node_kind_options": _node_kind_options(),
-        # ``selected_id`` is the cross-link payload from the graph
-        # surface ("show in table" / a Cytoscape node tap). The empty
+        # ``selected_id`` is the node selected on the estate map. The empty
         # string represents "no selection" so Jinja's ``StrictUndefined``
         # env does not raise on a missing-key read in the template.
         "selected_id": str(selected_id) if selected_id is not None else "",
@@ -310,13 +255,6 @@ async def _render_table(
     # populate ``X-CSRF-Token`` on the outbound request.
     set_csrf_cookie(response, csrf_token)
     return set_no_store(response)
-
-
-def _to_estate(request: Request) -> Response:
-    """Send the browser to the estate page, also from an open graph page that polls."""
-    if _is_htmx_request(request):
-        return Response(status_code=204, headers={**NO_STORE_HEADERS, "HX-Redirect": _ESTATE_PATH})
-    return RedirectResponse(_ESTATE_PATH, status_code=303, headers=NO_STORE_HEADERS)
 
 
 def _next_direction_factory(
@@ -372,75 +310,11 @@ _require_ui_operator_dep = Depends(require_ui_operator)
 _get_raw_session_dep = Depends(get_raw_session)
 
 
-def _resolve_overlay_direction(
-    *,
-    direction: str,
-    from_: str | None,
-    to: str | None,
-) -> OverlayDirection | None:
-    """Decide whether ``direction`` carries an overlay sense on the graph branch.
-
-    Returns the parsed :class:`OverlayDirection` when the dependents/
-    dependencies overlay is active (``from`` set, ``to`` unset) and
-    ``direction`` parses as one of the enum members. Returns ``None``
-    otherwise -- the route's default (dependents) applies. An
-    out-of-range value on the graph branch is a silent default (rather
-    than 422) so the same ``direction=asc`` value can ride through the
-    URL when an operator toggles between table and graph without
-    breaking the "preserve filters" contract documented in #881.
-    """
-    if from_ is None or to is not None:
-        return None
-    try:
-        return OverlayDirection(direction)
-    except ValueError:
-        return None
-
-
-def _resolve_overlay_depth(
-    *,
-    depth: int | None,
-    from_: str | None,
-    to: str | None,
-) -> int | None:
-    """Pick the effective ``depth`` for the active branch.
-
-    Active overlay (``from`` set, ``to`` unset) -> ``depth`` if
-    supplied, else :data:`DEFAULT_OVERLAY_DEPTH`. Inactive branches
-    (full inventory, path overlay) -> ``None`` (depth does not
-    apply).
-    """
-    if depth is not None:
-        return depth
-    if from_ is not None and to is None:
-        return DEFAULT_OVERLAY_DEPTH
-    return None
-
-
-def _resolve_path_max_hops(
-    *,
-    max_hops: int | None,
-    from_: str | None,
-    to: str | None,
-) -> int | None:
-    """Pick the effective ``max_hops`` for the path overlay.
-
-    Path overlay (both ``from`` + ``to`` set) -> ``max_hops`` if
-    supplied, else :data:`DEFAULT_PATH_MAX_HOPS`. Other branches ->
-    ``None``.
-    """
-    if max_hops is not None:
-        return max_hops
-    if from_ is not None and to is not None:
-        return DEFAULT_PATH_MAX_HOPS
-    return None
-
-
 def _validate_sort_direction(direction: str) -> _SortDirection:
-    """Parse ``direction`` against the table-branch sort enum.
+    """Parse ``direction`` as the sort direction of the table.
 
     Out-of-range -> :class:`HTTPException` 422 with a structured
-    diagnostic. Same posture as the pre-T3 Pydantic enum validator.
+    diagnostic.
     """
     try:
         return _SortDirection(direction)
@@ -456,38 +330,25 @@ def _validate_sort_direction(direction: str) -> _SortDirection:
 def build_table_router() -> APIRouter:
     """Construct the topology-table :class:`APIRouter`.
 
-    Registers the single ``GET /ui/topology`` route that serves the
-    full page, the HTMX table fragment, and the Cytoscape graph
-    surface from one handler -- branching on ``?view=``. The route
-    name (``ui_topology_table``) is referenced by ``url_for`` in the
-    chassis sidebar template -- a future rename here must update the
-    sidebar in lockstep.
+    Registers the single ``GET /ui/topology`` route: the full page, the
+    HTMX table fragment, and the redirect of the old graph address
+    (``?view=graph``).
     """
     router = APIRouter(tags=["ui-topology"])
 
     async def _handler(
         request: Request,
         sort: _SortColumn = Query(default=_SortColumn.NAME),
-        # ``direction`` is dual-purpose: the table branch consumes
-        # ``asc``/``desc`` (sort order, validated again by
-        # ``_validate_sort_direction``); the graph overlay branch
-        # consumes ``dependents``/``dependencies`` (traversal
-        # direction, validated by ``_resolve_overlay_direction``).
-        # The OpenAPI ``pattern`` constrains the union of accepted
-        # values so the generated CLI client + downstream contract
-        # consumers see the real vocabulary rather than a free-form
-        # ``string``. Out-of-union values 422 at the HTTP boundary --
-        # ``asc``/``desc`` still ride through cleanly when the
-        # operator toggles between table and graph views (the
-        # "preserve filters" contract documented in #881).
+        # The table takes ``asc`` / ``desc`` (checked again by
+        # ``_validate_sort_direction``). The other two values are in
+        # addresses of the old graph only.
         direction: str = Query(
             default=_SortDirection.ASC.value,
             max_length=32,
             pattern=r"^(asc|desc|dependents|dependencies)$",
             description=(
-                "Dual-purpose: ``asc`` / ``desc`` on the table branch "
-                "(``view=table``), ``dependents`` / ``dependencies`` on "
-                "the graph overlay branch (``view=graph&from=<name>``)."
+                "``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` "
+                "are for old links with ``view=graph&from=<name>`` only."
             ),
         ),
         # ``kind`` / ``q`` coerce ``"" -> None`` so the filter bar's
@@ -511,13 +372,13 @@ def build_table_router() -> APIRouter:
             Query(),
         ] = None,
         limit: int = Query(default=_LIMIT_DEFAULT, ge=1, le=_LIMIT_MAX),
-        view: _ViewMode = Query(default=_ViewMode.TABLE),
+        view: _ViewMode = Query(
+            default=_ViewMode.TABLE,
+            description="``graph`` is an old address. It leads to ``/ui/topology/estate``.",
+        ),
         selected: uuid.UUID | None = Query(default=None),
-        # G10.5-T3 (#882) overlay query params. ``from`` / ``to`` are
-        # reserved Python keywords so they ride as ``alias=`` on the
-        # FastAPI Query so the URL contract reads ``?from=&to=`` and
-        # the Python signature stays clean (a bare ``from`` would be
-        # a Python parse error).
+        # From here on only for addresses of the old graph. ``from`` is a
+        # Python keyword, so it needs an ``alias=``.
         from_: str | None = Query(default=None, alias="from", max_length=256),
         from_kind: str | None = Query(default=None, max_length=64),
         from_id: uuid.UUID | None = Query(
@@ -526,41 +387,29 @@ def build_table_router() -> APIRouter:
         ),
         to: str | None = Query(default=None, max_length=256),
         to_kind: str | None = Query(default=None, max_length=64),
-        depth: int | None = Query(default=None, ge=1, le=MAX_OVERLAY_DEPTH),
-        max_hops: int | None = Query(default=None, ge=1, le=MAX_PATH_MAX_HOPS),
+        depth: int | None = Query(default=None, ge=1, le=_OLD_DEPTH_MAX),
+        max_hops: int | None = Query(default=None, ge=1, le=MAX_PATH_HOPS),
         drift: str | None = Query(default=None, max_length=64),
         session_ctx: UISessionContext = _require_ui_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
     ) -> Response:
-        """Serve the topology UI, branching on ``?view=``. See module
-        docstring for the URL contract + dual-purpose ``direction``
-        semantics (table sort vs graph overlay).
-        """
+        """The nodes of the tenant as a table. An old ``view=graph`` link opens the estate map."""
         if view == _ViewMode.GRAPH:
-            try:
-                visibility = await nodes_seen_by(session_ctx)
-                if visibility.hides_nodes:
-                    return _to_estate(request)
-                return await render_graph(
-                    request,
-                    session_ctx=session_ctx,
-                    db_session=db_session,
-                    visibility=visibility,
-                    kind=kind,
-                    name_contains=q,
-                    selected_id=selected,
-                    from_name=from_,
-                    from_kind=from_kind,
-                    from_id=from_id,
-                    to_name=to,
-                    to_kind=to_kind,
-                    direction=_resolve_overlay_direction(direction=direction, from_=from_, to=to),
-                    depth=_resolve_overlay_depth(depth=depth, from_=from_, to=to),
-                    max_hops=_resolve_path_max_hops(max_hops=max_hops, from_=from_, to=to),
-                    drift=drift,
-                )
-            except UNREADABLE as exc:
-                return unavailable(request, session_ctx, exc, page=not _is_htmx_request(request))
+            old = OldGraphAddress(
+                kind=kind,
+                q=q,
+                drift=drift,
+                selected=selected,
+                from_name=from_,
+                from_kind=from_kind,
+                from_id=from_id,
+                to_name=to,
+                to_kind=to_kind,
+                dependencies=direction == "dependencies",
+                depth=depth,
+                max_hops=max_hops,
+            )
+            return await leave_old_graph(request, db_session, session_ctx, old)
         return await _render_table(
             request,
             sort=sort,
@@ -579,42 +428,19 @@ def build_table_router() -> APIRouter:
         methods=["GET"],
         name="ui_topology_table",
         response_class=HTMLResponse,
-        # The ``?view=graph`` overlay branches (dependents / dependencies
-        # / path) call :func:`render_graph`, which catches
-        # :class:`NodeNotFoundError` / :class:`AmbiguousNodeError` and
-        # returns an ``HTMLResponse(status_code=404|409)`` carrying the
-        # overlay-error fragment. Surfacing those statuses in the
-        # OpenAPI snapshot keeps the generated CLI client + downstream
-        # contract consumers in sync with the runtime behaviour.
         responses={
             303: {
                 "description": (
-                    "``view=graph`` for a caller that may not see every node "
-                    "of the tenant. Goes to the estate page, which shows only "
-                    "what the caller may see. An htmx request gets 204 with "
-                    "``HX-Redirect``."
+                    "``view=graph``, the address of the old graph: leads to the same "
+                    "thing on ``/ui/topology/estate``, or to the table when a name in "
+                    "``from`` or ``to`` is not the name of exactly one node that the "
+                    "caller may see."
                 ),
-            },
-            404: {
-                "description": (
-                    "Overlay anchor (``?from=<name>``) or path endpoint "
-                    "(``?from=&to=``) does not resolve in the caller's "
-                    "tenant. Returns the overlay-error fragment."
-                ),
-                "content": {"text/html": {}},
-            },
-            409: {
-                "description": (
-                    "Overlay anchor or path endpoint is a bare name that "
-                    "resolves to multiple kinds in the caller's tenant "
-                    "(``kind=`` disambiguation required). Returns the "
-                    "overlay-error fragment with the candidate kinds."
-                ),
-                "content": {"text/html": {}},
             },
             503: {
                 "description": (
-                    "The nodes, or what the caller may see, cannot be read. No node is shown."
+                    "The nodes, or what the caller may see, cannot be read. No node is "
+                    "shown, and a name in ``from`` or ``to`` leads nowhere."
                 ),
                 "content": {"text/html": {}},
             },

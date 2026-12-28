@@ -1157,13 +1157,9 @@ graph. A node is under its `parent_id` when that parent is in the same group;
 every other node is at the top of its group. One recursive query reads the
 wanted nodes and everything above them, and the same functions apply the rules.
 
-The console map takes its target names from `load_target_labels` in this
-module. It does not use the groups yet: `topology-graph.js` still joins
-nodes by the target name.
-
 ### Estate overview (`topology/overview.py`)
 
-The map draws at most 500 nodes. `read_topology_overview(operator)` counts
+The map opens at most 500 nodes. `read_topology_overview(operator)` counts
 the whole estate, and `GET /ui/topology/api/overview` (console sign-in, role
 `operator`) returns it as JSON:
 
@@ -1323,8 +1319,8 @@ so the guard runs only where the column is JSONB.
 which walks the graph hop by hop under limits, so a dense graph cannot
 make the database do unbounded work. The REST and CLI closure routes
 still call the unbounded recursive-CTE verbs (see Known issues). The
-console overlays use their own walk, capped by node count
-(`ui/routes/topology/queries.py`, `_bfs_neighbours`).
+focused views of the console use their own bounded walk
+(`topology/focus.py`).
 
 What `bounded_closure` does (`_bounded_walk`):
 
@@ -1543,11 +1539,9 @@ relation as a sentence, in its stored direction.
   still found. When both ends have stopped, the reason is `frontier_limit`.
 - **Live rows only:** both nodes, and every node and edge on the way, by the
   same rules as above. `no_path` speaks for what the caller may see.
-- **Links by name:** `/ui/topology?view=graph&from=<name>&to=<name>` still
-  works (`ui/routes/topology/path_queries.py`). It finds the two nodes by name
-  and runs the same search with the same limits. It also walks rows that the
-  latest refresh no longer reported, as `find_path` does. The page says "not
-  connected" only for `no_path`.
+- **Old links by name:** `/ui/topology?view=graph&from=<name>&to=<name>` leads to
+  this view on the estate page. See
+  [Old graph addresses](ui.md#old-graph-addresses-uitopologyviewgraph).
 
 ### Only what fails (`topology/focus_unhealthy.py`)
 
@@ -2142,7 +2136,7 @@ Surfaces:
 
 `backend/src/meho_backplane/topology/drift.py` answers "what is different now
 from how it was at `since`" for one tenant. It returns plain values and knows
-nothing about a renderer. The graph view and the estate page of the console use
+nothing about a renderer. The estate page of the console uses
 it; it has no REST, CLI or MCP surface.
 
 * `compute_drift` returns a `DriftReport`: changed nodes and edges, newest first,
@@ -2878,32 +2872,13 @@ per tenant and 400,000 audit rows, one status call takes about 60 ms, of which
 `tests/integration/test_topology_estate_status_pg.py` runs each statement under
 `EXPLAIN (ANALYZE)` and fails when an edge or audit read scans the whole table.
 
-## Operator Console graph view (Topology UI v2)
+## Topology in the Operator Console
 
-`ui/routes/topology/drift.py`, `ui/routes/topology/graph.py`,
-`ui/templates/topology/graph.html`, and `ui/static/src/app/topology-graph.js`
-layer large-estate usability and visual drift onto `GET /ui/topology?view=graph`:
-
-- **Large-estate LOD (`topology-graph.js`):** Estates with `>= 60` nodes across
-  multiple targets auto-collapse targets into `.collapsed-group` summary cards
-  (distinguishing live asset counts from removed ghosts and aggregating
-  inter-target summary edges). Clicking a card expands it; double-clicking a
-  `.group-container` collapses it back.
-- **Quick-find, N-hop neighborhood, and PNG export (`topology-graph.js`):**
-  Canvas quick-find matches `name`, `kind`, and `group_label` (auto-expanding
-  collapsed targets on Enter and syncing `?selected=`); **Neighborhood**
-  isolates `1` / `2` / `3` / `All` hops and survives 30s HTMX polling
-  refreshes; **Export PNG** downloads `cy.png({full: true, scale: 2})`.
-- **Visual drift overlay (`drift.py`, `graph.py`):** Enabled when `?drift=`
-  matches `1h` / `24h` / `7d` / `30d` or a non-future ISO-8601 timestamp
-  (clamped to `MAX_DRIFT_LOOKBACK = 30d`). The console module only draws; what
-  changed comes from [the drift service](#drift-service). The banner counts
-  every changed asset that matches `?kind=` / `?q=`, also those the 500-node page
-  leaves out. At most `_MAX_GHOST_NODES` (100) removed nodes and
-  `_MAX_GHOST_EDGES` (200) removed edges are drawn. The banner says which limit
-  applies: `(window capped)`, `(starts before kept history)`,
-  `(not all removed drawn)`, `(shown 500 nodes only)`. Changed edges that were
-  neither added nor removed are in the service report, not on the map.
+The console shows the graph as the estate map (`/ui/topology/estate`) and as a
+table (`/ui/topology`). Both are described in [ui.md](ui.md#estate-overview-uitopologyestate).
+`ui/routes/topology/drift.py` reads the `?drift=` value of the estate map: `1h`,
+`24h`, `7d`, `30d` or an ISO-8601 time in the past, at most `MAX_DRIFT_LOOKBACK`
+(30 days) back. What changed comes from [the drift service](#drift-service).
 
 ## References
 

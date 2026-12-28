@@ -106,19 +106,7 @@
 
    The DaisyUI slots, the radii, the spacing and the fonts arrive from
    meho-ui's stylesheets, linked in _head_assets.html. These are the
-   console's own: the horizon glow, the film grain, and the topology
-   graph palette that Cytoscape reads from CSS rather than from
-   DaisyUI. They stay here because the graph is a meho surface -- the
-   other two apps have no topology -- so they are not shared tokens.
-
-   The graph colours have a light and a dark value, like the brand: the
-   light values on :root, the dark ones for data-theme="evoila-dark" and,
-   inside the dark @media rule, for "evoila-system" (the console's
-   default, which follows the computer). topology-graph.js reads them
-   when it draws. The light values are the colours the script used to
-   hard-code, so the light graph looks as before. The dark ones are
-   lighter shades of the same colours, checked on the dark card
-   (#162037): node colours and lines at least 3:1, text at least 4.5:1.
+   console's own: the text colours, the horizon glow and the film grain.
    ════════════════════════════════════════════════════════════════════ */
 
 /*
@@ -149,41 +137,6 @@
   --meho-glow:
     radial-gradient(ellipse 70% 38% at 50% -12%, oklch(89% 0.03 275 / 0.22), transparent 60%);
   --meho-grain-opacity: 0.012;
-  --meho-graph-target: #0ea5e9;
-  --meho-graph-vm: #22c55e;
-  --meho-graph-host: #f97316;
-  --meho-graph-cluster: #a855f7;
-  --meho-graph-datastore: #facc15;
-  --meho-graph-network: #14b8a6;
-  --meho-graph-node-fallback: #6366f1;
-  --meho-graph-node-border: #1f2937;
-  --meho-graph-label: #1f2937;
-  --meho-graph-edge: #94a3b8;
-  --meho-graph-edge-label: #475569;
-  --meho-graph-label-bg: #f8fafc;
-  --meho-graph-selected: #dc2626;
-  --meho-graph-highlight: #dc2626;
-  --meho-graph-gateway: #0284c7;
-  --meho-graph-baremetal: #78716c;
-  --meho-graph-workload-domain: #7c3aed;
-  --meho-graph-vip: #06b6d4;
-  --meho-graph-pool: #0d9488;
-  --meho-graph-appliance: #3b82f6;
-  --meho-graph-agent: #ec4899;
-  --meho-graph-group-bg: #64748b;
-  --meho-graph-group-border: #94a3b8;
-  --meho-graph-health-ok: #16a34a;
-  --meho-graph-health-warning: #d97706;
-  --meho-graph-health-critical: #dc2626;
-  --meho-graph-impact-downstream: #ea580c;
-  --meho-graph-impact-upstream: #2563eb;
-  --meho-graph-stitched: #4f46e5;
-  --meho-graph-drift-added: #10b981;
-  --meho-graph-drift-modified: #f59e0b;
-  --meho-graph-drift-removed: #ef4444;
-  --meho-graph-collapsed-bg: #e2e8f0;
-  --meho-graph-collapsed-border: #0ea5e9;
-  --meho-graph-search-hit: #7c3aed;
 }
 
 [data-theme="evoila-dark"] {
@@ -193,41 +146,6 @@
   --meho-warning-text: var(--color-warning);
   --meho-error-text: var(--color-error);
 
-  --meho-graph-target: #38bdf8;
-  --meho-graph-vm: #4ade80;
-  --meho-graph-host: #fb923c;
-  --meho-graph-cluster: #c084fc;
-  --meho-graph-datastore: #facc15;
-  --meho-graph-network: #2dd4bf;
-  --meho-graph-node-fallback: #818cf8;
-  --meho-graph-node-border: #0e1424;
-  --meho-graph-label: #c8cfdd;
-  --meho-graph-edge: #6b7da8;
-  --meho-graph-edge-label: #c8cfdd;
-  --meho-graph-label-bg: #162037;
-  --meho-graph-selected: #f46e6e;
-  --meho-graph-highlight: #f46e6e;
-  --meho-graph-gateway: #38bdf8;
-  --meho-graph-baremetal: #a8a29e;
-  --meho-graph-workload-domain: #a78bfa;
-  --meho-graph-vip: #22d3ee;
-  --meho-graph-pool: #2dd4bf;
-  --meho-graph-appliance: #60a5fa;
-  --meho-graph-agent: #f472b6;
-  --meho-graph-group-bg: #94a3b8;
-  --meho-graph-group-border: #64748b;
-  --meho-graph-health-ok: #4ade80;
-  --meho-graph-health-warning: #fbbf24;
-  --meho-graph-health-critical: #f87171;
-  --meho-graph-impact-downstream: #fb923c;
-  --meho-graph-impact-upstream: #60a5fa;
-  --meho-graph-stitched: #818cf8;
-  --meho-graph-drift-added: #34d399;
-  --meho-graph-drift-modified: #fbbf24;
-  --meho-graph-drift-removed: #f87171;
-  --meho-graph-collapsed-bg: #1e293b;
-  --meho-graph-collapsed-border: #38bdf8;
-  --meho-graph-search-hit: #a78bfa;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -238,41 +156,6 @@
     --meho-warning-text: var(--color-warning);
     --meho-error-text: var(--color-error);
 
-    --meho-graph-target: #38bdf8;
-    --meho-graph-vm: #4ade80;
-    --meho-graph-host: #fb923c;
-    --meho-graph-cluster: #c084fc;
-    --meho-graph-datastore: #facc15;
-    --meho-graph-network: #2dd4bf;
-    --meho-graph-node-fallback: #818cf8;
-    --meho-graph-node-border: #0e1424;
-    --meho-graph-label: #c8cfdd;
-    --meho-graph-edge: #6b7da8;
-    --meho-graph-edge-label: #c8cfdd;
-    --meho-graph-label-bg: #162037;
-    --meho-graph-selected: #f46e6e;
-    --meho-graph-highlight: #f46e6e;
-    --meho-graph-gateway: #38bdf8;
-    --meho-graph-baremetal: #a8a29e;
-    --meho-graph-workload-domain: #a78bfa;
-    --meho-graph-vip: #22d3ee;
-    --meho-graph-pool: #2dd4bf;
-    --meho-graph-appliance: #60a5fa;
-    --meho-graph-agent: #f472b6;
-    --meho-graph-group-bg: #94a3b8;
-    --meho-graph-group-border: #64748b;
-    --meho-graph-health-ok: #4ade80;
-    --meho-graph-health-warning: #fbbf24;
-    --meho-graph-health-critical: #f87171;
-    --meho-graph-impact-downstream: #fb923c;
-    --meho-graph-impact-upstream: #60a5fa;
-    --meho-graph-stitched: #818cf8;
-    --meho-graph-drift-added: #34d399;
-    --meho-graph-drift-modified: #fbbf24;
-    --meho-graph-drift-removed: #f87171;
-    --meho-graph-collapsed-bg: #1e293b;
-    --meho-graph-collapsed-border: #38bdf8;
-    --meho-graph-search-hit: #a78bfa;
   }
 }
 

@@ -460,9 +460,8 @@ def test_topology_ui_bulk_dry_run_renders_plan_and_persists_nothing() -> None:
     assert "sa-foo" in body
     assert "role-bar" in body
     assert "authenticates-via" in body
-    # Nothing persisted: no curated edge, and NO graph-refresh trigger.
+    # Nothing persisted: no curated edge.
     assert _count_edges(_TENANT_A) == 0
-    assert response.headers.get("HX-Trigger") is None
 
 
 def test_topology_ui_bulk_apply_creates_all_rows() -> None:
@@ -502,8 +501,6 @@ def test_topology_ui_bulk_apply_creates_all_rows() -> None:
     assert 'data-test="bulk-applied"' in body
     # Both rows applied as curated edges.
     assert _count_edges(_TENANT_A, source="curated") == 2
-    # The apply fired the graph-refresh trigger so an open graph view re-pulls.
-    assert response.headers.get("HX-Trigger") == "meho:topology-edge-changed"
 
 
 # ---------------------------------------------------------------------------
@@ -810,8 +807,6 @@ def test_topology_ui_refresh_renders_all_six_counts_for_operator() -> None:
     # 2 nodes + 1 edge discovered -> they were written under this tenant.
     assert _count_nodes(_TENANT_A) == 2
     assert _count_edges(_TENANT_A) == 1
-    # The reconcile changed the graph -> the refresh fired the re-pull trigger.
-    assert response.headers.get("HX-Trigger") == "meho:topology-edge-changed"
     # A populator ran -> no_populator_for_product is null -> the coverage-gap
     # callout must NOT render (#2093 / #2210: null branch stays unchanged).
     assert 'data-test="refresh-no-populator"' not in body
@@ -860,9 +855,8 @@ def test_topology_ui_refresh_no_populator_renders_coverage_gap_callout() -> None
     assert 'data-test="refresh-populated-products"' in body
     assert "faketopo" in body
     # The base no-op discovered nothing and nothing pre-existed -> the graph
-    # is unchanged, so no re-pull trigger fired.
+    # is unchanged.
     assert _count_nodes(_TENANT_A) == 0
-    assert response.headers.get("HX-Trigger") is None
 
 
 def test_topology_ui_refresh_unknown_target_renders_404_near_miss() -> None:

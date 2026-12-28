@@ -252,23 +252,12 @@ def test_every_document_loads_the_theme_script() -> None:
 def test_the_theme_script_sets_only_brand_themes() -> None:
     """The script is meho-ui's. The names it writes onto ``<html>`` must be
     the brand's, or a picked theme would match no stylesheet at all, and
-    the console's own per-theme colours (the topology graph, the muted text)
-    key on the same names."""
+    the console's own per-theme colours (the muted text) key on the same names."""
     script = (shell_js_dir() / "meho-theme.js").read_text(encoding="utf-8")
     themes = re.search(r"THEMES\s*=\s*\{([^}]*)\}", script)
     assert themes, "meho-theme.js no longer declares THEMES"
     values = set(re.findall(r'"([a-z-]+)"', themes.group(1)))
     assert values == _BRAND_THEMES
-
-
-def test_the_topology_graph_repaints_when_the_switch_changes_the_theme() -> None:
-    """The graph draws on a canvas, which does not follow a CSS change by
-    itself. The switch changes ``data-theme`` on ``<html>`` -- not the
-    computer's setting -- so watching the media query alone would leave
-    the graph in the old colours until the next reload."""
-    script = (static_src_dir() / "app" / "topology-graph.js").read_text(encoding="utf-8")
-    assert "MutationObserver" in script
-    assert 'attributeFilter: ["data-theme"]' in script
 
 
 def test_the_brand_package_is_the_only_source_of_the_theme() -> None:
@@ -314,34 +303,3 @@ def test_the_brand_package_has_the_system_theme() -> None:
     css = (brand_css_dir() / "evoila-daisyui.css").read_text(encoding="utf-8")
     assert '[data-theme="evoila-system"]' in css
     assert "@media (prefers-color-scheme: dark)" in css
-
-
-def _graph_colour_names() -> set[str]:
-    script = (static_src_dir() / "app" / "topology-graph.js").read_text(encoding="utf-8")
-    return set(re.findall(r'graphColour\("([a-z-]+)"', script))
-
-
-def test_the_topology_graph_takes_every_colour_from_the_theme() -> None:
-    """The graph used to hard-code its colours; dark grey names on a dark
-    page were close to unreadable. Every colour now goes through
-    ``graphColour``, whose second argument is only the fallback."""
-    script = (static_src_dir() / "app" / "topology-graph.js").read_text(encoding="utf-8")
-    code = re.sub(r"//[^\n]*", "", script)
-    bare = re.findall(r'"(#[0-9a-fA-F]{3,8})"', code)
-    in_calls = re.findall(r'graphColour\("[a-z-]+", "(#[0-9a-fA-F]{3,8})"\)', code)
-    assert sorted(bare) == sorted(in_calls), "a colour bypasses graphColour"
-    assert len(_graph_colour_names()) >= 13
-
-
-@pytest.mark.parametrize(
-    "selector",
-    [":root", '[data-theme="evoila-dark"]', '  [data-theme="evoila-system"]'],
-)
-def test_every_graph_colour_has_a_value_in_each_theme(selector: str) -> None:
-    """A colour missing from the dark blocks would fall back to its light
-    value -- the unreadable case this whole change is about."""
-    styles = (static_src_dir() / "styles.css").read_text(encoding="utf-8")
-    block = styles.split(selector + " {", 1)[1].split("}", 1)[0]
-    declared = set(re.findall(r"--meho-graph-([a-z-]+):", block))
-    missing = _graph_colour_names() - declared
-    assert not missing, f"{selector} has no value for {sorted(missing)}"

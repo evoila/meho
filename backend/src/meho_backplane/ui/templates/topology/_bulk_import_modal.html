@@ -13,8 +13,7 @@
       per-row create/update/conflict plan into ``#topology-bulk-result``
       WITHOUT writing anything.
     * **Apply** ``hx-post``s with ``dry_run=false`` and swaps the applied
-      summary in; the response carries ``HX-Trigger: meho:topology-edge-changed``
-      so an open graph view re-pulls.
+      summary in.
 
   The two submit buttons share the same form; a hidden ``dry_run`` field is
   flipped by each button via ``hx-vals`` so the server branches on the flag

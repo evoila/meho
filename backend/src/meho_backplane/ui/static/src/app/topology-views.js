@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 evoila Group
 //
-// What the three topology views (estate, table, graph) have in common:
+// What the two topology views (estate, table) have in common:
 //
 //   * the links from one view to another keep the filters and the selected
 //     node of the address. A link to another page of the same view keeps only

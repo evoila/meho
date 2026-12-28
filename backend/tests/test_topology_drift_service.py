@@ -396,6 +396,42 @@ async def test_capped_window_keeps_the_newest_and_says_so(monkeypatch: pytest.Mo
     assert (await e.drift(kind="host")).window_state == "capped"
 
 
+async def test_an_asset_that_came_back_is_not_removed_when_the_window_is_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Many newer rows of another asset must not push out the row that says "back again"."""
+    e = Estate()
+    busy, a, b = e.live_node("busy"), e.live_node("a"), e.live_node("b")
+    back, gone, link = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    e.node_change(None, "removed", node(gone), hours=3)
+    e.node_change(back, "removed", node(back), hours=2)
+    e.node_change(back, "created", None, node(back), hours=2)
+    e.edge_change(link, "removed", edge(link, a, b), hours=2)
+    e.edge_change(link, "created", None, edge(link, a, b), hours=2)
+    for minutes in range(6):
+        e.node_change(busy, "updated", node(busy), node(busy), hours=minutes / 60)
+    # The history keeps the id of a row only while the row is there.
+    e.live_node("back", id=back, last_seen=None)
+    e._live.append(
+        GraphEdge(
+            id=link,
+            tenant_id=e.tenant_id,
+            from_node_id=a,
+            to_node_id=b,
+            kind="runs-on",
+            source="auto",
+            discovered_by="vmware",
+            last_seen=None,
+        )
+    )
+    await e.save()
+
+    monkeypatch.setattr(drift_mod, "MAX_CHANGED", 3)
+    report = await e.drift()
+    assert ids(report.nodes, "removed") == {gone}
+    assert ids(report.edges, "removed") == set()
+
+
 async def test_edges_alone_can_cap_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
     e = Estate()
     for _ in range(2):

@@ -5,8 +5,7 @@
 
 SQLite has another planner and no statement timeout. So this module checks on
 PostgreSQL that a path is a shortest one, that edges are read by index, that a
-slow database is a limit and never "no path", and that a link by name does not
-break the request when the search runs out of time.
+slow database is a limit and never "no path".
 """
 
 from __future__ import annotations
@@ -32,7 +31,6 @@ from meho_backplane.topology.focus_unhealthy import (
     TopologyHealthUnavailableError,
     read_unhealthy,
 )
-from meho_backplane.ui.routes.topology import path_queries
 from tests._time_limits import wallclock_limit
 from tests.fixtures import topology_estate_10k as fixture
 from tests.integration.conftest import DOCKER_AVAILABLE, SKIP_REASON
@@ -149,19 +147,12 @@ async def test_paths_and_failures_of_a_10k_estate(
     # A database that does not answer in time is a limit, not "no path".
     start, goal = by_name["cycle-ring-0"], by_name["cycle-ring-3"]
     monkeypatch.setattr(focus, "FOCUS_TIME_BUDGET_MS", 300)
-    monkeypatch.setattr(path_queries, "FOCUS_TIME_BUDGET_MS", 300)
     async with get_engine().connect() as blocker, blocker.begin():
         await blocker.execute(text("LOCK TABLE graph_edge IN ACCESS EXCLUSIVE MODE"))
         slow = await read_path(_OP_A, start, goal)
-        # The request's own transaction still ends well after the timeout.
-        async with get_sessionmaker()() as session, session.begin():
-            by_link = await path_queries.fetch_path_subgraph(
-                session, tenant_id=_TENANT_A, from_name="cycle-ring-0", to_name="cycle-ring-3"
-            )
         # Health needs the edges too: it is "cannot say", never "all is well".
         with pytest.raises(TopologyHealthUnavailableError):
             await read_unhealthy(_OP_A)
     assert (slow.status, slow.limit_reason, slow.nodes) == ("limit_reached", "time_limit", [])
-    assert (by_link.total_hops, by_link.limit_reason) == (None, "time_limit")
     monkeypatch.undo()
     assert (await read_path(_OP_A, start, goal)).total_hops == 3

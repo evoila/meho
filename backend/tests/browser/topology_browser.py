@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``/ui/topology`` in a real browser, on the made-up 10,000-node estate.
+"""The table of ``/ui/topology`` in a real browser, on the made-up 10,000-node estate.
+
+Also what the old addresses of this page open. The map has its own tests in
+``estate_browser.py``, which takes the fixtures from here.
 
 The estate and its awkward parts are in
 :mod:`tests.fixtures.topology_estate_10k`. Two tenants have it, with the
@@ -15,12 +18,11 @@ import asyncio
 import shutil
 import sqlite3
 import uuid
-from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import respx
@@ -30,7 +32,6 @@ from playwright.sync_api import Browser, expect, sync_playwright
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
-from meho_backplane.ui.routes.topology.graph import GRAPH_NODE_CAP
 from tests._console_app import build_console_app
 from tests._oidc_jwt_helpers import (
     AUDIENCE,
@@ -41,7 +42,7 @@ from tests._oidc_jwt_helpers import (
     public_jwks,
 )
 from tests.browser._console import THEMES, Console, open_console, serve_console
-from tests.browser._contrast import graph_text, page_text, too_low
+from tests.browser._contrast import page_text, too_low
 from tests.fixtures import topology_estate_10k as fixture
 
 _TENANT = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -138,140 +139,94 @@ def console(
         opened.assert_clean()
 
 
+def _id(estates: dict[uuid.UUID, fixture.Estate], name: str) -> str:
+    (node,) = (row for row in estates[_TENANT].nodes if row["name"] == name and row["last_seen"])
+    return str(node["id"])
+
+
+def _rows(console: Console) -> set[str]:
+    return set(
+        console.page.locator("tr[data-node-id]").evaluate_all(
+            "all => all.map(r => r.dataset.nodeId)"
+        )
+    )
+
+
 @pytest.mark.parametrize("theme", THEMES)
 def test_text_is_readable_in_every_theme(
     browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], theme: str
 ) -> None:
-    """All text of the page and of the graph has a contrast of 4.5:1 or more."""
+    """All text of the page has a contrast of 4.5:1 or more."""
     with open_console(browser, base_url, sessions[_TENANT], theme) as console:
         low: dict[str, list[str]] = {}
-        for view, query in (
-            ("whole estate", ""),
-            ("no collapse", "&q=curated-00"),
-            ("drift", "&drift=24h"),
-        ):
-            console.open_graph(query)
-            root = console.page.locator("html")
-            assert root.get_attribute("data-theme") == THEMES[theme][1]
-            dark = console.page.evaluate("getComputedStyle(document.documentElement).colorScheme")
+        # Curated nodes have many kinds, and a kind has its own colour.
+        for view, query in (("all", "limit=60"), ("curated", "q=curated-00&limit=60")):
+            console.open(f"/ui/topology?view=table&{query}")
+            page = console.page
+            assert page.locator("html").get_attribute("data-theme") == THEMES[theme][1]
+            dark = page.evaluate("getComputedStyle(document.documentElement).colorScheme")
             assert dark == ("dark" if theme.endswith("dark") else "light")
-            texts, labels = page_text(console.page), graph_text(console.page)
-            assert len(texts) > 40 and labels, "the check found almost no text"
-            if found := too_low(texts + labels):
+            page.locator("[data-select-node]").first.click()
+            expect(page.locator("#node-drawer")).to_contain_text("Node detail")
+            texts = page_text(page)
+            assert len(texts) > 100, "the check found almost no text"
+            if found := too_low(texts):
                 low[view] = found
         console.assert_clean()
     assert not low, "\n".join(f"{view}: {line}" for view, lines in low.items() for line in lines)
 
 
-def _drawn_ids(drawn: dict[str, Any]) -> list[str]:
-    """Ids on the canvas, after the check that every node has its own place."""
-    places = {(node["x"], node["y"]) for node in drawn["nodes"]}
-    assert len(places) == len(drawn["nodes"]), "two nodes lie on top of each other"
-    assert all(isinstance(value, (int, float)) for place in places for value in place)
-    return sorted(node["id"] for node in drawn["nodes"])
-
-
-def _ids(rows: list[fixture.Row]) -> list[str]:
-    return sorted(str(row["id"]) for row in rows)
-
-
-def test_whole_estate_is_capped_collapsed_and_says_so(
+def test_a_row_opens_its_node_on_the_map(
     console: Console, estates: dict[uuid.UUID, fixture.Estate]
 ) -> None:
-    drawn = console.open_graph()
-    live = [node for node in estates[_TENANT].nodes if node["last_seen"]]
-    first = sorted(live, key=lambda node: (node["name"], node["id"].hex))[:GRAPH_NODE_CAP]
-    sent = [data for data in drawn["sent"] if "source" not in data]
-    assert sorted(data["id"] for data in sent) == _ids(first)
-
-    health = Counter(data["effective_health"] for data in sent)
-    assert set(health) == {"critical", "warning", "ok", "unknown", "none"}
-    expect(console.page.get_by_text(f"Capped at {GRAPH_NODE_CAP}")).to_be_visible()
-    expect(console.page.locator("#topology-health-critical")).to_have_text(
-        f"{health['critical']} critical"
-    )
-
-    # Every target is one card, so far fewer nodes are drawn than were sent.
-    expect(console.page.locator("#topology-lod-banner")).to_be_visible()
-    cards = [node for node in drawn["nodes"] if node["id"].startswith("collapsed:")]
-    assert len(cards) == fixture.TARGET_COUNT
-    assert drawn["inView"]
-    _drawn_ids(drawn)
+    host = _id(estates, "host-01-3")
+    console.open("/ui/topology?q=host-01-3")
+    page = console.page
+    page.locator(f'tr[data-node-id="{host}"]').get_by_role("link", name="on the estate map").click()
+    page.wait_for_url("**/ui/topology/estate?**")
+    picked = page.locator("#estate-canvas li[data-picked] .estate-node__name").first
+    expect(picked).to_have_text("host-01-3")
+    expect(page.locator("#node-drawer")).to_contain_text("host-01-3")
 
 
-def test_dense_cluster_draws_every_link(
+def test_old_addresses_open_the_same_thing_on_the_map(
     console: Console, estates: dict[uuid.UUID, fixture.Estate]
 ) -> None:
-    drawn = console.open_graph("&q=dense-01-")
-    assert _drawn_ids(drawn) == _ids(estates[_TENANT].named("dense-01-"))
-    assert len(drawn["edges"]) == fixture.DENSE_SIZE * (fixture.DENSE_SIZE - 1) // 2
-    assert drawn["inView"]
+    """The old graph is gone, but its addresses are in bookmarks and messages."""
+    page = console.page
+    host, site = _id(estates, "host-01-3"), _id(estates, "site-01")
+
+    console.open("/ui/topology?view=graph&kind=host&q=host-01")
+    assert urlsplit(page.url).path == "/ui/topology/estate"
+    assert parse_qs(urlsplit(page.url).query) == {"kind": ["host"], "q": ["host-01"]}
+    expect(page.locator(".estate-card").first).to_be_visible()
+
+    console.open(f"/ui/topology?view=graph&selected={host}")
+    expect(page.locator("#node-drawer")).to_contain_text("host-01-3")
+
+    drawn = page.locator("#estate-focus-canvas .estate-node__name")
+    around = "/ui/topology?view=graph&from=host-01-3&from_kind=host"
+    for more, mode in (("", "impact"), ("&direction=dependencies&depth=9", "root-cause")):
+        console.open(around + more)
+        query = parse_qs(urlsplit(page.url).query)
+        assert (query["mode"], query["focus"]) == ([mode], [host])
+        expect(drawn.filter(has_text="host-01-3").first).to_be_visible()
+
+    console.open("/ui/topology?view=graph&from=host-01-3&to=site-01&to_kind=target&max_hops=3")
+    query = parse_qs(urlsplit(page.url).query)
+    assert (query["mode"], query["focus"], query["to"]) == (["path"], [host], [site])
+    for name in ("host-01-3", "site-01"):
+        expect(drawn.filter(has_text=name).first).to_be_visible()
 
 
-def test_same_name_on_every_target_stays_apart(
+def test_an_old_address_with_a_name_of_many_nodes_lists_them(
     console: Console, estates: dict[uuid.UUID, fixture.Estate]
 ) -> None:
-    """Twelve nodes are called ``default``; a click opens the one clicked."""
-    drawn = console.open_graph("&q=default")
-    wanted = estates[_TENANT].named("default")
-    assert _drawn_ids(drawn) == _ids(wanted)
-    sites = {node["group_label"] for node in drawn["nodes"]}
-    assert sites == {target["name"] for target in estates[_TENANT].targets}
-
-    for number, node in enumerate(wanted[:2], start=1):
-        spot = console.page.evaluate(
-            """id => {
-              const at = window.__mehoCy.getElementById(id).renderedPosition();
-              const box = document.getElementById("cy").getBoundingClientRect();
-              return [box.x + at.x, box.y + at.y];
-            }""",
-            str(node["id"]),
-        )
-        with console.page.expect_response(f"**/ui/topology/node/{node['id']}") as answer:
-            console.page.mouse.click(*spot)
-        assert answer.value.ok
-        expect(console.page.locator("#node-drawer")).to_contain_text(f"cluster-{number:02}")
-
-
-def test_nodes_without_a_parent_are_still_drawn(
-    console: Console, estates: dict[uuid.UUID, fixture.Estate]
-) -> None:
-    estate = estates[_TENANT]
-    # The target was removed: no group, and nothing made up in its place.
-    drawn = console.open_graph("&q=orphan-")
-    assert _drawn_ids(drawn) == _ids(estate.named("orphan-"))
-    assert not any(node.get("group_label") for node in drawn["nodes"])
-    # The host is gone: its machines stay, without a link into nothing.
-    drawn = console.open_graph("&q=stranded-01-")
-    assert _drawn_ids(drawn) == _ids(estate.named("stranded-01-"))
-    assert drawn["edges"] == []
-    # The target has no node of its own: the group still has its name.
-    drawn = console.open_graph("&q=cluster-12")
-    assert [node["group_label"] for node in drawn["nodes"]] == ["site-12"]
-    # Added by a person, on no target, some with a kind MEHO does not know.
-    drawn = console.open_graph("&q=curated-00")
-    assert _drawn_ids(drawn) == _ids(estate.named("curated-00"))
-    assert "power-feed" in {node["kind"] for node in drawn["nodes"]}
-
-
-def test_cycles_in_every_layout(console: Console, estates: dict[uuid.UUID, fixture.Estate]) -> None:
-    drawn = console.open_graph("&q=cycle-")
-    assert _drawn_ids(drawn) == _ids(estates[_TENANT].named("cycle-"))
-    assert len(drawn["edges"]) == len(drawn["nodes"])
-    assert sum(edge["source"] == edge["target"] for edge in drawn["edges"]) == 1
-    layout = console.page.locator("#topology-graph-layout")
-    for name in ("dagre", "circle", "cose-bilkent"):
-        layout.select_option(name)
-        places = console.page.evaluate(
-            "window.__mehoCy.nodes().map(n => [n.position('x'), n.position('y')].join())"
-        )
-        assert len(set(places)) == len(drawn["nodes"]), name
-
-
-@pytest.mark.parametrize("query", ["no-such-name", "%3Cscript%3E", "retired-host-"])
-def test_a_search_without_a_match_draws_nothing(console: Console, query: str) -> None:
-    drawn = console.open_graph(f"&q={query}")
-    assert (drawn["sent"], drawn["nodes"], drawn["edges"]) == ([], [], [])
+    """Twelve nodes are called ``default``. The person picks one of them."""
+    console.open("/ui/topology?view=graph&from=default")
+    assert parse_qs(urlsplit(console.page.url).query) == {"view": ["table"], "q": ["default"]}
+    wanted = {str(row["id"]) for row in estates[_TENANT].named("default")}
+    assert len(wanted) == fixture.TARGET_COUNT and _rows(console) == wanted
 
 
 def test_another_tenant_sees_only_its_own_nodes(
@@ -282,8 +237,8 @@ def test_another_tenant_sees_only_its_own_nodes(
 ) -> None:
     """The same search in the other tenant: the same names, none of the ids."""
     with open_console(browser, base_url, sessions[_OTHER]) as console:
-        drawn = console.open_graph("&q=default")
-        assert _drawn_ids(drawn) == _ids(estates[_OTHER].named("default"))
+        console.open("/ui/topology?q=default")
+        assert _rows(console) == {str(row["id"]) for row in estates[_OTHER].named("default")}
         console.assert_clean()
         read = "path => fetch(path).then(async r => [r.status, await r.text()])"
         node = estates[_TENANT].named("default")[0]
@@ -296,7 +251,7 @@ def test_the_checks_can_fail(
 ) -> None:
     """Plant one fault of each kind; the harness must report each of them."""
     with open_console(browser, base_url, sessions[_TENANT]) as console:
-        console.open_graph("&q=cycle-self")
+        console.open("/ui/topology?q=cycle-self")
         console.page.evaluate("""() => {
           const add = (text, css) => {
             const p = document.createElement("p");
@@ -308,10 +263,9 @@ def test_the_checks_can_fail(
           add("planted faded", "color: #000; background: #fff; opacity: 0.4");
           add("planted gradient", "color: #fff; background: linear-gradient(90deg, #000, #fff)");
           add("planted good", "color: #000; background: #fff");
-          window.__mehoCy.style().selector("node").style("color", "#eee").update();
         }""")
-        low = "\n".join(too_low(page_text(console.page) + graph_text(console.page)))
-        for planted in ("planted grey", "planted faded", "planted gradient", "cycle-self-0"):
+        low = "\n".join(too_low(page_text(console.page)))
+        for planted in ("planted grey", "planted faded", "planted gradient"):
             assert planted in low
         assert "planted good" not in low
 
@@ -331,4 +285,4 @@ def test_the_checks_can_fail(
         open_console(browser, base_url, uuid.uuid4()) as stranger,
         pytest.raises(AssertionError, match="not signed in"),
     ):
-        stranger.open_graph()
+        stranger.open("/ui/topology")

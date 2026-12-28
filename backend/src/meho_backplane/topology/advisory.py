@@ -139,9 +139,10 @@ def _advisory_from_impact(
     unhealthy_up_count = int(result.get("unhealthy_upstream_count") or len(unhealthy_up))
     depth = int(result.get("depth") or 0)
     depth_limit_reached = bool(result.get("depth_limit_reached"))
-    topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
-    if isinstance(anchor_kind, str) and anchor_kind:
-        topo_url += f"&from_kind={quote(anchor_kind, safe='')}"
+    root_id = root.get("id")
+    topo_url = "/ui/topology/estate"
+    if root_id:
+        topo_url += f"?mode=impact&focus={quote(str(root_id), safe='')}"
     return {
         "anchor": {
             "name": anchor_name,

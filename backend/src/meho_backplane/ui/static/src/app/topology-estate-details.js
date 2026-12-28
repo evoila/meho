@@ -2,7 +2,7 @@
 // Copyright (c) 2026 evoila Group
 //
 // Fills the details panel (#node-drawer) of the estate map with htmx, as the
-// table and the graph do: the drawer has parts that need htmx, and htmx sends
+// table does: the drawer has parts that need htmx, and htmx sends
 // the tenant of the page with each request (page-tenant.js).
 
 const source = document.getElementById("estate-details-source");

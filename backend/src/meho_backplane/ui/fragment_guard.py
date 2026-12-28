@@ -45,8 +45,7 @@ the cheaper signals holds:
 * **Template naming.** The ``_name.html`` convention is real but leaky:
   ``auth/session_ended.html``, ``tenant/choose.html`` and
   ``tenant/refused.html`` carry no underscore and are whole documents,
-  while ``_stub.html`` and ``topology/_graph_overlay_error.html`` carry
-  one and extend a layout.
+  while ``_stub.html`` carries one and extends a layout.
 * **``{% extends %}``.** Same three templates emit ``<!doctype html>``
   without extending anything, so "does not extend a layout" reads them
   as fragments.

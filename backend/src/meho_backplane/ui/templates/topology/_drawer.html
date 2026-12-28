@@ -20,7 +20,7 @@
        node's target (empty when target_id is null).
     5. "Impact", "Root cause" and the two "Path" links -- open the focused
        views of the estate page at this node.
-    6. "Show dependents" link -- hands off to the T3 graph view.
+    6. "History" link -- what changed on this node.
 
   Curated-edge writes (Task #1953):
     * The "Annotate edge" button (header, ``tenant_admin``-only soft-hide)
@@ -148,7 +148,7 @@
     {% endif %}
 
     {# ---------- Views of the estate that start at this node ----------
-       Links, so they work from the table and the graph too. On the estate
+       Links, so they work from the table too. On the estate
        page topology-estate.js opens the view without a new page. #}
     <nav aria-label="Investigate {{ node.name }}" class="flex flex-wrap gap-2" data-test="focus-links">
       {% for label, href in focus_links %}
@@ -348,18 +348,8 @@
       {% endif %}
     </section>
 
-    {# ---------- Show dependents ----------
-       Hands off to the T3 graph view; the URL contract is fixed
-       here so the link works as soon as T3 (#882) lands.
-    #}
+    {# ---------- History ---------- #}
     <footer class="mt-2 flex flex-wrap justify-end gap-2">
-      <button
-        type="button"
-        class="btn btn-outline btn-xs hidden"
-        data-action="highlight-impact"
-      >
-        Highlight affected
-      </button>
       <a
         href="{{ history_href }}"
         class="btn btn-ghost btn-xs"
@@ -367,13 +357,6 @@
         aria-label="Show history for {{ node.name }}"
       >
         History
-      </a>
-      <a
-        href="{{ dependents_href }}"
-        class="btn btn-primary btn-xs"
-        aria-label="Show graph view rooted at {{ node.name }}"
-      >
-        Show dependents &rarr;
       </a>
     </footer>
   </div>

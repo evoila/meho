@@ -11,7 +11,6 @@ give no answer for text on a gradient, and the console's cards have one.
 
 All text must reach :data:`AA` (WCAG 2.2, 1.4.3). The lower limit for large
 text is not used. Text of a switched-off control is left out, as WCAG does.
-The graph is a canvas, so :func:`graph_text` asks Cytoscape for its colours.
 """
 
 from __future__ import annotations
@@ -56,11 +55,6 @@ def page_text(page: Page) -> list[Measured]:
         style.evaluate("tag => tag.remove()")
     found = page.evaluate(_COLOUR + _MEASURE, [picture, texts])
     return [Measured(**item) for item in found]
-
-
-def graph_text(page: Page) -> list[Measured]:
-    """Measure the labels of the graph, one per different pair of colours."""
-    return [Measured(**item) for item in page.evaluate(_COLOUR + _GRAPH)]
 
 
 #: ``color`` stays as it is: a border or a fill may be made from it.
@@ -174,27 +168,4 @@ _MEASURE = """
       return {text, where, ratio: ratios[Math.floor(ratios.length * 0.05)] ?? 0};
     });
   })(argument);
-}"""
-
-_GRAPH = """
-  const cy = window.__mehoCy;
-  const page = rgba(getComputedStyle(cy.container()).backgroundColor);
-  const found = new Map();
-  cy.elements().forEach(e => {
-    const text = e.style("label");
-    if (!text) return;
-    // The label is inside a collapsed target, below any other node, and on
-    // its own small background on an edge.
-    const [fill, alpha] = e.isEdge()
-      ? [e.style("text-background-color"), Number(e.style("text-background-opacity"))]
-      : e.hasClass("collapsed-group")
-        ? [e.style("background-color"), Number(e.style("background-opacity"))] : ["white", 0];
-    const under = over(rgba(fill), alpha, page);
-    const where = "graph " + (e.isEdge() ? "edge" : "node") + " on " + under.map(Math.round);
-    const key = where + e.style("color");
-    if (!found.has(key)) {
-      found.set(key, {text, where, ratio: contrast(rgba(e.style("color")).slice(0, 3), under)});
-    }
-  });
-  return [...found.values()];
 }"""

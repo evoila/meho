@@ -136,13 +136,6 @@ __all__ = ["build_batch_router"]
 
 _log = structlog.get_logger(__name__)
 
-#: ``HX-Trigger`` event the graph data-island listens for (``... from:body``
-#: in ``_graph_data_island.html``). Reused from T1 so a bulk-apply / refresh
-#: that changed the graph re-pulls it without a hard reload. Imported as a
-#: literal (rather than from :mod:`edges`) to avoid coupling to a private
-#: name; the value MUST match the edges module's ``_EDGE_CHANGED_EVENT``.
-_EDGE_CHANGED_EVENT = "meho:topology-edge-changed"
-
 #: Upper bound on the pasted / uploaded ``edges:`` doc. The CSRF
 #: middleware's body cap only runs for ``application/x-www-form-urlencoded``
 #: requests; a multipart upload is bounded by Starlette's
@@ -364,8 +357,7 @@ async def _bulk_import(
     2. Call :func:`bulk_import_edges` with the resolved ``dry_run`` flag.
        ``dry_run=True`` returns the per-row ``create`` / ``update`` /
        ``conflict`` plan and persists nothing; ``dry_run=False`` applies the
-       batch all-or-nothing and fires the graph-refresh ``HX-Trigger`` so an
-       open graph view re-pulls.
+       batch all-or-nothing.
     3. A :class:`BulkImportValidationError` re-renders the panel with
        **every** bad row's error together (the 422 ``invalid_bulk`` surface).
 
@@ -415,26 +407,19 @@ async def _bulk_import(
     )
 
     if result.dry_run:
-        # Preview only: render the per-row plan; persist nothing, fire no
-        # graph-refresh trigger (the graph is unchanged).
+        # Preview only: render the per-row plan; persist nothing.
         return get_templates().TemplateResponse(
             request,
             "topology/_bulk_import_preview.html",
             {"result": result},
         )
 
-    # Apply: render the applied summary + fire the graph-refresh trigger so
-    # an open graph view re-pulls the newly-written edges. Only fire when the
-    # batch actually wrote something (an all-``update`` no-op batch leaves the
-    # graph byte-identical, but re-pulling is harmless and keeps the trigger
-    # path uniform with T1's annotate / unannotate).
-    response = get_templates().TemplateResponse(
+    # Apply: render the applied summary.
+    return get_templates().TemplateResponse(
         request,
         "topology/_bulk_import_applied.html",
         {"result": result},
     )
-    response.headers["HX-Trigger"] = _EDGE_CHANGED_EVENT
-    return response
 
 
 # ---------------------------------------------------------------------------
@@ -461,8 +446,7 @@ async def _refresh(
     calls the **synchronous** :func:`refresh_target_topology` in-process (it
     blocks on the connector probe and returns a
     :class:`~meho_backplane.topology.refresh.RefreshResult` inline). On
-    success renders all six disjoint counts + ``duration_ms`` and fires the
-    graph-refresh ``HX-Trigger`` so an open graph view re-pulls. An unknown
+    success renders all six disjoint counts + ``duration_ms``. An unknown
     target re-renders the 404 near-miss hint (the candidate names drawn from
     the caller's tenant) rather than an empty 200.
 
@@ -507,25 +491,11 @@ async def _refresh(
         tenant_id=str(operator.tenant_id),
     )
 
-    changed = bool(
-        result.added_nodes
-        or result.added_edges
-        or result.updated_nodes
-        or result.updated_edges
-        or result.removed_nodes
-        or result.removed_edges
-    )
-    response = get_templates().TemplateResponse(
+    return get_templates().TemplateResponse(
         request,
         "topology/_refresh_result.html",
         {"result": result, "target_name": target_name},
     )
-    if changed:
-        # Only re-pull the graph when the reconcile actually changed it; an
-        # unchanged refresh (last_seen bump only) leaves the rendered graph
-        # identical, so the trigger would be a wasted round trip.
-        response.headers["HX-Trigger"] = _EDGE_CHANGED_EVENT
-    return response
 
 
 def _render_refresh_not_found(

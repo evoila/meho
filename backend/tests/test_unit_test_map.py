@@ -2203,6 +2203,7 @@ _CLI_PROGRAM_FILES_CHECKED = {
     "tests/test_ci_check_release_body_paths.py",
     "tests/test_outside_backend_tests.py",
     "tests/test_unit_test_map.py",
+    "tests/test_vendored_ui_files.py",
 }
 _STARTS_PROGRAM = re.compile(
     r"\bsubprocess\b|create_subprocess_(exec|shell)|\bos\.(system|exec|spawn)|\bpexpect\b"

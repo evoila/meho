@@ -36,15 +36,15 @@ from meho_backplane.ui.paths import templates_dir
 from meho_backplane.ui.templating import get_jinja_env
 
 #: The area landing templates (one full-page header per sidebar area;
-#: topology serves both its graph and table views from ``/ui/topology``,
-#: so both carry the header). Each must pull the shared include — the
+#: topology has two pages, the estate map and the table, and both carry
+#: the header). Each must pull the shared include — the
 #: chip's presence is decided by the registry, never by the template.
 _AREA_LANDING_TEMPLATES = (
     "broadcast/feed.html",
     "kb/index.html",
     "corpus/index.html",
     "retrieval/index.html",
-    "topology/graph.html",
+    "topology/estate.html",
     "topology/table.html",
     "connectors/list.html",
     "connectors/registry.html",

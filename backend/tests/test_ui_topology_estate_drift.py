@@ -43,6 +43,7 @@ from meho_backplane.targets.caller_view import (
 from meho_backplane.topology import drift as drift_service
 from meho_backplane.topology import estate_drift as service
 from meho_backplane.ui.routes.topology import estate_drift as route
+from meho_backplane.ui.routes.topology.drift import parse_drift_window
 from tests import test_ui_topology_overview as overview_tests
 from tests.test_ui_operator_read_floor import _client
 
@@ -644,3 +645,27 @@ def test_a_failed_read_is_503_and_never_no_change(
     )
     assert any(entry["event"] == f"ui_topology_{part}_unavailable" for entry in logs)
     assert _SECRET not in str(logs)
+
+
+@pytest.mark.parametrize(
+    ("given", "since"),
+    [
+        (None, None),
+        ("", None),
+        ("invalid", None),
+        ("24h", datetime(2026, 12, 5, 12, tzinfo=UTC)),
+        ("2026-12-05T10:00:00Z", datetime(2026, 12, 5, 10, tzinfo=UTC)),
+        # Now, later, and times that do not fit into a UTC date give no window.
+        ("2026-12-06T12:00:00Z", None),
+        ("2026-12-07T12:00:00Z", None),
+        ("0001-01-01T00:00:00+01:00", None),
+        ("9999-12-31T23:59:59-01:00", None),
+        # Never more than 30 days back.
+        ("2020-01-01T00:00:00Z", datetime(2026, 11, 6, 12, tzinfo=UTC)),
+    ],
+)
+def test_the_start_of_the_changes(given: str | None, since: datetime | None) -> None:
+    now = datetime(2026, 12, 6, 12, tzinfo=UTC)
+    label, start = parse_drift_window(given, now=now)
+    assert start == since
+    assert label == ("24h" if given == "24h" else since.isoformat() if since else "")

@@ -9,7 +9,7 @@ acceptance criteria on issue #880 are:
 * ``/ui/topology?view=table`` lists tenant nodes with sort + HTMX
   filter + multi-row checkbox select.
 * ``/ui/topology/node/<id>`` drawer shows properties + incoming /
-  outgoing edges + recent ops + a "show dependents" link.
+  outgoing edges + recent ops + links to the focused views.
 * Cross-tenant isolation: another tenant's node never renders.
 * ``ruff`` + ``mypy`` clean; ``pytest -n auto`` passes.
 
@@ -67,7 +67,6 @@ from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._ui_role_helpers import allow_ui_operator_role
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
-from tests.fixtures.topology_estate_10k import use_scoped_identity
 
 
 @pytest.fixture(autouse=True)
@@ -791,18 +790,11 @@ def test_drawer_renders_node_properties_and_edges() -> None:
     assert "vm-on-host-1" in body
     # Task #166: the raw node UUID is no longer surfaced in the drawer
     # (the ``ID`` Properties row was removed as operator-facing noise). It is
-    # only in the addresses of the two links.
+    # only in the addresses of the links.
     assert str(child_id) not in re.sub(r'href="[^"]*"', "", body)
     # Outgoing edge surfaces (vm -> host-1).
     assert "host-1" in body
     assert "runs-on" in body
-    # The "show dependents" link points at the T3 (#882) graph
-    # overlay. The URL contract is ``?from=<name>&from_kind=<kind>``;
-    # the link target carries both. ``&`` is HTML-escaped to ``&amp;``
-    # by Jinja's ``href`` autoescape (browsers decode both forms).
-    assert "Show dependents" in body
-    assert "view=graph" in body
-    assert "from=vm-on-host-1" in body
     # Task #166 drawer polish: Properties labels are capitalized (not the
     # raw ``first_seen`` / ``discovered_by`` field names).
     assert "First seen" in body
@@ -943,16 +935,12 @@ def test_drawer_isolates_other_tenants_node_id() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_drawer_dependents_href_percent_encodes_node_name_with_reserved_chars() -> None:
+def test_drawer_history_href_percent_encodes_node_name_with_reserved_chars() -> None:
     """A node name containing ``&`` and a space renders a percent-encoded href.
 
-    Regression test for the pre-fix ``f"...&from={node.name}&from_kind={node.kind}"``
-    builder: a connector-populated ``graph_node.name`` containing reserved URL
-    characters (``&`` ``?`` ``#`` ``+`` ``%`` space) would silently corrupt
-    the dependents-view query string. The route now wraps both segments in
-    ``urllib.parse.quote(safe='')`` so reserved bytes percent-encode the
-    same way Jinja2's ``urlencode`` filter handles operator-typed filter
-    values on the table page.
+    A connector-populated ``graph_node.name`` can contain reserved URL
+    characters (``&`` ``?`` ``#`` ``+`` ``%`` space). Unencoded they would
+    silently corrupt the address of the history page.
     """
     _seed_tenant_row(_TENANT_A, "tenant-a")
     tricky_node = _seed_node(
@@ -966,14 +954,7 @@ def test_drawer_dependents_href_percent_encodes_node_name_with_reserved_chars() 
         client = _authenticated_client(session_id)
         response = client.get(f"/ui/topology/node/{tricky_node}")
     assert response.status_code == 200, response.text
-    body = response.text
-    # The raw "&" inside the name would break the URL's query parsing
-    # if interpolated verbatim. The percent-encoded form survives.
-    assert "from=vm%20prod%20%26%20staging" in body
-    assert "from_kind=vm" in body
-    # Negative assertion: the unencoded form must NOT appear in the
-    # dependents href -- the regression we are guarding against.
-    assert 'href="/ui/topology?view=graph&from=vm prod & staging' not in body
+    assert 'href="/ui/topology/history/vm%20prod%20%26%20staging?kind=vm&amp;' in response.text
 
 
 def test_table_filter_href_percent_encodes_filters_with_reserved_chars() -> None:
@@ -1107,19 +1088,14 @@ def test_drawer_links_keep_the_filters_of_the_page() -> None:
         assert response.status_code == 200, response.text
         return _drawer_links(response.text)
 
-    own_graph = {
-        "view": "graph",
-        "from": "vm-1",
-        "from_kind": "vm",
-        "from_id": str(node),
-        "selected": str(node),
-    }
+    # The last of the focused views: "Path to here".
+    own_view = {"mode": "path", "to": str(node), "selected": str(node)}
     own_history = {"kind": "vm", "node_id": str(node)}
     for path in ("/ui/topology", "/ui/topology/estate"):
         page = f"https://meho.test{path}?kind=pod&q=a%26b%22%3E&drift=24h&selected=x&evil=1"
         found = links(page)
         filters = {"q": 'a&b">', "drift": "24h"}
-        assert found["/ui/topology"] == own_graph | filters | {"kind": "pod"}
+        assert found["/ui/topology/estate"] == own_view | filters | {"kind": "pod"}
         assert found["/ui/topology/history/vm-1"] == own_history | filters | {"filter_kind": "pod"}
     # Another page, a filter that is too long, and nonsense give plain links.
     for page in (
@@ -1129,39 +1105,57 @@ def test_drawer_links_keep_the_filters_of_the_page() -> None:
         "https://meho.test/ui/topology?" + "&".join(["kind=pod"] * 60),
     ):
         found = links(page)
-        assert found["/ui/topology"] == own_graph, page
+        assert found["/ui/topology/estate"] == own_view, page
         assert found["/ui/topology/history/vm-1"] == own_history, page
 
 
-def test_dependents_of_a_name_that_two_targets_have() -> None:
-    """The link names the node by its id, so it opens the one of the drawer."""
+def test_drawer_links_to_the_focused_views_by_node_id() -> None:
+    """Every link names the node by its id: two targets can have the same names."""
     _seed_tenant_row(_TENANT_A, "tenant-a")
-    _seed_tenant_row(_TENANT_B, "tenant-b")
-    asyncio.run(_use_scoped_identity())
-    ids = [
-        _seed_node(
-            tenant_id=_TENANT_A,
-            kind="namespace",
-            name="default",
-            source_scope=f"target:{uuid.uuid4()}",
-        )
-        for _ in range(2)
-    ]
-    foreign = _seed_node(tenant_id=_TENANT_B, kind="namespace", name="default")
+    node_id = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-drawer-test")
     client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
-    query = "/ui/topology?view=graph&from=default&from_kind=namespace"
-    assert client.get(query).status_code == 409
-    for node_id, other in (ids, ids[::-1]):
-        body = client.get(f"{query}&from_id={node_id}").text
-        assert str(node_id) in body and str(other) not in body
-        assert f"from_id={node_id}" in body.split('hx-get="')[-1]  # the refresh keeps it
-    for unknown in (foreign, uuid.uuid4()):
-        assert client.get(f"{query}&from_id={unknown}").status_code == 404
+    body = client.get(f"/ui/topology/node/{node_id}").text
+    links = body.split('data-test="focus-links"')[1].split("</nav>")[0]
+    for mode, end in (
+        ("impact", "focus"),
+        ("root-cause", "focus"),
+        ("path", "focus"),
+        ("path", "to"),
+    ):
+        assert f"/ui/topology/estate?mode={mode}&amp;{end}={node_id}" in links
 
 
-async def _use_scoped_identity() -> None:
-    async with get_sessionmaker()() as session, session.begin():
-        await use_scoped_identity(session)
+# ---------------------------------------------------------------------------
+# The two views: estate map and table
+# ---------------------------------------------------------------------------
+
+
+def test_the_table_links_to_the_estate_map_as_its_only_other_view() -> None:
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    page = client.get("/ui/topology").text
+    assert re.findall(r'data-topology-view="(.*?)"', page) == ["estate"]
+
+
+def test_a_row_opens_its_node_on_the_estate_map() -> None:
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    node_id = _seed_node(tenant_id=_TENANT_A, kind="vm", name="a&b")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    body = client.get("/ui/topology").text
+    assert f'href="/ui/topology/estate?selected={node_id}"' in body
+    body = client.get("/ui/topology", params={"kind": "vm", "q": "a&"}).text
+    assert f'href="/ui/topology/estate?selected={node_id}&kind=vm&q=a%26"' in body
+
+
+def test_table_marks_selected_row() -> None:
+    """``?selected=<id>`` marks the matching row, and only that one."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-not-selected")
+    selected = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-target")
+    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
+    body = client.get(f"/ui/topology?view=table&selected={selected}").text
+    assert body.count('data-selected="true"') == 1
+    assert "/ui/static/src/app/topology-table.js" in body
 
 
 # ---------------------------------------------------------------------------

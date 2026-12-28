@@ -83,6 +83,13 @@ def test_cards_and_links_of_the_estate(two_tenants: None) -> None:
     assert 'data-icon="server"' in html
 
 
+def test_the_table_is_the_only_other_view(two_tenants: None) -> None:
+    page = _get(_TENANT_A).text
+    views = page.split('aria-label="Topology views"')[1].split("</nav>")[0]
+    assert re.findall(r">([^<>]+)</a>", views) == ["Estate", "Table"]
+    assert "view=graph" not in page
+
+
 def test_nothing_but_names_and_counts_leaves_meho(two_tenants: None) -> None:
     html = _get(_TENANT_A).text
     assert _SECRET not in html

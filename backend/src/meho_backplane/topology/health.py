@@ -27,9 +27,10 @@ Dashboard) no longer proves that a node is healthy: its old ``ok`` counts as
 Used by:
 * ``topology/explore.py`` + MCP ``query_topology`` (``search``, ``inspect``,
   ``impact``) so agents see live sensor health alongside blast radius.
-* ``ui/routes/topology/graph.py`` + ``detail.py`` so operators see live
-  green/amber/red status rings directly on the topology canvas and full
-  sensor cards inside the node inspector.
+* ``topology/estate_status.py`` and ``topology/focus_unhealthy.py`` for the
+  health on the estate page.
+* ``ui/routes/topology/detail.py`` so operators see full sensor cards inside
+  the node drawer.
 """
 
 from __future__ import annotations

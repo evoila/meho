@@ -2527,7 +2527,7 @@ async def list_edges(
 # G10.5-T1 (#880) — tenant-scoped node listing for the UI tabular surface
 # ---------------------------------------------------------------------------
 #
-# Tabular ``/ui/topology?view=table`` (Initiative #342 work-item #1)
+# Tabular ``/ui/topology`` (Initiative #342 work-item #1)
 # needs a paginated, sortable, filterable list of nodes plus an inbound
 # edge count per row so the operator can scan the tenant inventory at
 # a glance. The traversal verbs above answer "what depends on X" — they
@@ -2664,7 +2664,7 @@ async def list_nodes(
     """Tenant-scoped paginated listing of ``graph_node`` rows.
 
     Task #880 (G10.5-T1). The substrate primitive the UI tabular surface
-    (``GET /ui/topology?view=table``) calls; the helper is intentionally
+    (``GET /ui/topology``) calls; the helper is intentionally
     UI-leaning (richer per-row projection than the traversal verbs'
     :class:`TopologyNode`) but stays in the substrate module so the CLI
     and MCP layers can reuse it later without duplicating the SQL.

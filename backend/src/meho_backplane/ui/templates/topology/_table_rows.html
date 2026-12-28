@@ -40,9 +40,8 @@
   {% endif %}
   {% if nodes or pinned %}
     {% for node in pinned + nodes %}
-      {#- ``selected_id`` is the cross-link payload from the graph
-          view (T2 / #881): a graph node-tap navigates back to the
-          table with ``?selected=<id>``; the matching row gets a
+      {#- ``selected_id`` is the ``?selected=<id>`` of the address: the
+          node selected here or on the estate map. The matching row gets a
           ``data-selected="true"`` marker the page-level scroll-into-view
           script picks up + a visual highlight class. Empty string =
           no selection (the StrictUndefined-safe default the route
@@ -123,17 +122,13 @@
           >
             View
           </button>
-          {#- "Show in graph" cross-link -- plain anchor so a full-page
-              nav to the graph view re-renders Cytoscape with this node
-              selected (T2 / #881 cross-link). The graph view's init
-              script reads ``?selected=<id>`` and centers + selects
-              the matching node. -#}
+          {#- Opens the estate map with this node selected. -#}
           <a
             class="btn btn-ghost btn-xs"
-            href="/ui/topology?view=graph&selected={{ node.id }}{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}"
-            aria-label="Show {{ node.name }} in graph view"
+            href="/ui/topology/estate?selected={{ node.id }}{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}"
+            aria-label="Show {{ node.name }} on the estate map"
           >
-            Graph
+            Map
           </a>
         </td>
       </tr>

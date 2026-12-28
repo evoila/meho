@@ -18,8 +18,8 @@ from structlog.testing import capture_logs
 
 from meho_backplane.ui.routes.topology import status as status_route
 from meho_backplane.ui.routes.topology.status import MAX_STATUS_GROUPS, MAX_STATUS_NODES
-from tests import test_ui_topology_graph as graph_tests
-from tests.test_ui_topology_graph import (
+from tests import test_ui_topology_old_graph as page_tests
+from tests.test_ui_topology_old_graph import (
     _TENANT_A,
     _TENANT_B,
     _authenticated_client,
@@ -30,9 +30,9 @@ from tests.test_ui_topology_graph import (
     _seed_tenant_row,
 )
 
-#: The console sign-in setup of the graph tests holds for this module too.
-_bff_env = graph_tests._bff_env
-_ui_operator_role = graph_tests._ui_operator_role
+#: The console sign-in setup of the page tests holds for this module too.
+_bff_env = page_tests._bff_env
+_ui_operator_role = page_tests._ui_operator_role
 
 _URL = "/ui/topology/api/status"
 
@@ -146,16 +146,3 @@ def test_without_a_session_there_is_no_status(two_tenants: dict[str, uuid.UUID])
     response = client.get(_URL)
     assert response.status_code in (302, 303, 307, 401)
     assert "estate" not in response.text
-
-
-def test_the_page_tells_unknown_from_unmonitored(two_tenants: dict[str, uuid.UUID]) -> None:
-    spare = _seed_node(tenant_id=_TENANT_A, kind="vm", name="spare")
-    _seed_node(tenant_id=_TENANT_A, kind="vm", name="bare")
-    _seed_sensor(tenant_id=_TENANT_A, graph_node_id=spare, name="spare-1", last_state="unknown")
-    client = _authenticated_client(_seed_session_sync(tenant_id=_TENANT_A))
-
-    page = client.get("/ui/topology?view=graph").text
-
-    assert 'data-health-unknown="1"' in page
-    assert 'data-health-unmonitored="1"' in page
-    assert 'data-health-critical="2"' in page

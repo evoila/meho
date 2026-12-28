@@ -18,7 +18,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI
@@ -82,30 +82,8 @@ class Console:
         assert response is not None and response.ok, f"{path}: {response and response.status}"
         assert "/ui/auth/" not in self.page.url, "the person is not signed in"
 
-    def open_graph(self, query: str = "") -> dict[str, Any]:
-        """Open the graph view; return what the page drew on its canvas."""
-        self.open(f"/ui/topology?view=graph{query}")
-        self.page.wait_for_function("window.__mehoCy && window.__mehoCy.width() > 0")
-        drawn: dict[str, Any] = self.page.evaluate(_READ_GRAPH)
-        return drawn
-
     def assert_clean(self) -> None:
         assert not self.problems, "\n".join(self.problems)
-
-
-#: ``sent`` is what the server put in the page. ``nodes`` and ``edges`` are
-#: what is on the canvas; a collapsed target stands there as one node.
-_READ_GRAPH = """() => {
-  const cy = window.__mehoCy;
-  const sent = JSON.parse(document.getElementById("topology-graph-data").textContent);
-  const box = cy.elements().renderedBoundingBox();
-  return {
-    sent: sent.map(e => e.data),
-    nodes: cy.nodes().map(n => ({...n.data(), x: n.position("x"), y: n.position("y")})),
-    edges: cy.edges().map(e => e.data()),
-    inView: box.x1 >= -1 && box.y1 >= -1 && box.x2 <= cy.width() + 1 && box.y2 <= cy.height() + 1,
-  };
-}"""
 
 
 @contextmanager

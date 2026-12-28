@@ -6018,6 +6018,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.54.0</strong></td>
+<td><strong>BREAKING (MCP):</strong> the rows of <code>list_targets</code> no longer hold the target's UUID (<code>id</code>) by default, because models passed it as the <code>target</code> of a call, which takes a name. A <code>target_required</code> answer of <code>call_operation</code> and <code>preview_operation</code> now names up to 10 targets the caller can use, from its own tenant only (<code>extras.available_targets</code>). The <code>target</code> input of both tools has a flat schema and still takes the same values. The REST API and the CLI still show the id.</td>
+<td>An MCP client that reads <code>id</code> from <code>list_targets</code> (for example for <code>meho_targets_update</code> or <code>targets.remove</code>) must send <code>include_id: true</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
 <td>An MCP session with a tool profile (<code>?profile=&lt;name&gt;</code>) now gets only the MCP resources that match the tools of its profile. The docs resources are in no profile. The announcement feed of the tenant is only in a profile that starts from <code>operate</code>. A session without a profile works as before.</td>
 <td>Nothing, unless a client with a profile reads <code>meho://docs/...</code> or the announcement feed. Connect that client without the profile, or with a profile that starts from <code>operate</code> for the feed.</td>
 </tr>

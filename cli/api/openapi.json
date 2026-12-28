@@ -17690,7 +17690,7 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/meho_backplane__ui__routes__topology__table___SortColumn",
-              "default": "name"
+              "default": "last_seen"
             }
           },
           {
@@ -17701,11 +17701,11 @@
               "type": "string",
               "maxLength": 32,
               "pattern": "^(asc|desc|dependents|dependencies)$",
-              "description": "``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only.",
-              "default": "asc",
+              "nullable": true,
+              "description": "``asc`` / ``desc`` sort the table. Without it, ``name`` and ``kind`` start with A, and the times with the newest. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only.",
               "title": "Direction"
             },
-            "description": "``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only."
+            "description": "``asc`` / ``desc`` sort the table. Without it, ``name`` and ``kind`` start with A, and the times with the newest. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only."
           },
           {
             "name": "kind",

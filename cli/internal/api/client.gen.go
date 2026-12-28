@@ -17634,7 +17634,7 @@ type UiTenantPickerUiTenantGetParams struct {
 type UiTopologyTableUiTopologyGetParams struct {
 	Sort *MehoBackplaneUiRoutesTopologyTableSortColumn `form:"sort,omitempty" json:"sort,omitempty"`
 
-	// Direction ``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only.
+	// Direction ``asc`` / ``desc`` sort the table. Without it, ``name`` and ``kind`` start with A, and the times with the newest. ``dependents`` / ``dependencies`` are for old links with ``view=graph&from=<name>`` only.
 	Direction *string `form:"direction,omitempty" json:"direction,omitempty"`
 	Kind      *string `form:"kind,omitempty" json:"kind,omitempty"`
 	Q         *string `form:"q,omitempty" json:"q,omitempty"`

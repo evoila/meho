@@ -75,9 +75,9 @@ from meho_backplane.db.models import (
     RunbookRun,
     Target,
 )
-from meho_backplane.db.timestamps import as_utc
 from meho_backplane.operations._audit import payload_session_from_client
 from meho_backplane.operations._lookup import parse_connector_id, visible_scope_clause
+from meho_backplane.ui.formatters import humanize_relative
 
 __all__ = [
     "AuditReferences",
@@ -340,32 +340,6 @@ class AuditReferences:
     what_happened: str
     #: One-click link from an event to its fully-resolved audit row.
     audit_href: str
-
-
-def humanize_relative(then: datetime, *, now: datetime) -> str:
-    """Return a coarse "X ago" label for *then* relative to *now*.
-
-    One-minute resolution, matching the console's existing
-    ``_relative_time`` template macro; the exact instant stays available
-    in the absolute timestamp. A future timestamp (clock skew) collapses
-    to ``"just now"`` rather than rendering a negative delta.
-
-    Both instants are coerced to UTC-aware before subtraction: the
-    ``DateTime(timezone=True)`` column reads back tz-aware on PostgreSQL
-    but naive on SQLite (no tz storage), so a naive ``occurred_at`` is
-    treated as the UTC it was written as rather than raising on the
-    aware-minus-naive subtraction.
-    """
-    delta = int((as_utc(now) - as_utc(then)).total_seconds())
-    if delta < 60:
-        return "just now"
-    if delta < 3600:
-        return f"{delta // 60} min ago"
-    if delta < 86400:
-        return f"{delta // 3600} h ago"
-    if delta < 604800:
-        return f"{delta // 86400} d ago"
-    return then.strftime("%Y-%m-%d")
 
 
 #: The colour of a retry row, by the ``result_status`` of its state.

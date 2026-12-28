@@ -30,4 +30,4 @@ run=(uv run --locked --group browser)
 # Without this setting the install deletes browser versions that other
 # projects on this computer still use.
 PLAYWRIGHT_SKIP_BROWSER_GC=1 "${run[@]}" playwright install --only-shell chromium
-"${run[@]}" pytest tests/browser/topology_browser.py tests/browser/estate_browser.py tests/browser/estate_tray_browser.py tests/browser/security_baseline.py tests/browser/approvals_browser.py tests/browser/console_roles_browser.py tests/browser/web_smoke_browser.py tests/browser/palette_browser.py -n 4 --timeout=180 "$@"
+"${run[@]}" pytest tests/browser/topology_browser.py tests/browser/estate_browser.py tests/browser/estate_tray_browser.py tests/browser/security_baseline.py tests/browser/approvals_browser.py tests/browser/console_roles_browser.py tests/browser/web_smoke_browser.py tests/browser/ui_kit_browser.py tests/browser/palette_browser.py -n 4 --timeout=180 "$@"

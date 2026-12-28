@@ -147,16 +147,17 @@ def test_ui_surface_unconfigured_lists_all_three_missing_env_vars() -> None:
 
 
 def test_ui_surface_configured_when_all_three_present() -> None:
-    """All three set → ``configured=True`` and empty ``missing_env``."""
+    """All three set with a valid Fernet key → ``configured=True`` and empty ``missing_env``."""
     block = build_features_block(
         _settings_with(
             ui_keycloak_client_id="meho-web",
             ui_keycloak_client_secret="s3cret",
-            ui_session_encryption_key="non-empty-placeholder",
+            ui_session_encryption_key=Fernet.generate_key().decode("ascii"),
         )
     )
     ui_surface = block["ui_surface"]
     assert ui_surface["configured"] is True
+    assert ui_surface["session_key"] == "configured"
     assert ui_surface["missing_env"] == []
 
 
@@ -171,11 +172,12 @@ def test_ui_surface_partial_lists_only_unset_env_vars() -> None:
     )
     ui_surface = block["ui_surface"]
     assert ui_surface["configured"] is False
+    assert ui_surface["session_key"] == "missing"
     assert ui_surface["missing_env"] == ["UI_SESSION_ENCRYPTION_KEY"]
 
 
 def test_ui_surface_only_session_key_present_lists_two() -> None:
-    """The session-key set on its own leaves the two Keycloak vars listed.
+    """A valid session key on its own leaves the two Keycloak vars listed.
 
     Guards against the regression where adding the third check
     reorders or shadows the first two. The order must remain
@@ -185,15 +187,59 @@ def test_ui_surface_only_session_key_present_lists_two() -> None:
         _settings_with(
             ui_keycloak_client_id="",
             ui_keycloak_client_secret="",
-            ui_session_encryption_key="non-empty-placeholder",
+            ui_session_encryption_key=Fernet.generate_key().decode("ascii"),
         )
     )
     ui_surface = block["ui_surface"]
     assert ui_surface["configured"] is False
+    assert ui_surface["session_key"] == "configured"
     assert ui_surface["missing_env"] == [
         "UI_KEYCLOAK_CLIENT_ID",
         "UI_KEYCLOAK_CLIENT_SECRET",
     ]
+
+
+def test_ui_surface_malformed_standard_base64_key_reports_malformed() -> None:
+    """Standard base64 (+/) key fails Fernet and marks ui_surface unconfigured."""
+    import base64
+
+    # 32 bytes whose standard base64 encoding includes both '+' and '/'.
+    raw = bytes([0xFB, 0xEF, 0xFF] * 10 + [0x01, 0x02])
+    std_b64 = base64.b64encode(raw).decode("ascii")
+    assert "+" in std_b64 and "/" in std_b64
+
+    block = build_features_block(
+        _settings_with(
+            ui_keycloak_client_id="meho-web",
+            ui_keycloak_client_secret="s3cret",
+            ui_session_encryption_key=std_b64,
+        )
+    )
+    ui_surface = block["ui_surface"]
+    assert ui_surface["configured"] is False
+    assert ui_surface["session_key"] == "malformed"
+    assert ui_surface["missing_env"] == ["UI_SESSION_ENCRYPTION_KEY"]
+    assert std_b64 not in str(ui_surface)
+    assert std_b64[:8] not in str(ui_surface)
+
+
+def test_fernet_blocks_handle_non_ascii_key_without_crashing() -> None:
+    """Non-ASCII garbage in either Fernet key reports malformed, not UnicodeEncodeError."""
+    bad = "not-ascii-key-\u2603-canary"
+    block = build_features_block(
+        _settings_with(
+            ui_keycloak_client_id="meho-web",
+            ui_keycloak_client_secret="s3cret",
+            ui_session_encryption_key=bad,
+            approval_handoff_encryption_key=bad,
+        )
+    )
+    assert block["ui_surface"]["configured"] is False
+    assert block["ui_surface"]["session_key"] == "malformed"
+    assert block["ui_surface"]["missing_env"] == ["UI_SESSION_ENCRYPTION_KEY"]
+    assert block["approval_custody"]["configured"] is False
+    assert block["approval_custody"]["custody"] == "malformed"
+    assert bad not in str(block)
 
 
 # ---------------------------------------------------------------------------

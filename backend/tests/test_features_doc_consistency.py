@@ -153,12 +153,9 @@ def _settings_fully_wired(**unset_overrides: str) -> Settings:
     fields are pinned to valid sentinels so construction cannot fail
     on an unrelated validator.
 
-    The ``ui_session_encryption_key`` default is a low-entropy
-    placeholder — Fernet's actual key validator only runs at
-    session-store init time, not at Settings construction, so any
-    non-empty string is acceptable here. Empty-string is "unset"
-    for the gate's purposes per the convention
-    ``not settings.<attr>``.
+    The ``ui_session_encryption_key`` and ``approval_handoff_encryption_key``
+    defaults are throwaway Fernet keys because both feature gates validate
+    Fernet key syntax. Empty-string is "unset" for the gate's purposes.
     """
     base: dict[str, Any] = {
         "keycloak_issuer_url": "https://keycloak.test/realms/meho",
@@ -170,9 +167,7 @@ def _settings_fully_wired(**unset_overrides: str) -> Settings:
         "keycloak_admin_client_secret": "s3cret",
         "ui_keycloak_client_id": "meho-web",
         "ui_keycloak_client_secret": "s3cret",
-        "ui_session_encryption_key": "non-empty-placeholder",
-        # Unlike the UI key, the approval-custody gate checks that this
-        # is a real Fernet key, so a throwaway one is generated per call.
+        "ui_session_encryption_key": Fernet.generate_key().decode(),
         "approval_handoff_encryption_key": Fernet.generate_key().decode(),
         "mcp_require_session_id": False,
     }

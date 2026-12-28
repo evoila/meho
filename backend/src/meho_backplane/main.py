@@ -318,6 +318,12 @@ from meho_backplane.ui.auth import (
     UISessionMiddleware,
 )
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
+from meho_backplane.ui.auth.readiness_probe import (
+    PROBE_NAME as UI_SESSION_KEY_PROBE_NAME,
+)
+from meho_backplane.ui.auth.readiness_probe import (
+    ui_session_key_readiness_probe,
+)
 from meho_backplane.ui.csrf import CSRFMiddleware
 from meho_backplane.ui.error_pages import (
     web_http_exception_handler,
@@ -600,6 +606,7 @@ async def _run_lifespan_startup() -> None:
     # check; observability-only since #1606 (unconfigured optional
     # backends are skipped, never failed — no live round-trip).
     register_probe("docs_backends", docs_backends_readiness_probe)
+    register_probe(UI_SESSION_KEY_PROBE_NAME, ui_session_key_readiness_probe)
     # Eager engine construction (G2.3-T2 #258); validates ``DATABASE_URL``
     # at startup so first-request latency doesn't absorb the pool build.
     get_engine()

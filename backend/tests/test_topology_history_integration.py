@@ -64,6 +64,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
@@ -87,11 +88,17 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations._handler_resolve import reset_connector_instance_cache
 from meho_backplane.settings import get_settings
+from meho_backplane.topology import query
 from meho_backplane.topology.annotate import NodeRef, annotate_edge
-from meho_backplane.topology.query import query_diff, query_history, query_timeline
 from meho_backplane.topology.refresh import refresh_target_topology
 from meho_backplane.topology.resolvers import NodeNotFoundError
+from meho_backplane.topology.visibility import EVERY_NODE
 from tests._time_limits import coverage_time_limit
+
+#: The tests here ask for the whole tenant. Who sees what is in test_ui_topology_read_scope.py.
+query_diff = partial(query.query_diff, visibility=EVERY_NODE)
+query_history = partial(query.query_history, visibility=EVERY_NODE)
+query_timeline = partial(query.query_timeline, visibility=EVERY_NODE)
 
 #: Name of the composite index the per-resource history walk rides --
 #: declared by migration ``0012`` on ``(tenant_id, node_id, valid_from

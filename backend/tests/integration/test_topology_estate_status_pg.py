@@ -17,16 +17,21 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from functools import partial
 from typing import Any
 
 import pytest
 from sqlalchemy import event, text
 
 from meho_backplane.db.engine import get_engine, get_sessionmaker
-from meho_backplane.topology.estate_status import read_topology_status
+from meho_backplane.topology import estate_status
+from meho_backplane.topology.visibility import EVERY_NODE
 from tests._time_limits import wallclock_limit
 from tests.fixtures import topology_estate_10k as fixture
 from tests.integration.conftest import DOCKER_AVAILABLE, SKIP_REASON
+
+#: The tests here ask for the whole tenant. Who sees what is in test_ui_topology_read_scope.py.
+read_topology_status = partial(estate_status.read_topology_status, visibility=EVERY_NODE)
 
 pytestmark = pytest.mark.skipif(not DOCKER_AVAILABLE, reason=SKIP_REASON)
 

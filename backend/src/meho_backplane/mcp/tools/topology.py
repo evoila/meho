@@ -183,6 +183,7 @@ from meho_backplane.topology.query import (
 from meho_backplane.topology.resolvers import NodeNotFoundError
 from meho_backplane.topology.schemas import PathDirection, TopologyEdge, TopologyNode
 from meho_backplane.topology.timeline_cursor import InvalidTimelineCursorError
+from meho_backplane.topology.visibility import EVERY_NODE
 from meho_backplane.untrusted_text import with_data_notice
 
 __all__: list[str] = []
@@ -1113,6 +1114,9 @@ async def _timeline_facet(
     try:
         result = await query_timeline(
             operator,
+            # A session with a connector list never gets here. The read scope of a
+            # service login is not applied to the graph reads of this tool.
+            visibility=EVERY_NODE,
             target_id=None,
             since=since_dt,
             until=until_dt,
@@ -1191,6 +1195,7 @@ async def _diff_facet(
     try:
         result = await query_diff(
             operator,
+            visibility=EVERY_NODE,
             ts1=ts1_dt,
             ts2=ts2_dt,
             changed_only=changed_only_raw,
@@ -1263,6 +1268,7 @@ async def _history_facet(
     result = await query_history(
         operator,
         target_name,
+        visibility=EVERY_NODE,
         kind=arguments.get("node_kind"),
         since=since_dt,
         until=until_dt,

@@ -16,8 +16,10 @@ The limits keep the answer small and the URL under the 8 kB that a common
 proxy accepts. A call over a limit gets 422; nothing is cut off silently. A
 view with more nodes on screen sends more calls.
 
-An id of another tenant and an id that never existed look the same: both are
-in ``missing_nodes`` / ``missing_groups``. When the database cannot answer,
+The numbers and the names are about what the caller may see
+(:mod:`meho_backplane.topology.visibility`). An id that the caller may not see,
+an id of another tenant and an id that never existed look the same: all are in
+``missing_nodes`` / ``missing_groups``. When the database cannot answer,
 the route says 503, never a status with zero counts.
 """
 
@@ -35,6 +37,7 @@ from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.topology.estate_status import TopologyStatus, read_topology_status
 from meho_backplane.topology.overview import GROUPS_CURSOR_PATTERN
 from meho_backplane.topology.structure import read_estate
+from meho_backplane.topology.visibility import read_node_visibility
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.roles import lift_ui_operator
 
@@ -73,15 +76,18 @@ def build_status_router() -> APIRouter:
         ] = None,
         session_ctx: UISessionContext = _require_ui_operator_dep,
     ) -> TopologyStatus:
-        """Health, discovery freshness and sensor gaps of the tenant and the named nodes."""
+        """Health, freshness and sensor gaps of what the caller may see, and of the named nodes."""
         mark: str | None = None
         try:
+            # The full login: a service login may have a read scope.
+            operator = await lift_ui_operator(session_ctx)
             if structure:
-                # The full login: a service login may have a read scope.
-                operator = await lift_ui_operator(session_ctx)
                 mark = (await read_estate(operator, cursor=cursor)).structure
             status = await read_topology_status(
-                session_ctx.tenant_id, node_ids=node, group_ids=group
+                operator.tenant_id,
+                visibility=await read_node_visibility(operator),
+                node_ids=node,
+                group_ids=group,
             )
         except (NoTargetViewError, SQLAlchemyError, OSError) as exc:
             _log.warning(

@@ -3155,8 +3155,9 @@ the Light and the Dark theme.
 
 ### Who sees which node
 
-The table and the drawer show only the nodes the caller may see. The rules are
-in `meho_backplane.topology.visibility`; the routes read them through
+The table, the drawer, the timeline, the history, the diff, the status and the
+focus answers show only the nodes the caller may see. The rules are in
+`meho_backplane.topology.visibility`; the first five read them through
 `meho_backplane.ui.routes.topology.read_access`.
 
 * Two limits count, and both must allow a target: the bound target view and
@@ -3180,8 +3181,38 @@ in `meho_backplane.topology.visibility`; the routes read them through
   It is never an empty table. The log line `ui_topology_read_unavailable` has
   only the tenant id and the class of the error.
 
-`list_nodes` needs a `visibility` argument, so a new caller cannot leave the
-question out. Tests: `tests/test_ui_topology_table_scope.py`.
+The timeline, the history and the diff judge each history row:
+
+* A node row shows one state: `after`, or `before` when the node was removed.
+  The target in that state must be visible, and so must the node as it is now,
+  when it still exists. A state without a target key hides the row; the other
+  state never stands in for it.
+* An edge row needs both of its nodes to exist and to be visible. They are the
+  ones in the state that the row shows.
+* The other state of a row can be on a hidden target, for example when the node
+  came from there. The history then leaves that state out, and the diff takes no
+  name or kind from it.
+* The rows are left out in the database, so a page of the timeline and the
+  1000-row cap of the diff count visible rows only.
+* A hidden node in the history, and a hidden target in the timeline filter, get
+  the same 404 as a name that never existed. Neither is in a list of names or
+  kinds to pick from.
+* A target filter that is an alias of several visible targets gets a 409 page
+  with their names to pick from, and nothing else about them.
+
+In the status, a hidden node or target that the caller names is in
+`missing_nodes` or `missing_groups`, and no count holds it.
+
+The estate page follows the same rule: the overview, the structure mark, an opened
+group or node, the links behind a line, the search and the branch. A node whose
+target is gone is in *Unassigned* for a caller without a limit only.
+
+`list_nodes`, `query_timeline`, `query_history`, `query_diff` and
+`read_topology_status` need a `visibility` argument, so a new caller cannot leave
+the question out. The REST routes and the MCP tool pass `EVERY_NODE`: they do not
+apply the read scope of a service login. Tests:
+`tests/test_ui_topology_table_scope.py`, `tests/test_ui_topology_read_scope.py`
+and, on PostgreSQL, `tests/integration/test_topology_read_scope_pg.py`.
 
 ### Cross-tenant isolation
 

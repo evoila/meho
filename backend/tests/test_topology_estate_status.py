@@ -14,6 +14,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
@@ -24,10 +25,14 @@ from meho_backplane.db.engine import get_engine, get_sessionmaker
 from meho_backplane.db.models import AuditLog, GraphEdge, GraphNode, Sensor, Target, Tenant
 from meho_backplane.settings import get_settings
 from meho_backplane.topology import estate_status
-from meho_backplane.topology.estate_status import TopologyStatus, read_topology_status
+from meho_backplane.topology.estate_status import TopologyStatus
 from meho_backplane.topology.explore import search_nodes
 from meho_backplane.topology.health import load_estate_health
 from meho_backplane.topology.scheduler import REFRESH_INTERVAL_SECONDS
+from meho_backplane.topology.visibility import EVERY_NODE
+
+#: The tests here ask for the whole tenant. Who sees what is in test_ui_topology_read_scope.py.
+read_topology_status = partial(estate_status.read_topology_status, visibility=EVERY_NODE)
 
 _TENANT_A = uuid.UUID("a1111111-1111-1111-1111-111111111111")
 _TENANT_B = uuid.UUID("b2222222-2222-2222-2222-222222222222")

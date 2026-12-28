@@ -18637,7 +18637,7 @@
           "ui-topology"
         ],
         "summary": "Ui Topology Status",
-        "description": "Health, discovery freshness and sensor gaps of the tenant and the named nodes.",
+        "description": "Health, freshness and sensor gaps of what the caller may see, and of the named nodes.",
         "operationId": "ui_topology_status_ui_topology_api_status_get",
         "parameters": [
           {
@@ -19006,6 +19006,9 @@
               }
             }
           },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -19074,6 +19077,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
           },
           "422": {
             "description": "Validation Error",
@@ -19167,6 +19173,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
           },
           "422": {
             "description": "Validation Error",
@@ -51594,8 +51603,9 @@
           },
           "not_on_map": {
             "type": "integer",
+            "nullable": true,
             "title": "Not On Map",
-            "description": "On no live node, so no node shows their state."
+            "description": "On no live node, so no node shows their state. Null for a caller who may see only a part of the tenant: such a sensor can belong to a hidden target."
           }
         },
         "type": "object",
@@ -51608,7 +51618,7 @@
           "not_on_map"
         ],
         "title": "SensorCounts",
-        "description": "Every sensor of the tenant, and how many give no usable answer."
+        "description": "Every sensor of the tenant, and how many give no usable answer.\n\nA caller who may see only a part of the tenant gets the sensors of the nodes\nthat it may see."
       },
       "SensorCreate": {
         "properties": {
@@ -55870,7 +55880,7 @@
             },
             "type": "array",
             "title": "Missing Groups",
-            "description": "Asked for, but not a group of this tenant."
+            "description": "Asked for, but not a group of this tenant that the caller may see."
           },
           "missing_nodes": {
             "items": {
@@ -55879,7 +55889,7 @@
             },
             "type": "array",
             "title": "Missing Nodes",
-            "description": "Asked for, but not a live node of this tenant."
+            "description": "Asked for, but not a live node of this tenant that the caller may see."
           },
           "structure": {
             "type": "string",

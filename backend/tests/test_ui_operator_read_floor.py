@@ -177,6 +177,7 @@ _OPERATOR_SEES_200: tuple[str, ...] = (
     "/ui/checks",
     "/ui/connectors",
     "/ui/operations",
+    "/ui/pickers/targets",
     "/ui/runbooks",
     "/ui/runners",
     "/ui/scheduler",

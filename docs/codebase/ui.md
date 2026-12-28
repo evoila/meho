@@ -64,6 +64,7 @@ own page:
 | `/ui/sensors` | the `meho_backplane.ui.routes` row of "Key types" below, and [`sensor.md`](sensor.md) |
 | `/ui/checks`, `/ui/conventions`, `/ui/operations`, `/ui/connectors/registry` (menu entry "Connectors") | the `meho_backplane.ui.routes` row of "Key types" below |
 | `/ui/get-started` (first menu entry, "Get started") | "Get started page" below |
+| `/ui/pickers/{kind}` | not a page: it answers the search fields of the forms, see [`ui-conventions.md`](ui-conventions.md#search-fields-nobody-copies-an-id) |
 | `/ui/event-sources` | no section yet (`ui/routes/event_source/`) |
 | `/ui/settings` | [`settings.md`](settings.md#the-settings-file-page-of-the-web-console) |
 | `/ui/secret-values/{id}` | "Secret values: one page and a fresh sign-in" below, and [`approvals.md`](approvals.md) |
@@ -276,6 +277,11 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   pages plus dense approval modals and topology drawers at `1280×800` and
   `1440×900` in both light and dark themes, and writes PNG snapshots to
   `.ui-snapshots/` for visual review.
+- **Search fields.** `pickers_browser.py` uses the
+  [search fields](ui-conventions.md#search-fields-nobody-copies-an-id) of the
+  forms with the keyboard and the mouse, checks what each form sends, and opens
+  the list on every form that has one, in both themes at `1280x800` and
+  `1440x900`. Set `MEHO_UI_SNAPSHOT_DIR` to a directory to get the pictures.
 
 - **Shared page pieces.** `ui_kit_browser.py` opens `ui_kit_page.html`, one
   dense page with every macro of `_ui_kit.html`, in both themes at 1280x800 and

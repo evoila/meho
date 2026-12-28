@@ -286,8 +286,8 @@ TARGETS_REMOVE_PARAMETER_SCHEMA: dict[str, Any] = {
             "format": "uuid",
             "description": (
                 "UUID of the target to remove, as `list_targets` returns it in "
-                "`id`. Never the name: a name or alias could point at another "
-                "target. Only targets of your own tenant are found."
+                "`id` with `include_id: true`. Never the name: a name or alias "
+                "could point at another target. Only targets of your own tenant are found."
             ),
         },
         "force": {

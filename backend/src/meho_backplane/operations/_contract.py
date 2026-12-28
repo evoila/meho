@@ -218,9 +218,9 @@ def _target_requirement(required: bool) -> dict[str, Any]:
     """Describe whether the op needs a target and how to name it."""
     if required:
         guidance = (
-            "This operation needs a target. Pass the target's name (or an "
-            'alias) as `target`, for example `"my-vcenter"`. Do not pass '
-            "the `id` that list_targets returns: target resolves by name."
+            "This operation needs a target. Pass the target's name from "
+            'list_targets (or an alias) as `target`, for example `"my-vcenter"`. Do not pass '
+            "a target id: target resolves by name."
         )
     else:
         guidance = (
@@ -249,8 +249,8 @@ def _recovery_guidance(*, target_required: bool, safety_level: str) -> list[str]
     if target_required:
         rules.append(
             "extras.error_code=target_required, no_target or "
-            "ambiguous_target: fix the target name (check list_targets), "
-            "then call again."
+            "ambiguous_target: use a name from extras.available_targets or "
+            "list_targets, then call again."
         )
     if safety_level == "destructive":
         rules.append(

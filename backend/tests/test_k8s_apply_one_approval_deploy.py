@@ -117,7 +117,6 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.delenv("K8S_APPLY_ONE_APPROVAL_HINT", raising=False)
-    monkeypatch.delenv("OPERATION_CONTRACT_GUIDANCE", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -306,7 +305,6 @@ async def test_search_operations_shows_the_texts_where_the_agent_reads_them(
 ) -> None:
     """With the hint switch on, both the summary and exact-op guidance show."""
     monkeypatch.setenv("K8S_APPLY_ONE_APPROVAL_HINT", str(hint_switch).lower())
-    monkeypatch.setenv("OPERATION_CONTRACT_GUIDANCE", "false")
     get_settings.cache_clear()
     await _seed()
     answer = await search_operations(

@@ -38,6 +38,7 @@ tests=(
   tests/browser/approvals_browser.py
   tests/browser/console_roles_browser.py
   tests/browser/web_smoke_browser.py
+  tests/browser/pickers_browser.py
   tests/browser/ui_kit_browser.py
   tests/browser/visual_hygiene_browser.py
 )

@@ -453,14 +453,11 @@ SEARCH_MEMORY_SHORT: Final = ShortText(
 LIST_OPERATION_GROUPS_SHORT: Final = ShortText(
     description=(
         "List the enabled operation groups of a connector, each with a "
-        "`when_to_use` text. Call this first when you do not know which operation "
-        "to use, then `search_operations` in the right group. A group can hold "
-        "reads and writes. An unknown `connector_id` fails; a connector that is not "
-        "ingested yet fails with the command to ingest it. An empty list means "
-        "nothing is enabled yet. Next page: `cursor` = `next_cursor`."
-        + AGENT_GUIDE_LINE
-        + INCLUDE_RAW_LINE
-        + GROUP_OPERATIONS_LINE
+        "`when_to_use` text. Call this first when you do not know the operation, "
+        "then `search_operations` in the right group. A group can hold reads and "
+        "writes. An unknown `connector_id` fails; one not ingested yet fails with "
+        "the ingest command. Empty list: nothing is enabled yet. Next page: "
+        "`cursor` = `next_cursor`." + AGENT_GUIDE_LINE + INCLUDE_RAW_LINE + GROUP_OPERATIONS_LINE
     ),
     inputs={
         "connector_id": '`<impl_id>-<version>`, e.g. "k8s-1.x". Not the product name.',

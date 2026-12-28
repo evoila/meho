@@ -40,11 +40,10 @@ write surface on top:
 * **``POST /ui/agents/{name}/delete``** -- delete submit. Success ->
   204 + ``HX-Redirect: /ui/agents``.
 
-The ``identity_ref`` field is free-text here (the picker over
-registered non-revoked principals is T4 #1832; until it lands a
-free-text field with inline 422 surfacing is the accepted shape per
-the #1825 issue body). A typo'd / revoked / cross-tenant ``identity_ref``
-surfaces as the inline ``identity_ref`` field error, not a generic 500.
+The ``identity_ref`` field searches the registered non-revoked principals
+(``templates/_picker.html``) and takes typed text too. A typo'd / revoked /
+cross-tenant ``identity_ref`` surfaces as the inline field error, not a
+generic 500.
 
 RBAC posture
 ------------

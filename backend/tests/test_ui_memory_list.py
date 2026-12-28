@@ -653,7 +653,7 @@ def test_list_datalist_overrides_inherited_hx_target() -> None:
     # The load-time options fetch must not rewrite the URL or drag the
     # filter form's tag/scope inputs into the request (#2069).
     assert 'hx-push-url="false"' in datalist_tag
-    assert 'hx-include="none"' in datalist_tag
+    assert 'hx-include="this"' in datalist_tag
 
 
 # ---------------------------------------------------------------------------

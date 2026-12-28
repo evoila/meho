@@ -820,7 +820,7 @@ that grep this section before trying to derive a URL:
 | `POST /api/v1/query/topology` | "The MCP tool is called `query_topology` so the REST endpoint must be too." | REST: `GET /api/v1/topology/{dependents,dependencies,path,…}/{name}` (since v0.2.1 #560). MCP: the `query_topology` tool dispatches under `POST /mcp` with `method="tools/call"` and `params.name="query_topology"`. The string `query_topology` is a JSON-RPC method-call parameter, not a path segment. |
 | `POST /api/v1/query/audit`, `…/call/operation`, `…/search/operations`, … (any `/api/v1/<tool-name-with-underscores-rewritten-as-slashes>`) | Same splice as the topology row. | `POST /mcp` for the MCP tool; the REST sister (if any) names the *resource* (`/api/v1/audit/*`, `/api/v1/operations/call`, `/api/v1/operations/search`), not the tool. |
 
-The full MCP tool list (26 working-surface tools, 81 in total) is
+The full MCP tool list (27 working-surface tools, 83 in total) is
 in [`docs/codebase/mcp.md`](mcp.md); none of these names is ever a
 URL path segment.
 

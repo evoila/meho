@@ -3633,9 +3633,10 @@ hidden as in a direct call.
 | MCP | `call_operation(connector_id, op_id, approval_request_id)` |
 | Web console | the request's page shows the summary (`resume_outcome`) |
 
-An agent on MCP that sends the request id as `run_id` gets a `-32602` error
+An agent on MCP that sends the request id as the `run_id` of
+`check_operation_run` gets a `-32602` error
 with `data.reason="run_id_is_approval_request"` and a text that names the
-way to read it (`approval_request_id`). Only the caller's own request in its
+way to read it (`call_operation` with `approval_request_id`). Only the caller's own request in its
 tenant gets this text. A request of another person or another tenant gets the
 usual `unknown_run` (`_unknown_run_for` in `mcp/tools/_call_operation_async.py`).
 

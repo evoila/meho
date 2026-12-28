@@ -55,6 +55,7 @@ from tests.mcp_test_fixtures import (
 EXPECTED_DECLARING_TOOLS: frozenset[str] = frozenset(
     {
         "call_operation",
+        "check_operation_run",
         "meho_automation_list",
         "create_doc_collections",
         "delete_doc_collections",
@@ -257,6 +258,9 @@ def _body_encode(value: Any) -> bytes:
         ("call_operation", "error", True),
         ("call_operation", "denied", True),
         ("call_operation", "rate_limited", True),
+        ("check_operation_run", "ok", False),
+        ("check_operation_run", "awaiting_approval", False),
+        ("check_operation_run", "error", True),
         ("preview_operation", "ok", False),
         ("preview_operation", "unavailable", False),
         ("preview_operation", "error", True),

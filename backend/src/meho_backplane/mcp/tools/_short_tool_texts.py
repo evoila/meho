@@ -29,6 +29,7 @@ __all__ = [
     "BROADCAST_RECENT_SHORT",
     "BROADCAST_WATCH_SHORT",
     "CALL_OPERATION_SHORT",
+    "CHECK_OPERATION_RUN_SHORT",
     "CONNECTOR_LIST_SHORT",
     "LIST_OPERATION_GROUPS_SHORT",
     "LIST_TARGETS_SHORT",
@@ -295,14 +296,13 @@ CALL_OPERATION_SHORT: Final = ShortText(
     description=(
         "Run an operation after `search_operations` gave `op_id` and you checked "
         "`safety_level` and `requires_approval`. Returns `status` "
-        '("ok", "error", "denied", "awaiting_approval", ...) and `result`.\n'
+        "(ok, error, denied, awaiting_approval, ...) and `result`.\n"
         "Never retry `invalid_params` unchanged (fix from `extras.validation_errors`). "
         "On `delivery='partial'`, read more via `result_query` (already ran). "
-        "For slow ops pass `async: true` (`extras.run_id`), then poll with `run_id` "
-        "and `wait_seconds`. Check a waiting approval with `approval_request_id`."
+        "For slow ops pass `async: true`, then use `check_operation_run`."
     ),
     inputs={
-        "op_id": "Operation id from `search_operations`.",
+        "op_id": "From `search_operations`.",
         "target": _TARGET,
         "target.fqdn": "Host for this call only.",
         "params": (
@@ -314,12 +314,21 @@ CALL_OPERATION_SHORT: Final = ShortText(
         ),
         "idempotency_key": "Retry key for approval wait.",
         "async": "Run in background.",
-        "run_id": "Check an `async` call. Nothing runs again.",
-        "wait_seconds": "With `run_id`: max wait seconds.",
         "approval_request_id": (
             "Check your approval (`extras.approval_request_id`). "
             "Send only `connector_id`, `op_id` and this. Nothing runs."
         ),
+    },
+)
+
+CHECK_OPERATION_RUN_SHORT: Final = ShortText(
+    description=(
+        "Check a call you started with `async: true`. Nothing runs again. `status` is "
+        "pending or running until the call ends; then you get its answer."
+    ),
+    inputs={
+        "run_id": "`extras.run_id` of the call.",
+        "wait_seconds": None,
     },
 )
 

@@ -61,6 +61,7 @@ SHORT_TEXTS: dict[str, ShortText] = {
     "search_operations": texts.SEARCH_OPERATIONS_SHORT,
     "meho_broadcast_recent": texts.BROADCAST_RECENT_SHORT,
     "call_operation": texts.CALL_OPERATION_SHORT,
+    "check_operation_run": texts.CHECK_OPERATION_RUN_SHORT,
     "meho_broadcast_announce": texts.BROADCAST_ANNOUNCE_SHORT,
     "search_knowledge": texts.SEARCH_KNOWLEDGE_SHORT,
     "list_targets": texts.LIST_TARGETS_SHORT,

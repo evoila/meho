@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Async mode for the MCP ``call_operation`` tool (#3695).
+"""Background calls over MCP: ``call_operation`` starts, ``check_operation_run`` reads (#3695).
 
 The MCP twin of ``POST /api/v1/operations/call`` with ``async: true``
 (#3079). A long multi-step call (for example an OVF deploy that runs for
@@ -11,15 +11,17 @@ many minutes) should not hold one MCP request open for its whole run:
   and answers at once with ``status="pending"`` and ``extras.run_id``. It
   uses the same ``operation_run`` row and the same background runner as the
   REST route, so the policy gate, approvals and audit rows are the same.
-* ``call_operation`` with the same ``connector_id`` and ``op_id`` plus
-  ``run_id`` reads that run. While it runs the answer is ``status="pending"``
-  or ``status="running"`` with ``extras.started_at``. When it is done the
-  answer is the stored ``OperationResult`` of the call.
-* ``wait_seconds`` (with ``run_id``) makes the check wait up to that many
-  seconds for the run to end (#5264). An agent with no shell cannot sleep
-  between checks, so without it the agent would send check after check.
+* ``check_operation_run`` with that ``run_id`` reads the run. While it runs
+  the answer is ``status="pending"`` or ``status="running"`` with
+  ``extras.started_at``. When it is done the answer is the stored
+  ``OperationResult`` of the call.
+* ``wait_seconds`` makes the check wait up to that many seconds for the run
+  to end (#5264). An agent with no shell cannot sleep between checks, so
+  without it the agent would send check after check.
 
-No new MCP tool is added: the working surface does not change.
+The two jobs are two tools on purpose. When ``call_operation`` did both,
+small models mixed the inputs of the two jobs. In one evaluation of
+open-weight models, 42 to 72 percent of the failed tool calls were such calls.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from meho_backplane.db.models import (
     OperationRunStatus,
 )
 from meho_backplane.mcp.audit import write_mcp_audit_row
+from meho_backplane.mcp.profiles import profile_admits_connector
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools._call_operation_status import (
     read_own_request_by_id,
@@ -59,9 +62,9 @@ from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERT
 __all__ = ["poll_call", "submit_async_call"]
 
 _NEXT_STEP = (
-    "The operation runs in the background. To check it, call `call_operation` "
-    "again with the same `connector_id` and `op_id` and this `run_id`. Do not "
-    "start the same call again."
+    "The operation runs in the background. To check it, call "
+    "`check_operation_run` with this `run_id`; add `wait_seconds` to wait for "
+    "the end. Do not start the same call again."
 )
 
 
@@ -294,7 +297,8 @@ async def submit_async_call(
 
 def _unknown_run(raw: str) -> McpInvalidParamsError:
     return McpInvalidParamsError(
-        f"no async run {raw!r} for this connector_id and op_id",
+        f"no async run {raw!r} that you started. Use the `extras.run_id` of the "
+        "`call_operation` answer with `async: true`",
         data={"reason": "unknown_run", "run_id": raw},
     )
 
@@ -321,7 +325,10 @@ async def _unknown_run_for(operator: Operator, run_id: uuid.UUID) -> McpInvalidP
     raw = str(run_id)
     if not await _owns_approval_request(operator, run_id):
         return _unknown_run(raw)
-    way = f"send the same `connector_id` and `op_id` with `approval_request_id: {raw}`"
+    way = (
+        "call `call_operation` with the same `connector_id` and `op_id` and "
+        f"`approval_request_id: {raw}`"
+    )
     return McpInvalidParamsError(
         f"{raw!r} is the id of your approval request, not of an async run. To read "
         f"the request and the outcome of its approved run, {way}.",
@@ -331,7 +338,6 @@ async def _unknown_run_for(operator: Operator, run_id: uuid.UUID) -> McpInvalidP
 
 async def poll_call(
     operator: Operator,
-    arguments: dict[str, Any],
     raw_run_id: str,
     *,
     wait_seconds: float = 0,
@@ -339,15 +345,15 @@ async def poll_call(
     """Read an async run started by :func:`submit_async_call`.
 
     Tenant-scoped like ``GET /api/v1/operations/runs/{handle}``. The run must
-    also match the ``connector_id`` and ``op_id`` of this call, and must have
-    been started by the caller; an unknown, other-tenant, mismatched or
-    other-person run gives the same ``unknown_run`` error, so the answer
-    tells nothing about other runs. A run started under another MCP tool
-    profile, or under no profile, is unknown to a session whose profile has
-    a connector list, the same rule as a stored result (#6099). With
-    ``wait_seconds`` above 0 the check
+    have been started by the caller; an unknown, other-tenant or other-person
+    run gives the same ``unknown_run`` error, so the answer tells nothing
+    about other runs. A run started under another MCP tool profile, or under
+    no profile, is unknown to a session whose profile has a connector list,
+    the same rule as a stored result (#6099). So is a run on a connector that
+    is no longer on that list. The connector and the operation come from the
+    stored run, never from the caller. With ``wait_seconds`` above 0 the check
     waits up to that long for the run to end; the run is checked against the
-    call first, so a wrong ``run_id`` is refused at once. The tool's
+    caller first, so a wrong ``run_id`` is refused at once. The tool's
     ``inputSchema`` keeps ``wait_seconds`` between 0 and the limit.
     """
     try:
@@ -359,14 +365,13 @@ async def poll_call(
         row = await service.poll(operator, run_id)
     except OperationRunNotFoundError as exc:
         raise await _unknown_run_for(operator, run_id) from exc
-    op_id = str(arguments["op_id"])
     if (
-        row.connector_id != arguments["connector_id"]
-        or row.op_id != op_id
-        or not run_result_visible_to(row, operator)
+        not run_result_visible_to(row, operator)
         or row.mcp_profile != result_profile_scope(operator.mcp_tool_profile)
+        or not profile_admits_connector(operator.mcp_tool_profile, row.connector_id)
     ):
         raise _unknown_run(raw_run_id)
+    op_id = row.op_id
     if wait_seconds > 0:
         try:
             row = await service.wait_until_done(operator, row, wait_seconds=wait_seconds)

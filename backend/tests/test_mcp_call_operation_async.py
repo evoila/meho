@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Async mode for the MCP ``call_operation`` tool (#3695).
+"""Background calls over MCP: ``call_operation`` starts, ``check_operation_run`` reads (#3695).
 
 ``call_operation`` with ``async: true`` starts the call in the background
 (the same ``operation_run`` runner as ``POST /api/v1/operations/call`` with
 ``async: true``) and answers at once with ``status="pending"`` and
-``extras.run_id``. ``call_operation`` with the same ``connector_id`` /
-``op_id`` and that ``run_id`` reads the run back. Every answer must still
-match the tool's declared ``outputSchema``.
+``extras.run_id``. ``check_operation_run`` with that ``run_id`` reads the
+run back. Every answer must still match the tool's declared ``outputSchema``.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from typing import Any
 import jsonschema
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -51,16 +51,27 @@ _CONNECTOR = "topology-graph-1.x"
 _OP = "topology.create_node"
 
 
-def _call(client: TestClient, arguments: dict[str, Any], *, req_id: int = 1) -> Any:
+def _call(
+    client: TestClient,
+    arguments: dict[str, Any],
+    *,
+    req_id: int = 1,
+    tool: str = "call_operation",
+) -> Any:
     return post_mcp(
         client,
         {
             "jsonrpc": "2.0",
             "id": req_id,
             "method": "tools/call",
-            "params": {"name": "call_operation", "arguments": arguments},
+            "params": {"name": tool, "arguments": arguments},
         },
     )
+
+
+def _check(client: TestClient, run_id: object, *, req_id: int = 1, **more: Any) -> Any:
+    """Read a run with ``check_operation_run``."""
+    return _call(client, {"run_id": str(run_id), **more}, req_id=req_id, tool="check_operation_run")
 
 
 def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
@@ -151,10 +162,11 @@ async def test_async_call_returns_pending_then_the_stored_result(
     run_id = started["extras"]["run_id"]
     assert uuid.UUID(run_id)
     assert started["extras"]["async"] is True
+    assert "`check_operation_run` with this `run_id`" in started["extras"]["next_step"]
 
     final: dict[str, Any] = {}
     for attempt in range(100):
-        final = _structured(_call(client, {**base, "run_id": run_id}, req_id=attempt + 2))
+        final = _structured(_check(client, run_id, req_id=attempt + 2))
         if final["status"] not in ("pending", "running"):
             break
         await asyncio.sleep(0.05)
@@ -172,9 +184,7 @@ async def test_running_run_reports_running_with_start_time(
 ) -> None:
     client, _op = client_with_operator
     run_id = await _insert_run(status=OperationRunStatus.RUNNING)
-    payload = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)})
-    )
+    payload = _structured(_check(client, run_id))
     assert payload["status"] == "running"
     assert payload["extras"]["started_at"] is not None
     assert payload["duration_ms"] >= 5 * 60 * 1000 - 1000
@@ -219,9 +229,7 @@ async def test_finished_run_near_the_ceiling_stays_within_the_limit(
     stored = _stored_ok_result_just_under_the_ceiling(limit)
     run_id = await _insert_run(status=OperationRunStatus.SUCCEEDED, result=stored)
 
-    payload = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)})
-    )
+    payload = _structured(_check(client, run_id))
 
     assert measure_delivered_wire_bytes(payload) <= limit
     assert payload["status"] == "ok"
@@ -248,9 +256,7 @@ async def test_finished_run_with_room_keeps_its_result_and_run_details(
     ).model_dump(mode="json")
     run_id = await _insert_run(status=OperationRunStatus.SUCCEEDED, result=stored)
 
-    payload = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)})
-    )
+    payload = _structured(_check(client, run_id))
 
     assert payload["status"] == "ok"
     assert payload["result"] == {"node": "small"}
@@ -269,7 +275,7 @@ async def test_failed_run_reports_an_error(
     client, _op = client_with_operator
     run_id = await _insert_run(status=OperationRunStatus.FAILED, error="worker lost its lease")
     payload = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)}),
+        _check(client, run_id),
         is_error=True,
     )
     assert payload["status"] == "error"
@@ -287,7 +293,7 @@ async def test_uncertain_run_says_do_not_run_it_again(
         status=OperationRunStatus.UNCERTAIN, error=OPERATION_RUN_REAPER_UNCERTAIN_REASON
     )
     payload = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)}),
+        _check(client, run_id),
         is_error=True,
     )
     assert payload["status"] == "error"
@@ -304,22 +310,62 @@ async def test_uncertain_run_says_do_not_run_it_again(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-async def test_unknown_mismatched_or_foreign_run_is_unknown_run(
+async def test_unknown_or_foreign_run_is_unknown_run(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
-    client, _op = client_with_operator
-    base = {"connector_id": _CONNECTOR, "op_id": _OP}
-    other_op_run = await _insert_run(status=OperationRunStatus.RUNNING, op_id="topology.other")
-    foreign_run = await _insert_run(status=OperationRunStatus.RUNNING, tenant_id=uuid.uuid4())
+    """No such run, the same login in a 2nd tenant, or another person: one answer for all."""
+    client, operator = client_with_operator
+    secret = {"status": "ok", "op_id": _OP, "result": {"secret": "fake-value"}}
+    foreign_run = await _insert_run(
+        status=OperationRunStatus.SUCCEEDED,
+        tenant_id=uuid.uuid4(),
+        identity_sub=operator.sub,
+        result=secret,
+    )
     other_person_run = await _insert_run(
         status=OperationRunStatus.SUCCEEDED,
         identity_sub="someone-else",
-        result={"status": "ok", "op_id": _OP, "result": {"secret": "fake-value"}},
+        result=secret,
     )
 
-    for run_id in (uuid.uuid4(), other_op_run, foreign_run, other_person_run):
-        response = _call(client, {**base, "run_id": str(run_id)})
+    for run_id in (uuid.uuid4(), foreign_run, other_person_run):
+        response = _check(client, run_id)
         assert _invalid_params_reason(response) == "unknown_run"
+        assert "fake-value" not in response.text
+        assert _OP not in response.text
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"run_id": ""},
+        {"run_id": None},
+        {"run_id": 7},
+        {"run_id": "not-a-uuid"},
+        {"wait_seconds": 5},
+        {"run_id": str(uuid.uuid4()), "op_id": _OP},
+    ],
+)
+def test_bad_input_of_a_check_is_refused(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    arguments: dict[str, Any],
+) -> None:
+    client, _op = client_with_operator
+    body = _call(client, arguments, tool="check_operation_run").json()
+    assert body["error"]["code"] == -32602, body
+    assert "inputSchema" in body["error"]["message"]
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.READ_ONLY], indirect=True)
+async def test_a_reader_reads_the_run_it_started(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+) -> None:
+    """A Reader may start a read in the background, so it may also check it."""
+    client, operator = client_with_operator
+    run_id = await _insert_run(status=OperationRunStatus.RUNNING, identity_sub=operator.sub)
+    assert _structured(_check(client, run_id))["status"] == "running"
 
 
 async def _insert_request(*, sub: str, tenant_id: uuid.UUID = OPERATOR_TENANT_ID) -> uuid.UUID:
@@ -361,11 +407,12 @@ async def test_own_approval_request_id_as_run_id_names_the_way_to_read_it(
     client, operator = client_with_operator
     request_id = await _insert_request(sub=operator.sub)
 
-    response = _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(request_id)})
+    response = _check(client, request_id)
 
     assert _invalid_params_reason(response) == "run_id_is_approval_request"
     message = response.json()["error"]["message"]
     assert "is the id of your approval request, not of an async run" in message
+    assert "call `call_operation`" in message
     assert f"`approval_request_id: {request_id}`" in message
 
 
@@ -379,37 +426,66 @@ async def test_other_persons_or_tenants_request_id_as_run_id_is_unknown_run(
     other_tenant = await _insert_request(sub=operator.sub, tenant_id=uuid.uuid4())
 
     for request_id in (other_person, other_tenant):
-        response = _call(
-            client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(request_id)}
-        )
+        response = _check(client, request_id)
         assert _invalid_params_reason(response) == "unknown_run"
         assert "approval request" not in response.json()["error"]["message"]
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-def test_async_with_run_id_is_refused(
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"run_id": str(uuid.uuid4())},
+        {"wait_seconds": 5},
+        {"async": True, "run_id": str(uuid.uuid4()), "wait_seconds": 5},
+    ],
+)
+async def test_call_operation_refuses_the_check_inputs_and_names_the_tool(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    extra: dict[str, Any],
+) -> None:
+    """A client with an old tool list starts nothing and learns which tool to call."""
+    client, _op = client_with_operator
+    response = _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "params": {}, **extra})
+    body = response.json()
+    assert body["error"]["code"] == -32602, body
+    message = body["error"]["message"]
+    assert "Nothing ran." in message
+    assert "`check_operation_run` with only `run_id`" in message
+    assert str(extra.get("run_id", "no-id")) not in message
+    async with get_sessionmaker()() as session:
+        assert (await session.execute(select(OperationRun))).scalars().all() == []
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+def test_other_unknown_inputs_get_no_pointer_to_the_check_tool(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
     client, _op = client_with_operator
-    response = _call(
-        client,
-        {"connector_id": _CONNECTOR, "op_id": _OP, "async": True, "run_id": str(uuid.uuid4())},
-    )
-    assert _invalid_params_reason(response) == "async_with_run_id"
+    response = _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "made_up": 1})
+    message = response.json()["error"]["message"]
+    assert "inputSchema" in message
+    assert "check_operation_run" not in message
 
 
-def test_async_controls_are_declared_on_the_input_schema() -> None:
-    """``async`` / ``run_id`` are optional; the required set does not change."""
-    entry = mcp_registry.get_tool("call_operation")
-    assert entry is not None
-    schema = entry[0].inputSchema
-    assert schema["properties"]["async"]["type"] == "boolean"
-    assert schema["properties"]["run_id"]["format"] == "uuid"
-    wait = schema["properties"]["wait_seconds"]
+def test_each_tool_declares_only_the_inputs_of_its_own_job() -> None:
+    """``call_operation`` starts; ``check_operation_run`` checks. No input is on both."""
+    call = mcp_registry.get_tool("call_operation")
+    check = mcp_registry.get_tool("check_operation_run")
+    assert call is not None
+    assert check is not None
+    call_schema, check_schema = call[0].inputSchema, check[0].inputSchema
+    assert call_schema["properties"]["async"]["type"] == "boolean"
+    assert call_schema["required"] == ["connector_id", "op_id"]
+    assert set(check_schema["properties"]) == {"run_id", "wait_seconds"}
+    assert not set(call_schema["properties"]) & set(check_schema["properties"])
+    assert check_schema["required"] == ["run_id"]
+    assert check_schema["additionalProperties"] is False
+    assert check_schema["properties"]["run_id"]["format"] == "uuid"
+    wait = check_schema["properties"]["wait_seconds"]
     assert wait["type"] == "integer"
     assert wait["minimum"] == 0
     assert wait["maximum"] == MAX_RUN_WAIT_SECONDS
-    assert schema["required"] == ["connector_id", "op_id"]
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +514,7 @@ def test_one_waiting_check_gets_the_result_of_a_run_that_ends_during_the_wait(
     run_id = started["extras"]["run_id"]
 
     before = time.monotonic()
-    final = _structured(_call(client, {**base, "run_id": run_id, "wait_seconds": 20}, req_id=2))
+    final = _structured(_check(client, run_id, wait_seconds=20, req_id=2))
 
     assert final["status"] == "awaiting_approval", final
     assert uuid.UUID(final["extras"]["approval_request_id"])
@@ -457,12 +533,7 @@ async def test_waiting_check_answers_running_when_the_time_is_up(
     run_id = await _insert_run(status=OperationRunStatus.RUNNING)
 
     before = time.monotonic()
-    payload = _structured(
-        _call(
-            client,
-            {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id), "wait_seconds": 1},
-        )
-    )
+    payload = _structured(_check(client, run_id, wait_seconds=1))
     assert payload["status"] == "running"
     assert "next_step" in payload["extras"]
     assert time.monotonic() - before >= 1
@@ -483,10 +554,8 @@ async def test_no_wait_answers_at_once(
     monkeypatch.setattr(OperationRunService, "wait_until_done", no_wait)
     client, _op = client_with_operator
     run_id = await _insert_run(status=OperationRunStatus.RUNNING)
-    arguments: dict[str, Any] = {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)}
-    if wait_seconds is not None:
-        arguments["wait_seconds"] = wait_seconds
-    assert _structured(_call(client, arguments))["status"] == "running"
+    more = {} if wait_seconds is None else {"wait_seconds": wait_seconds}
+    assert _structured(_check(client, run_id, **more))["status"] == "running"
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
@@ -496,8 +565,7 @@ def test_bad_wait_seconds_is_refused(
     bad: Any,
 ) -> None:
     client, _op = client_with_operator
-    arguments = {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(uuid.uuid4())}
-    response = _call(client, {**arguments, "wait_seconds": bad})
+    response = _check(client, uuid.uuid4(), wait_seconds=bad)
     body = response.json()
     assert body["error"]["code"] == -32602, body
     assert "inputSchema" in body["error"]["message"]
@@ -508,9 +576,8 @@ def test_wait_seconds_above_the_limit_names_the_limit(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
     client, _op = client_with_operator
-    arguments = {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(uuid.uuid4())}
     refused = MAX_RUN_WAIT_SECONDS + 1
-    response = _call(client, {**arguments, "wait_seconds": refused})
+    response = _check(client, uuid.uuid4(), wait_seconds=refused)
     body = response.json()
     assert body["error"]["code"] == -32602, body
     message = body["error"]["message"]
@@ -518,15 +585,6 @@ def test_wait_seconds_above_the_limit_names_the_limit(
     assert f"<= {MAX_RUN_WAIT_SECONDS}" in message
     assert "(maximum)" in message
     assert str(refused) not in message
-
-
-@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-def test_wait_seconds_without_run_id_is_refused(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-) -> None:
-    client, _op = client_with_operator
-    response = _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "wait_seconds": 5})
-    assert _invalid_params_reason(response) == "wait_without_run_id"
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
@@ -539,9 +597,8 @@ async def test_wrong_run_is_refused_before_any_wait(
 
     monkeypatch.setattr(OperationRunService, "wait_until_done", no_wait)
     client, _op = client_with_operator
-    other_op_run = await _insert_run(status=OperationRunStatus.RUNNING, op_id="topology.other")
-    response = _call(
-        client,
-        {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(other_op_run), "wait_seconds": 10},
+    other_person_run = await _insert_run(
+        status=OperationRunStatus.RUNNING, identity_sub="someone-else"
     )
+    response = _check(client, other_person_run, wait_seconds=10)
     assert _invalid_params_reason(response) == "unknown_run"

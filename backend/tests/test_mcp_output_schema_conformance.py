@@ -81,6 +81,7 @@ _DOCS_CAPABILITY = "meho-docs"
 _COVERED_TOOLS: frozenset[str] = frozenset(
     {
         "call_operation",
+        "check_operation_run",
         "meho_automation_list",
         "create_doc_collections",
         "delete_doc_collections",

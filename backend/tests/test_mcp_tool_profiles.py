@@ -58,6 +58,7 @@ from tests.mcp_test_fixtures import (
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
     seeded_operator_tenant,  # noqa: F401 — pytest-discovered fixture
 )
+from tests.test_mcp_tool_text_budget import tool_text_size
 
 
 def _operator(
@@ -171,7 +172,12 @@ def test_profile_only_removes_tools() -> None:
     full = _listed(_operator(TenantRole.READ_ONLY))
     in_profile = _listed(_operator(TenantRole.READ_ONLY, profile="operate"))
     assert in_profile <= full
-    assert in_profile == {"meho_status", "call_operation", "preview_operation"}
+    assert in_profile == {
+        "meho_status",
+        "call_operation",
+        "check_operation_run",
+        "preview_operation",
+    }
 
 
 def test_no_profile_keeps_the_full_list() -> None:
@@ -182,11 +188,11 @@ def test_no_profile_keeps_the_full_list() -> None:
 
 
 def test_profiles_are_much_smaller_than_the_full_list() -> None:
-    """The point of a profile: far less tool text before the question."""
-    full = all_tools_for(_operator())
+    """The point of a profile: at most half of the tool text before the question."""
+    full = sum(tool_text_size(tool) for tool in all_tools_for(_operator()))
     for profile in TOOL_PROFILES:
         tools = all_tools_for(_operator(profile=profile))
-        assert len(tools) * 2 <= len(full), profile
+        assert sum(tool_text_size(tool) for tool in tools) * 2 <= full, profile
 
 
 @pytest.mark.parametrize("profile", sorted(TOOL_PROFILES))

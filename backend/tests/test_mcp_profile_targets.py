@@ -567,7 +567,9 @@ async def test_list_targets_without_a_connector_list_keeps_the_row_cursor(
 # ---------------------------------------------------------------------------
 
 
-async def _run(tenant_id: uuid.UUID, profile: str | None) -> uuid.UUID:
+async def _run(
+    tenant_id: uuid.UUID, profile: str | None, *, connector_id: str = _CONNECTOR_ID
+) -> uuid.UUID:
     async with get_sessionmaker()() as session, session.begin():
         session.add(Tenant(id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", name="t"))
         await session.flush()
@@ -576,7 +578,7 @@ async def _run(tenant_id: uuid.UUID, profile: str | None) -> uuid.UUID:
             tenant_id=tenant_id,
             identity_sub="op-profile-target",
             origin=OperationRunOrigin.DIRECT,
-            connector_id=_CONNECTOR_ID,
+            connector_id=connector_id,
             op_id=_INGESTED_OP,
             mcp_profile=result_profile_scope(profile),
         )
@@ -584,8 +586,7 @@ async def _run(tenant_id: uuid.UUID, profile: str | None) -> uuid.UUID:
 
 
 async def _poll(operator: Operator, run_id: uuid.UUID) -> dict[str, Any]:
-    arguments = {"connector_id": _CONNECTOR_ID, "op_id": _INGESTED_OP}
-    return await poll_call(operator, arguments, str(run_id))
+    return await poll_call(operator, str(run_id))
 
 
 @pytest.mark.parametrize(
@@ -615,6 +616,18 @@ async def test_a_run_is_read_only_under_the_profile_that_started_it(
     with pytest.raises(McpInvalidParamsError) as caught:
         await _poll(operator, run_id)
     assert caught.value.data["reason"] == "unknown_run"
+
+
+@pytest.mark.asyncio
+async def test_a_run_on_a_connector_that_left_the_profile_list_is_unknown() -> None:
+    """The profile's list can get shorter after the run started: the list of now counts."""
+    tenant_id = uuid.uuid4()
+    run_id = await _run(tenant_id, "fence-only", connector_id="outside-rest-1.0")
+
+    with pytest.raises(McpInvalidParamsError) as caught:
+        await _poll(_operator(tenant_id, "fence-only"), run_id)
+    assert caught.value.data["reason"] == "unknown_run"
+    assert "outside-rest" not in str(caught.value)
 
 
 # ---------------------------------------------------------------------------

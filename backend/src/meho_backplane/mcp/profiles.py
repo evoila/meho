@@ -85,6 +85,7 @@ INVESTIGATE_TOOLS: Final[frozenset[str]] = frozenset(
         "list_operation_groups",
         "search_operations",
         "call_operation",
+        "check_operation_run",
         "result_query",
         "search_knowledge",
         "search_memory",

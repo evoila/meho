@@ -187,10 +187,6 @@
             "minLength": 1,
             "type": "string"
           },
-          "run_id": {
-            "format": "uuid",
-            "type": "string"
-          },
           "target": {
             "minLength": 1,
             "properties": {
@@ -208,12 +204,6 @@
               "object",
               "null"
             ]
-          },
-          "wait_seconds": {
-            "default": 0,
-            "maximum": 50,
-            "minimum": 0,
-            "type": "integer"
           },
           "work_ref": {
             "minLength": 1,
@@ -321,6 +311,101 @@
               "note"
             ],
             "type": "object"
+          }
+        },
+        "required": [
+          "status",
+          "op_id",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "surface": "working"
+    },
+    {
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "wait_seconds": {
+            "default": 0,
+            "maximum": 50,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "name": "check_operation_run",
+      "outputSchema": {
+        "properties": {
+          "audit_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data_notice": {
+            "type": "string"
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": "number"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extras": {
+            "type": "object"
+          },
+          "handle": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "op_id": {
+            "type": "string"
+          },
+          "result": {},
+          "status": {
+            "enum": [
+              "ok",
+              "error",
+              "denied",
+              "awaiting_approval",
+              "rate_limited",
+              "pending",
+              "running"
+            ],
+            "type": "string"
           }
         },
         "required": [

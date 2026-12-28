@@ -461,7 +461,7 @@ Frozen Pydantic model with `MappingProxyType`-wrapped nested mappings (via `@mod
 
 ## The operation meta-tools
 
-[`operations/meta_tools.py`](../../backend/src/meho_backplane/operations/meta_tools.py) ships the agent-facing surface over the substrate. Four of the 26 working-surface meta-tools ([`docs/codebase/mcp.md`](../codebase/mcp.md)) live here: the three below and `preview_operation`, which answers what `call_operation` would do without running it.
+[`operations/meta_tools.py`](../../backend/src/meho_backplane/operations/meta_tools.py) ships the agent-facing surface over the substrate. Four of the 27 working-surface meta-tools ([`docs/codebase/mcp.md`](../codebase/mcp.md)) live here: the three below and `preview_operation`, which answers what `call_operation` would do without running it.
 
 ### `list_operation_groups(connector_id)`
 

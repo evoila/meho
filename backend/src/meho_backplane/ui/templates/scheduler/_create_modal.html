@@ -33,6 +33,7 @@
   fragment), and the route re-mints + re-sets the ``meho_csrf`` cookie on
   every modal render so the double-submit pair lines up (#1693 / #1754).
 -#}
+{% from "_picker.html" import picker %}
 <dialog id="scheduler-create-modal" class="modal">
   <div class="modal-box max-w-2xl">
     <h3 class="font-semibold text-lg" id="scheduler-create-modal-title">Create scheduled trigger</h3>
@@ -43,7 +44,7 @@
       </div>
     {% endif %}
 
-    {% if not agent_definitions %}
+    {% if not has_agents %}
       <div role="alert" class="alert alert-warning text-sm mt-2">
         <span>
           This tenant has no agent definitions yet. A trigger needs an agent
@@ -67,19 +68,16 @@
       {# ---------- Agent definition ---------- #}
       <label class="flex flex-col gap-1">
         <span class="text-sm font-medium">Agent definition</span>
-        <select
+        <input
+          type="text"
           name="agent_definition_id"
-          class="select select-bordered select-sm w-full"
+          class="input input-sm w-full"
           required
+          maxlength="256"
+          placeholder="Search an agent"
           aria-label="Agent definition"
-        >
-          <option value="" disabled selected>Select an agent…</option>
-          {% for agent in agent_definitions %}
-            <option value="{{ agent.id }}">
-              {{ agent.name }}{% if not agent.enabled %} (disabled){% endif %}
-            </option>
-          {% endfor %}
-        </select>
+          {{ picker("agents", writes="id") }}
+        />
       </label>
 
       {# ---------- Kind switch ---------- #}
@@ -287,7 +285,7 @@
           type="submit"
           class="btn btn-sm btn-primary"
           data-action="create-submit"
-          {% if not agent_definitions %}disabled{% endif %}
+          {% if not has_agents %}disabled{% endif %}
         >
           Create trigger
         </button>

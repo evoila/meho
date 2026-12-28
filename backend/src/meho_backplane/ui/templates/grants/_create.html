@@ -1,4 +1,5 @@
 {% from "_components.html" import button %}
+{% from "_picker.html" import picker %}
 {% set values = values | default({}) %}
 {% set errors = errors | default({}) %}
 {%- macro error_for(field) -%}
@@ -20,7 +21,7 @@
 
       <label class="block space-y-1">
         <span class="text-sm font-medium">Principal sub</span>
-        <input type="text" name="principal_sub" value="{{ values.get('principal_sub', '') }}" required minlength="1" maxlength="512" class="input w-full font-mono{{ error_class('principal_sub') }}" placeholder="agent:incident-triage or service subject UUID" />
+        <input type="text" name="principal_sub" value="{{ values.get('principal_sub', '') }}" required minlength="1" maxlength="512" class="input w-full font-mono{{ error_class('principal_sub') }}" placeholder="agent:incident-triage or service subject UUID" {{ picker("principals") }} :data-picker-off="kind === 'service' ? 'true' : null" />
         {{ error_for('principal_sub') }}
         <span class="block text-xs text-subtle">The exact JWT subject the grant applies to.</span>
       </label>
@@ -29,15 +30,15 @@
         <legend class="px-1 text-sm font-semibold">Agent permission</legend>
         <label class="block space-y-1">
           <span class="text-sm font-medium">Op pattern</span>
-          <input type="text" name="op" value="{{ values.get('op', '') }}" class="input w-full font-mono{{ error_class('op') }}" :required="kind === 'agent'" maxlength="512" placeholder="vault.kv.*" />
+          <input type="text" name="op" value="{{ values.get('op', '') }}" class="input w-full font-mono{{ error_class('op') }}" :required="kind === 'agent'" maxlength="512" placeholder="vault.kv.*" {{ picker("operations") }} />
           {{ error_for('op') }}
           <span class="block text-xs text-subtle">An fnmatch pattern. Use a narrow pattern rather than <span class="font-mono">*</span>.</span>
         </label>
         <label class="block space-y-1">
           <span class="text-sm font-medium">Target scope</span>
-          <input type="text" name="target_scope" value="{{ values.get('target_scope', '') }}" class="input w-full font-mono{{ error_class('target_scope') }}" maxlength="64" placeholder="Target UUID, or leave blank for any target" />
+          <input type="text" name="target_scope" value="{{ values.get('target_scope', '') }}" class="input w-full font-mono{{ error_class('target_scope') }}" maxlength="256" placeholder="Search a target, or leave blank for any target" {{ picker("targets", writes="id") }} />
           {{ error_for('target_scope') }}
-          <span class="block text-xs text-subtle">A target UUID or <span class="font-mono">*</span>; blank also means any target.</span>
+          <span class="block text-xs text-subtle">A target, its UUID or <span class="font-mono">*</span>; blank also means any target.</span>
         </label>
         <label class="block space-y-1"><span class="text-sm font-medium">Verdict</span><select name="verdict" class="select w-full{% if errors.get('verdict') %} select-error{% endif %}">{% for verdict in verdicts %}<option value="{{ verdict }}" {% if values.get('verdict', 'deny') == verdict %}selected{% endif %}>{{ verdict }}</option>{% endfor %}</select>{{ error_for('verdict') }}</label>
       </fieldset>
@@ -46,13 +47,13 @@
         <legend class="px-1 text-sm font-semibold">Service-principal standing grant</legend>
         <label class="block space-y-1">
           <span class="text-sm font-medium">Exact operation ID</span>
-          <input type="text" name="op" value="{{ values.get('op', '') }}" class="input w-full font-mono{{ error_class('op') }}" :required="kind === 'service'" maxlength="512" placeholder="POST:/repos/{owner}/{repo}/issues" />
+          <input type="text" name="op" value="{{ values.get('op', '') }}" class="input w-full font-mono{{ error_class('op') }}" :required="kind === 'service'" maxlength="512" placeholder="POST:/repos/{owner}/{repo}/issues" {{ picker("operations", connector_field="connector_id") }} />
           {{ error_for('op') }}
           <span class="block text-xs text-subtle">No globs. A literal <span class="font-mono">?key=value</span> action suffix is allowed.</span>
         </label>
         <label class="block space-y-1">
           <span class="text-sm font-medium">Exact connector ID</span>
-          <input type="text" name="connector_id" value="{{ values.get('connector_id', '') }}" class="input w-full font-mono{{ error_class('connector_id') }}" :required="kind === 'service'" maxlength="256" placeholder="gh-rest-3" />
+          <input type="text" name="connector_id" value="{{ values.get('connector_id', '') }}" class="input w-full font-mono{{ error_class('connector_id') }}" :required="kind === 'service'" maxlength="256" placeholder="gh-rest-3" {{ picker("connectors") }} />
           {{ error_for('connector_id') }}
           <span class="block text-xs text-subtle">No globs. The connector and operation are reviewed as one exact pair.</span>
         </label>

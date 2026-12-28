@@ -38,6 +38,7 @@
 -#}
 
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 
 {% block page_title %}Policy &middot; MEHO Operator Console{% endblock %}
 
@@ -265,9 +266,9 @@
     </p>
     <form hx-post="/ui/policy/explain" hx-encoding="multipart/form-data" hx-target="#policy-explain-result" hx-swap="innerHTML"
           hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="grid gap-2 sm:grid-cols-3 max-w-3xl">
-      <input name="connector_id" required maxlength="256" placeholder="<connector-id>" class="input input-bordered input-sm" />
-      <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-bordered input-sm" />
-      <input name="target" maxlength="256" placeholder="target name (optional)" class="input input-bordered input-sm" />
+      <input name="connector_id" required maxlength="256" placeholder="<connector-id>" class="input input-sm w-full" aria-label="Connector" {{ picker("connectors") }} />
+      <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-sm w-full" aria-label="Operation" {{ picker("operations", connector_field="connector_id") }} />
+      <input name="target" maxlength="256" placeholder="target name (optional)" class="input input-sm w-full" aria-label="Target" {{ picker("targets") }} />
       <input name="groups" maxlength="512" placeholder="login groups, e.g. Operators" class="input input-bordered input-sm" />
       <select name="principal" class="select select-bordered select-sm">
         <option value="person">a person</option>

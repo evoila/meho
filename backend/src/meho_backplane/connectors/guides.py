@@ -49,8 +49,8 @@ from typing import Any, Final
 
 import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.version import InvalidVersion, Version
 
+from meho_backplane.connectors.resolver import _parse_version
 from meho_backplane.kb.secret_check import find_secret
 
 __all__ = [
@@ -137,15 +137,15 @@ class AppliesTo:
     versions: str
 
     def matches(self, version: str | None) -> bool:
-        """Return whether *version* fits; an unknown version fits only ``*``."""
+        """Return whether *version* fits; an unknown version fits only ``*``.
+
+        The version is read the way the connector resolver reads it, so
+        build text after the number (``v1.33.5-gke.1080000``) is fine.
+        """
         if self.versions == ANY_VERSION:
             return True
-        if version is None:
-            return False
-        try:
-            return Version(version) in SpecifierSet(self.versions)
-        except InvalidVersion:
-            return False
+        parsed = _parse_version(version)
+        return parsed is not None and parsed in SpecifierSet(self.versions)
 
 
 @dataclass(frozen=True)

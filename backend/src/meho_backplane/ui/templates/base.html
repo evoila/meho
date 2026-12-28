@@ -204,6 +204,9 @@
        nothing where popovers work. Plain JS, no Alpine, so its order is
        not load-bearing. -#}
     <script src="/ui/static/src/app/topbar-popover-fallback.js" defer></script>
+    {#- The search fields of the forms (templates/_picker.html). On every
+       console page, because htmx loads most forms into an open page. -#}
+    <script type="module" src="/ui/static/src/app/picker.js"></script>
     {#- Alpine component-registration scripts. This block MUST render
        BEFORE the _head_assets.html include: every script here and in
        the include is ``defer``red, and deferred scripts execute in

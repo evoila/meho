@@ -23,6 +23,7 @@
   revoked / cross-tenant value surfaces as the inline ``identity_ref``
   field error from the service-layer validator.
 -#}
+{% from "_picker.html" import picker %}
 {%- macro field_value(field) -%}
   {%- if values and field in values and values[field] not in (None, "") -%}
     {{- values[field] -}}
@@ -138,7 +139,8 @@
     value="{{ field_value('identity_ref') }}"
     class="input input-bordered input-sm font-mono w-full {{ error_class('identity_ref', 'input-error') }}"
     aria-label="Identity reference"
-    placeholder="agent-incident-triage"
+    placeholder="agent:incident-triage"
+    {{ picker("principals") }}
     aria-describedby="agent-identity-ref-hint"
     hx-get="/ui/agents/principals/live-grants"
     hx-trigger="load, input changed delay:400ms"

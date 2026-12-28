@@ -76,8 +76,9 @@ The 5-minute budget covers **everything in between**:
 - Ingress + cert-manager Certificate issuance (when the certificate
   is freshly minted vs. a cached Secret)
 - Verifier probes: `/healthz` 200, `/version` carries the deployed
-  git SHA, `/api/v1/health` returns 401 unauthenticated, optional
-  authenticated audit-row probe when the operator passes a Keycloak
+  git SHA, `/api/v1/health` returns 401 unauthenticated, the Web
+  Console login redirects to the login server and its CSS and JS files
+  load, optional authenticated audit-row probe when the operator passes a Keycloak
   access token
 
 The budget does **not** cover:
@@ -153,6 +154,14 @@ encodes every one of them as a discrete check.
 | 5 | `GET https://<host>/api/v1/health` (no `Authorization` header) returns 401 | `curl -so /dev/null -w '%{http_code}' https://<host>/api/v1/health` returns `401` | Negative auth test. A 200 here means the federation chain (Keycloak JWT validation middleware) regressed open — the "no anonymous access to authenticated surfaces" invariant. A non-200/non-401 means something else broke (502 → backplane down behind ingress; 503 → readiness flipped after probe) |
 | 6 | The `audit_log` table exists in Postgres | A direct `psql` query is operator-cost; the verifier asserts the negative-auth path went through the audit middleware by checking the response carried a freshly-generated `X-Request-ID` header — surrogate for "the middleware chain ran". An inconclusive result is a `[WARN]`, not a `[FAIL]` | Audit middleware reachability — the row write requires an authenticated request, which [`smoke.md`](./smoke.md) covers. Surrogate keeps this verifier authentication-free |
 | 7 | Wall-clock duration from `install.sh` start to verifier exit ≤ 300 seconds (5 minutes) | The verifier reads `INSTALL_START_TS` from env (set by the consumer's `install.sh` as the first action) and computes `now - INSTALL_START_TS` | The budget itself. Failing this assertion is a soft fail by default (warning) and a hard fail when the verifier is invoked with `--enforce-budget`. Under `--enforce-budget` the verifier also hard-fails when `INSTALL_START_TS` is unset or non-numeric — a closing run must prove the bar was met, and a missing timestamp can't |
+| 10 | `GET https://<host>/ui/` without a session returns 302 to `/ui/auth/login` | `curl -so /dev/null -w '%{http_code} %{redirect_url}' https://<host>/ui/` | A browser gets to the console login, through the ingress |
+| 11 | `GET https://<host>/ui/auth/login` returns 302 to the login server, with `client_id`, `redirect_uri`, `state`, `response_type=code`, a `code_challenge` and `code_challenge_method=S256` | The same `curl` on `/ui/auth/login`. The verifier never prints the redirect address, because it holds the one-time `state` | A person can start to sign in to the Web Console |
+| 12 | The core CSS and JS files of the console return 200, are not empty, and have a CSS or JS content type | `curl` on six files under `/ui/static/` (`CONSOLE_ASSETS` in the script) | Without them the console shows without its style or does not react |
+
+The numbers 8 and 9 are the optional checks below. An install that leaves
+the Web Console off (`uiConsole.enabled: false`) answers 503 on
+`/ui/auth/login`, so check 11 fails. Pass `--skip-console-checks` for such
+an install: it skips checks 10 to 12.
 
 ### Optional (operator-asserted) — authenticated probes
 
@@ -183,6 +192,8 @@ modes the operator should expect:
 | Ingress 502 / 503 | `/healthz` from the operator workstation fails; from inside the cluster it succeeds. | `kubectl describe ingress -n <ns> meho` — check the TLS Secret exists (`cert-manager` Certificate `Ready=True`); from another Pod in the cluster `curl -k http://<svc>.<ns>.svc.cluster.local:8000/healthz` to isolate ingress vs. backplane |
 | `/version` git_sha mismatch | Verifier check #4 fails. | The chart/image rolled but the *previous* Pod is still answering. `kubectl rollout status` for a tighter signal; `kubectl get pods -n <ns> -l app.kubernetes.io/name=meho -o yaml \| grep image:` to see which image tag the live Pod is running |
 | `/api/v1/health` returns 200 instead of 401 | Verifier check 5 fails. | Federation regression. The Keycloak JWT check (`verify_jwt` in `backend/src/meho_backplane/auth/jwt.py`) does not run on the route. Roll back: `helm rollback meho <prev-revision> -n <ns>` |
+| Web Console login fails | Verifier check 10 or 11 fails. | 503: the console is off or its login client is not set; check `uiConsole` in the chart values. 502: MEHO cannot reach the login server. 500: `kubectl logs -n <ns> deployment/<release>` |
+| Console CSS or JS missing | Verifier check 12 fails and names each file. | 404: the image lacks the file. An HTML answer: the ingress does not send `/ui/static/` to MEHO |
 | Budget exceeded | Verifier check #7 fails with warning (or hard-fail with `--enforce-budget`). | First inspect `helm history -n <ns> meho` for which revision is in flight, then the slowest leg via `kubectl get events -n <ns> --sort-by=.lastTimestamp` |
 
 The verifier never hides a failure behind a green check. Each
@@ -194,8 +205,8 @@ git_sha=abc1234, got def5678`).
 | Role | Action | Cadence |
 | --- | --- | --- |
 | **Lab operator** | Runs `time bash install.sh --tag <fresh-sha>` against a clean `meho` namespace from the operator workstation (with VPN + Vault session). Captures stdout + stderr + `helm history` + `kubectl describe` + the verifier's output. | Once for the acceptance milestone; in addition, on every `repository_dispatch` deploy when the consumer chooses to re-baseline |
-| **`evoila/meho` maintainer** | Reviews the captured run (or the linked workflow artefact), confirms the verifier's check 1..7 are green and the wall-clock is ≤ 5 minutes, ticks the "done" point. | Once per milestone review; subsequent runs on `repository_dispatch` are operator-attested |
-| **CI (per-PR ephemeral smoke)** | Runs a **subset** of the verifier against the per-PR `meho-ci-<n>` namespace via [`scripts/ci/pr-smoke.sh`](../../scripts/ci/pr-smoke.sh). The PR-smoke is the unauthenticated subset (checks #3, #4 partial, #5); it does **not** assert the budget (PR builds are not Goal-DoD runs). | Every PR against `main` |
+| **`evoila/meho` maintainer** | Reviews the captured run (or the linked workflow artefact), confirms the verifier's checks 1 to 7 and 10 to 12 are green and the wall-clock is ≤ 5 minutes, ticks the "done" point. | Once per milestone review; subsequent runs on `repository_dispatch` are operator-attested |
+| **CI (per-PR ephemeral smoke)** | Runs a **subset** of the verifier against the per-PR `meho-ci-<n>` namespace via [`scripts/ci/pr-smoke.sh`](../../scripts/ci/pr-smoke.sh). The PR-smoke is the unauthenticated subset (checks #3, #4 partial, #5, #10 to #12); it does **not** assert the budget (PR builds are not Goal-DoD runs). | Every PR against `main` |
 
 The PR-smoke and this verifier intentionally overlap on the
 unauthenticated probes — the PR-smoke catches regressions before

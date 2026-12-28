@@ -61,6 +61,10 @@
 #                              without kubectl context but with TLS
 #                              reachability to the ingress. The HTTP
 #                              probes still run.
+#   --skip-console-checks      Skip the Web Console checks (#10-#12). Only
+#                              for an install that leaves the console off
+#                              (`uiConsole.enabled: false`): its login
+#                              answers 503, which fails without this flag.
 #   -h | --help                Print this header and exit 0.
 #
 # Environment:
@@ -140,6 +144,9 @@ Flags:
                              this flag.
   --skip-cluster-checks      Skip kubectl-side checks (#1, #2). HTTP
                              probes still run.
+  --skip-console-checks      Skip the Web Console checks (#10-#12). Only
+                             for an install that leaves the console off
+                             (uiConsole.enabled: false).
   -h | --help                Print this help and exit 0.
 
 Environment:
@@ -161,6 +168,7 @@ RELEASE="meho"
 CACERT=""
 ENFORCE_BUDGET=0
 SKIP_CLUSTER_CHECKS=0
+SKIP_CONSOLE_CHECKS=0
 BUDGET_SECONDS=300 # 5 minutes — Goal #11 DoD bullet 1.
 
 # --- CLI parse ---------------------------------------------------------
@@ -188,6 +196,7 @@ while [[ $# -gt 0 ]]; do
             CACERT="$2"; shift 2 ;;
         --enforce-budget) ENFORCE_BUDGET=1; shift ;;
         --skip-cluster-checks) SKIP_CLUSTER_CHECKS=1; shift ;;
+        --skip-console-checks) SKIP_CONSOLE_CHECKS=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "install-verify.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -261,15 +270,78 @@ curl_body() {
 }
 
 curl_code() {
-    local url="$1"
-    shift
+    curl_info '%{http_code}' "$@"
+}
+
+# The same request with another curl write-out format in $1. Redirects are
+# not followed.
+curl_info() {
+    local format="$1" url="$2"
+    shift 2
     local cacert_args=()
     [[ -n "$CACERT" ]] && cacert_args=("--cacert" "$CACERT")
     curl -sS ${cacert_args[@]+"${cacert_args[@]}"} \
         "${CURL_RETRY_ARGS[@]}" \
         --max-time 10 \
-        -o /dev/null -w '%{http_code}' \
+        -o /dev/null -w "$format" \
         "$@" "$url"
+}
+
+# The CSS and JS files every console page needs, one from each place MEHO
+# serves them from. pr-smoke.sh and install-verify.sh hold the same list
+# (scripts/tests/test_console_smoke_checks.py compares them).
+CONSOLE_ASSETS=(
+    /ui/static/dist/tailwind.css
+    /ui/static/brand/evoila-tokens.css
+    /ui/static/shell/meho-topbar.css
+    /ui/static/shell/js/meho-theme.js
+    /ui/static/src/vendor/htmx.min.js
+    /ui/static/src/vendor/alpine.min.js
+)
+
+# Say what is wrong with the address the console login sends the browser
+# to. Prints nothing when it is a login server with a complete PKCE
+# request. The address itself is never printed: it holds the one-time
+# `state`, and the name of the login server may be private.
+login_redirect_problem() {
+    local base="$1" url="${2%%#*}" query="" name pattern
+    if [[ ! "$url" =~ ^https?://[^/?#]+/ || "$url" == "$base"/ui/* ]]; then
+        echo "it does not redirect to a login server"
+        return 0
+    fi
+    if [[ "$url" == *\?* ]]; then query="${url#*\?}"; fi
+    query="&${query}&"
+    for name in client_id redirect_uri state; do
+        pattern="&${name}=[^&]+&"
+        if [[ ! "$query" =~ $pattern ]]; then
+            echo "the redirect has no ${name}"
+            return 0
+        fi
+    done
+    pattern='&code_challenge=[A-Za-z0-9_-]{43}&'
+    if [[ "$query" != *"&response_type=code&"* ]]; then
+        echo "the redirect has no response_type=code"
+    elif [[ ! "$query" =~ $pattern ]]; then
+        echo "the redirect has no valid PKCE code_challenge"
+    elif [[ "$query" != *"&code_challenge_method=S256&"* ]]; then
+        echo "the redirect has no code_challenge_method=S256"
+    fi
+}
+
+# Say what is wrong with one CSS or JS file. Prints nothing when it is
+# good. $2 is "<status> <size> <content type>". A 200 is not enough: an
+# empty file, or an HTML page in its place, also leaves the console broken.
+asset_problem() {
+    local path="$1" code size type kind="css"
+    read -r code size type <<<"$2" || true
+    if [[ "$path" == *.js ]]; then kind="javascript"; fi
+    if [[ "$code" != "200" ]]; then
+        echo "expected 200, got '$code'"
+    elif [[ -z "$size" || "$size" == "0" ]]; then
+        echo "the file is empty"
+    elif [[ "$type" != *"/$kind"* ]]; then
+        echo "expected a $kind file, got content type '$type'"
+    fi
 }
 
 # --- Banner ------------------------------------------------------------
@@ -280,6 +352,7 @@ echo "  release:           $RELEASE"
 echo "  expected git_sha:  $EXPECTED_GIT_SHA"
 [[ -n "$CACERT" ]] && echo "  CA bundle:         $CACERT"
 [[ "$SKIP_CLUSTER_CHECKS" -eq 1 ]] && echo "  cluster checks:    SKIPPED"
+[[ "$SKIP_CONSOLE_CHECKS" -eq 1 ]] && echo "  console checks:    SKIPPED"
 [[ "$ENFORCE_BUDGET" -eq 1 ]] && echo "  budget enforce:    HARD"
 echo
 
@@ -497,6 +570,53 @@ if request_id_header="$(curl -sS \
 else
     check_warn "audit middleware reachability inconclusive" \
         "could not capture response headers; rerun with curl -v for diagnostics"
+fi
+
+# --- Checks #10-#12: Web Console login and its CSS and JS files --------
+# #8 and #9 are the optional checks with a token, further down.
+if [[ "$SKIP_CONSOLE_CHECKS" -eq 1 ]]; then
+    check_note "Web Console checks skipped (--skip-console-checks)"
+else
+    # --- Check #10: /ui/ without a session goes to the console login ---
+    info="$(curl_info '%{http_code} %{redirect_url}' "https://${HOST}/ui/" || true)"
+    read -r code location <<<"$info" || true
+    if [[ "$code" == "302" && "$location" =~ ^"https://${HOST}"/ui/auth/login(\?|$) ]]; then
+        check_ok "GET https://${HOST}/ui/ redirects to /ui/auth/login"
+    else
+        check_fail "GET https://${HOST}/ui/ expected 302 to /ui/auth/login, got '$code'" \
+            "check that the ingress sends /ui/ to MEHO; kubectl logs -n $NAMESPACE deployment/$RELEASE"
+    fi
+
+    # --- Check #11: the console login goes to the login server ---------
+    info="$(curl_info '%{http_code} %{redirect_url}' "https://${HOST}/ui/auth/login" || true)"
+    read -r code location <<<"$info" || true
+    if [[ "$code" != "302" ]]; then
+        check_fail "GET https://${HOST}/ui/auth/login expected 302 to the login server, got '$code'" \
+            "503 = console off or its login client not set (uiConsole in the chart values; use --skip-console-checks if it is off on purpose); 502 = MEHO cannot reach the login server; 500 = kubectl logs -n $NAMESPACE deployment/$RELEASE"
+    else
+        problem="$(login_redirect_problem "https://${HOST}" "$location")"
+        if [[ -z "$problem" ]]; then
+            check_ok "GET https://${HOST}/ui/auth/login redirects to the login server with PKCE"
+        else
+            check_fail "GET https://${HOST}/ui/auth/login: $problem" \
+                "a browser cannot sign in to the console; kubectl logs -n $NAMESPACE deployment/$RELEASE"
+        fi
+    fi
+
+    # --- Check #12: the console CSS and JS files are served ------------
+    assets_ok=1
+    for asset in "${CONSOLE_ASSETS[@]}"; do
+        info="$(curl_info '%{http_code} %{size_download} %{content_type}' "https://${HOST}${asset}" || true)"
+        problem="$(asset_problem "$asset" "$info")"
+        if [[ -n "$problem" ]]; then
+            assets_ok=0
+            check_fail "GET https://${HOST}${asset}: $problem" \
+                "the console shows without its style or does not react; check the image and the ingress path /ui/static/"
+        fi
+    done
+    if [[ "$assets_ok" -eq 1 ]]; then
+        check_ok "all ${#CONSOLE_ASSETS[@]} console CSS and JS files are served"
+    fi
 fi
 
 # --- Check #7: 5-minute wall-clock budget ------------------------------

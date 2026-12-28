@@ -131,6 +131,8 @@ fi
                     "meho",
                     "--expected-git-sha",
                     "abcdef123456",
+                    # test_console_smoke_checks.py covers the console checks.
+                    "--skip-console-checks",
                 ],
                 capture_output=True,
                 text=True,

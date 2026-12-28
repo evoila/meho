@@ -1182,7 +1182,8 @@ neither skips nor repeats a row. Each page is a new read with its own `as_of`.
 **Who sees what.** The bound view of the targets and the read scope of a
 service login both apply. A target the caller may not see is in no number, no
 row and no link. *Unassigned* is left out when the view hides targets, or when
-the read scope has no "no target" entry.
+the read scope has no "no target" entry. A node whose target is gone counts in
+*Unassigned* for a caller without a limit, and is hidden from every other one.
 
 **Errors.** When the database cannot answer, the route says 503 and gives no
 counts. A cursor that MEHO did not make gets 422.
@@ -1221,7 +1222,8 @@ that opens everything gets each live node exactly once.
   service login both apply. A hidden target, a hidden *Unassigned* group, or a
   node inside either gets 404 (same as missing or another tenant). Edges whose
   other end is hidden are left out before counting and truncation, so hidden
-  groups never appear in `edges`, `edges_total_count`, or `other_nodes`.
+  groups never appear in `edges`, `edges_total_count`, or `other_nodes`. A node
+  whose target is gone is hidden from a caller with a limit, as in the overview.
 - **Errors:** 404 for a group or node that is not live or not visible in this
   tenant (another tenant's looks the same), 422 for wrong parameters, 503 when
   the database cannot answer or no target view is bound.
@@ -1267,8 +1269,8 @@ under more than 50 others shows the nearest 50, and `ancestors_complete` or
 `branch_complete` is false.
 
 **Who sees what.** The bound view of the targets and the read scope of a
-service login both apply. A hidden node, a node of another tenant and one that
-is not live get the same 404. A database error gives 503, never an empty list.
+service login both apply, with the rule in `topology/visibility.py`. A hidden
+node, a node of another tenant and one that is not live get the same 404. A database error gives 503, never an empty list.
 
 **No new index.** On PostgreSQL 16 with two tenants of 20,000 nodes and 30,000
 identities each, 95 of 100 searches take less than 170 ms, whatever the text

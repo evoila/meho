@@ -120,6 +120,33 @@ async def _seed() -> dict[str, uuid.UUID]:
                     valid_from=_NOW,
                 )
             )
+        # Only the state that the row does not show is on alpha. Without ids, so
+        # the diff keeps these rows apart from the others.
+        on_alpha = {"kind": "vm", "name": "on-alpha", "target_id": str(ids["alpha"])}
+        no_key = {"kind": "vm", "name": "other-state"}
+        ends = {**edge_snapshot(edges[1]), "id": None}
+        for kind, snapshot in (
+            ("updated", {"before": on_alpha, "after": no_key}),
+            ("removed", {"before": no_key, "after": on_alpha}),
+        ):
+            session.add(
+                GraphNodeHistory(
+                    node_id=None,
+                    tenant_id=_TENANT,
+                    change_kind=kind,
+                    snapshot=snapshot,
+                    valid_from=_NOW,
+                )
+            )
+        session.add(
+            GraphEdgeHistory(
+                edge_id=None,
+                tenant_id=_TENANT,
+                change_kind="updated",
+                snapshot={"before": ends, "after": {"kind": "depends-on"}},
+                valid_from=_NOW,
+            )
+        )
         session.add_all(
             GraphEdgeHistory(
                 edge_id=edge.id,
@@ -139,7 +166,12 @@ async def test_the_history_reads_and_the_status_keep_the_limit(pg_engine: None) 
     operator = _operator(_TENANT)
     alpha = frozenset({ids["alpha"]})
     cases = [
-        (EVERY_NODE, {"on-alpha", "on-beta", "on-nothing", "gone-from-beta", "no-key"}, 2, 3),
+        (
+            EVERY_NODE,
+            {"on-alpha", "on-beta", "on-nothing", "gone-from-beta", "no-key", "other-state"},
+            3,
+            3,
+        ),
         (NodeVisibility(alpha, unassigned=True), {"on-alpha", "on-nothing"}, 1, 2),
         (NodeVisibility(alpha, unassigned=False), {"on-alpha"}, 0, 1),
         (NodeVisibility(frozenset(), unassigned=True), {"on-nothing"}, 0, 1),

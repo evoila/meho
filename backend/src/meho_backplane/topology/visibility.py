@@ -16,8 +16,11 @@ target, so a caller with a limit never sees it. A stored read scope is a limit,
 also when it covers every target of today. A service login without one has no
 limit.
 
-:func:`~meho_backplane.topology.query.list_nodes` needs a
-:class:`NodeVisibility`, so a new caller cannot forget the question. Code that
+``list_nodes``, ``query_timeline``, ``query_history`` and ``query_diff`` in
+:mod:`meho_backplane.topology.query`, and
+:func:`~meho_backplane.topology.estate_status.read_topology_status`, need a
+:class:`NodeVisibility`, so a new caller cannot forget the question. The focus
+and the overview answers get theirs from :func:`visible_targets`. Code that
 reads for MEHO itself says so with :data:`EVERY_NODE`.
 """
 
@@ -42,7 +45,8 @@ __all__ = ["EVERY_NODE", "NodeVisibility", "read_node_visibility", "visible_targ
 
 class _HasId(Protocol):
     @property
-    def id(self) -> Any: ...
+    def id(self) -> Any:
+        """The id of the target."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,20 +95,20 @@ class NodeVisibility:
             "visible_states": [*states, "null"] if self.unassigned else states,
         }
 
-    def allows_state(self, state: Mapping[str, object]) -> bool:
+    def allows_state(self, state: object) -> bool:
         """Whether a node state out of a history snapshot is on a visible target.
 
-        A state without a ``target_id`` key does not say where the node was, so
-        a caller with a limit does not get it.
+        A state that is not a mapping, or has no ``target_id`` key, does not say
+        where the node was, so a caller with a limit does not get it.
         """
         if self.target_ids is None:
             return True
-        if "target_id" not in state:
+        if not isinstance(state, Mapping) or "target_id" not in state:
             return False
         target_id = state["target_id"]
         if target_id is None:
             return self.unassigned
-        return target_id in {str(visible) for visible in self.target_ids}
+        return isinstance(target_id, str) and target_id in map(str, self.target_ids)
 
 
 #: For a caller that nothing limits.

@@ -320,6 +320,152 @@ def test_the_history_leaves_out_what_a_node_was_on_a_hidden_target(ids: _Ids) ->
     assert "no-target-key" not in _history("alpha-host").text
 
 
+async def _add_state(
+    ids: _Ids, kind: str, *, before: object, after: object, edge: bool = False
+) -> None:
+    """The newest history row of ``alpha-host``, or of the edge that ``alpha-vm`` has to it."""
+    fields = {
+        "tenant_id": _TENANT_A,
+        "change_kind": kind,
+        "snapshot": {"before": before, "after": after},
+        "valid_from": _NOW + timedelta(minutes=30),
+    }
+    async with get_sessionmaker()() as session, session.begin():
+        if edge:
+            row = GraphEdgeHistory(edge_id=ids[f"edge of {ids['alpha-vm']}"], **fields)
+        else:
+            row = GraphNodeHistory(node_id=ids["alpha-host"], **fields)
+        session.add(row)
+
+
+def _on(ids: _Ids, target: str, **more: object) -> dict[str, object]:
+    return {"target_id": str(ids[target]), **more}
+
+
+@pytest.mark.parametrize(
+    "case", ["updated-no-key", "updated-text", "removed-no-key", "removed-on-beta"]
+)
+def test_the_other_state_of_a_row_never_makes_it_visible(ids: _Ids, case: str) -> None:
+    """The row shows one state. Only the other one is on the visible target."""
+    kind, fault = case.split("-", 1)
+    shown: object = {"kind": "vm", "name": "leaked-name"}
+    if fault == "text":
+        shown = "leaked-name"
+    elif fault == "on-beta":
+        shown = _on(ids, "beta", kind="vm", name="leaked-name")
+    other = _on(ids, "alpha", kind="host", name="alpha-host")
+    before, after = (shown, other) if kind == "removed" else (other, shown)
+    asyncio.run(_add_state(ids, kind, before=before, after=after))
+
+    person = _get(f"{_HISTORY}/alpha-host")
+    assert person.text.count('data-test="history-row"') == 3 and "leaked-name" in person.text
+    _scope(_ALPHA)
+    limited = _history("alpha-host")
+    assert limited.status_code == 200
+    assert limited.text.count('data-test="history-row"') == 1
+    timeline, diff = _get(_TIMELINE, login=_SERVICE), _get(_DIFF, login=_SERVICE, **_WINDOW)
+    assert len(_changes(timeline)) == 4
+    assert "created node host alpha-host" in _changes(diff)
+    for response in (limited, timeline, diff):
+        assert "leaked-name" not in response.text
+
+
+@pytest.mark.parametrize("kind", ["updated", "removed"])
+@pytest.mark.parametrize("fault", ["on-beta", "no-key", "text", "list", "odd-id", "list-id"])
+def test_a_visible_row_shows_nothing_of_a_state_that_is_not(
+    ids: _Ids, kind: str, fault: str
+) -> None:
+    """The state of the row has no name of its own, so nothing may stand in for it."""
+    named = {"kind": "leaked-kind", "name": "leaked-name"}
+    hidden: object = {
+        "on-beta": _on(ids, "beta", **named),
+        "no-key": named,
+        "text": "leaked-name",
+        "list": ["leaked-name"],
+        "odd-id": {**named, "target_id": 5},
+        "list-id": {**named, "target_id": [str(ids["alpha"])]},
+    }[fault]
+    shown = _on(ids, "alpha")
+    before, after = (shown, hidden) if kind == "removed" else (hidden, shown)
+    asyncio.run(_add_state(ids, kind, before=before, after=after))
+
+    assert "leaked-name" in _get(f"{_HISTORY}/alpha-host").text
+    if fault == "on-beta":  # An unlimited caller still gets the name from the other state.
+        assert "leaked-name" in _get(_DIFF, **_WINDOW).text
+    _scope(_ALPHA)
+    limited = _history("alpha-host")
+    assert limited.status_code == 200, limited.text
+    assert limited.text.count('data-test="history-row"') == 2
+    diff = _get(_DIFF, login=_SERVICE, **_WINDOW)
+    net = "removed" if kind == "removed" else "created"
+    assert f"{net} node unknown" in _changes(diff)
+    for response in (limited, diff, _get(_TIMELINE, login=_SERVICE)):
+        assert "leaked" not in response.text and str(ids["beta"]) not in response.text
+
+
+@pytest.mark.parametrize("kind", ["updated", "removed"])
+def test_an_edge_row_is_judged_by_the_nodes_of_the_state_it_shows(ids: _Ids, kind: str) -> None:
+    other = {"from_node_id": str(ids["alpha-vm"]), "to_node_id": str(ids["alpha-host"])}
+    shown = {"kind": "leaked-kind"}
+    before, after = (shown, other) if kind == "removed" else (other, shown)
+    asyncio.run(_add_state(ids, kind, before=before, after=after, edge=True))
+    assert "leaked-kind" in _get(_TIMELINE).text and "leaked-kind" in _get(_DIFF, **_WINDOW).text
+    _scope(_ALPHA)
+    for url, params in ((_TIMELINE, {}), (_DIFF, _WINDOW)):
+        limited = _get(url, login=_SERVICE, **params)
+        assert _edge_count(limited) == 1 and "leaked-kind" not in limited.text
+
+
+@pytest.mark.parametrize("headers", [None, _HTMX], ids=["page", "fragment"])
+@pytest.mark.parametrize("login", [None, _SERVICE], ids=["person", "limited"])
+def test_an_alias_of_two_visible_targets_gives_only_their_names(
+    ids: _Ids, login: str | None, headers: dict[str, str] | None
+) -> None:
+    asyncio.run(_set_target("alpha", aliases=["shared", "first"]))
+    asyncio.run(_set_target("beta", aliases=["shared", "second"]))
+    _scope(_EVERY_TARGET)
+    answer = _get(_TIMELINE, login=login, headers=headers, target="shared")
+    assert answer.status_code == 409
+    assert answer.headers["content-type"].startswith("text/html")
+    assert answer.headers["cache-control"] == "no-store"
+    assert re.findall(r'href="/ui/topology/timeline[?]target=(.*?)"', answer.text) == [
+        "alpha",
+        "beta",
+    ]
+    for text in (_SECRET, str(ids["alpha"]), str(ids["beta"]), "first", "second"):
+        assert text not in answer.text
+    for name in ("alpha", "beta"):
+        assert _get(_TIMELINE, login=login, target=name).status_code == 200
+
+
+def test_a_target_that_is_marked_deleted_keeps_the_limit(ids: _Ids) -> None:
+    """Its row stays, so a scope can still cover it. Its nodes are then visible."""
+    asyncio.run(_set_target("beta", deleted_at=_NOW))
+    _scope(_ALPHA, _NO_TARGET)
+    for url, params in ((_TIMELINE, {}), (_DIFF, _WINDOW)):
+        _assert_hidden(_get(url, login=_SERVICE, **params), ids, "beta-node", "beta-gone")
+    assert _history("beta-node").status_code == 404
+    limited = _status(node=[str(ids["beta-node"])], group=[str(ids["beta"])])
+    assert limited["estate"]["health"]["nodes"] == 3
+    assert limited["missing_nodes"] == [str(ids["beta-node"])]
+    assert limited["missing_groups"] == [str(ids["beta"])]
+    unknown = _get(_TIMELINE, login=_SERVICE, target="nowhere")
+    deleted = _get(_TIMELINE, login=_SERVICE, target="beta")
+    assert unknown.status_code == deleted.status_code == 404
+    assert deleted.text.replace(">beta<", ">nowhere<") == unknown.text
+
+
+def test_a_scope_that_covers_a_target_marked_deleted_shows_its_nodes(ids: _Ids) -> None:
+    asyncio.run(_set_target("beta", deleted_at=_NOW))
+    _scope(_EVERY_TARGET)
+    assert "created datastore beta-node" in _changes(_get(_TIMELINE, login=_SERVICE))
+    assert _history("beta-node").status_code == 200
+    assert _status()["estate"]["health"]["nodes"] == 3
+    # The filter finds no deleted target, for nobody.
+    for login in (None, _SERVICE):
+        assert _get(_TIMELINE, login=login, target="beta").status_code == 404
+
+
 def _status(login: str | None = _SERVICE, **params: Any) -> dict[str, Any]:
     response = _get(_STATUS, login=login, **params)
     assert response.status_code == 200, response.text
@@ -429,6 +575,94 @@ def test_a_scope_that_covers_every_target_still_hides_nodes_of_deleted_ones(
         _assert_hidden(limited, ids, "stray-node")
     for url, params in lost:
         assert _get(url, login=_SERVICE, **params).status_code == 404
+
+
+def _estate(part: str, login: str | None = _SERVICE, **params: Any) -> dict[str, Any]:
+    response = _get(f"/ui/topology/api/{part}", login=login, **params)
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_the_estate_page_has_no_trace_of_a_node_of_a_deleted_target(ids: _Ids) -> None:
+    """``stray-node`` is on no target that exists. A node without a target is inside of it."""
+
+    async def _put_a_node_inside() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            inside = _node("inside-node", None, kind="host", tenant=_TENANT_A)
+            session.add(inside)
+            await session.flush()
+            edge = table_tests._edge(inside.id, ids["stray-node"])
+            edge.kind = "belongs-to"
+            session.add(edge)
+            ids["inside-node"] = inside.id
+
+    def _reads(login: str | None) -> dict[str, Any]:
+        return {
+            "overview": _estate("overview", login=login),
+            "unassigned": _estate("expand", login=login, group="unassigned"),
+            "alpha": _estate("expand", login=login, group=str(ids["alpha"])),
+            "search": _estate("search", login=login, q="node"),
+            "branch": _estate("branch", login=login, node=str(ids["inside-node"])),
+        }
+
+    def _loose_links(overview: dict[str, Any]) -> list[int]:
+        links = overview["links"]["items"]
+        return [link["link_count"] for link in links if link["b"] == "unassigned"]
+
+    asyncio.run(_put_a_node_inside())
+    alone = [
+        ("expand", {"parent": str(ids["stray-node"])}),
+        ("branch", {"node": str(ids["stray-node"])}),
+    ]
+    links = {"a": str(ids["alpha"]), "b": "unassigned"}
+    person = _reads(None)
+    assert person["overview"]["totals"]["nodes"] == 6
+    assert _loose_links(person["overview"]) == [2]
+    assert all("stray-node" in str(answer) for part, answer in person.items() if part != "overview")
+    assert "stray-node" in _get("/ui/topology/links", **links).text
+    for part, params in alone:
+        _estate(part, login=None, **params)
+
+    _scope(_EVERY_TARGET, _NO_TARGET)
+    limited = _reads(_SERVICE)
+    assert limited["overview"]["totals"]["nodes"] == 5
+    assert limited["overview"]["groups"]["items"][-1]["node_count"] == 2
+    assert _loose_links(limited["overview"]) == [1]
+    assert limited["unassigned"]["total_count"] == 2
+    assert {node["name"] for node in limited["unassigned"]["nodes"]} == {
+        "rack-node",
+        "inside-node",
+    }
+    assert limited["search"]["total_count"] == 3
+    assert [step["name"] for step in limited["branch"]["branch"]] == ["inside-node"]
+    listed = _get("/ui/topology/links", login=_SERVICE, **links)
+    assert listed.status_code == 200 and "rack-node" in listed.text
+    for text in (str(limited), listed.text):
+        assert "stray-node" not in text and str(ids["stray-node"]) not in text
+    for part, params in alone:
+        response = _get(f"/ui/topology/api/{part}", login=_SERVICE, **params)
+        assert response.status_code == 404 and "stray-node" not in response.text
+
+
+def test_a_node_of_a_deleted_target_does_not_change_the_structure_mark(ids: _Ids) -> None:
+    async def _remove_the_stray_node() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            node = await session.get_one(GraphNode, ids["stray-node"])
+            await session.execute(sa.delete(GraphEdge).where(GraphEdge.from_node_id == node.id))
+            await session.delete(node)
+
+    def _marks() -> tuple[Any, Any]:
+        limited = _status(structure="true")
+        assert limited["estate"]["health"]["nodes"] == 4
+        return limited["structure"], _status(login=None, structure="true")["structure"]
+
+    _scope(_EVERY_TARGET, _NO_TARGET)
+    limited, person = _marks()
+    asyncio.run(_remove_the_stray_node())
+    limited_after, person_after = _marks()
+    assert limited and limited == limited_after
+    assert person != person_after
 
 
 def test_a_limited_target_view_holds(ids: _Ids, only_alpha_in_view: None) -> None:

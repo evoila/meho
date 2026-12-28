@@ -2891,9 +2891,11 @@ _MAX_TIMELINE_LIMIT = 1000
 #
 #   * A node row shows one state: ``after``, or ``before`` when the node was
 #     removed. The target in that state must be visible, and so must the node
-#     as it is now, when it still exists. A snapshot without a ``target_id``
-#     key says nothing about the target, so it is hidden.
-#   * An edge row needs both of its nodes to exist and to be visible.
+#     as it is now, when it still exists. When that state has no
+#     ``target_id`` key, the row is hidden. The other state never stands in
+#     for it: a node can move, so it can name another target.
+#   * An edge row needs both of its nodes to exist and to be visible. They are
+#     the ones in the state that the row shows.
 #
 # ``visible_states`` holds JSON texts (``"<uuid>"`` or ``null``), because
 # ``->`` keeps "no target" apart from "no such key". ``REPLACE`` takes out the
@@ -2942,7 +2944,10 @@ _TIMELINE_NODE_SQL = text(
           CAST(:limited_marker AS text) IS NULL
           OR (
               CAST(
-                  COALESCE(h.snapshot->'after'->'target_id', h.snapshot->'before'->'target_id')
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->'target_id'
+                      ELSE h.snapshot->'after'->'target_id'
+                  END
                   AS text
               ) IN :visible_states
               AND (
@@ -2995,6 +3000,7 @@ _TIMELINE_EDGE_SQL = text(
         SELECT REPLACE(CAST(n.id AS text), '-', '') AS id_key
         FROM graph_node n
         WHERE n.tenant_id = :tenant_id
+          AND CAST(:limited_marker AS text) IS NOT NULL
           AND (
               n.target_id IN :visible_target_ids
               OR (
@@ -3016,16 +3022,16 @@ _TIMELINE_EDGE_SQL = text(
           CAST(:limited_marker AS text) IS NULL
           OR (
               REPLACE(
-                  COALESCE(
-                      h.snapshot->'after'->>'from_node_id',
-                      h.snapshot->'before'->>'from_node_id'
-                  ), '-', ''
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'from_node_id'
+                      ELSE h.snapshot->'after'->>'from_node_id'
+                  END, '-', ''
               ) IN (SELECT id_key FROM visible_node)
               AND REPLACE(
-                  COALESCE(
-                      h.snapshot->'after'->>'to_node_id',
-                      h.snapshot->'before'->>'to_node_id'
-                  ), '-', ''
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'to_node_id'
+                      ELSE h.snapshot->'after'->>'to_node_id'
+                  END, '-', ''
               ) IN (SELECT id_key FROM visible_node)
           )
       )
@@ -3415,7 +3421,10 @@ _HISTORY_NODE_SQL = text(
       AND (
           CAST(:limited_marker AS text) IS NULL
           OR CAST(
-              COALESCE(h.snapshot->'after'->'target_id', h.snapshot->'before'->'target_id')
+              CASE
+                  WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->'target_id'
+                  ELSE h.snapshot->'after'->'target_id'
+              END
               AS text
           ) IN :visible_states
       )
@@ -3452,6 +3461,7 @@ _HISTORY_EDGE_SQL = text(
         SELECT REPLACE(CAST(n.id AS text), '-', '') AS id_key
         FROM graph_node n
         WHERE n.tenant_id = :tenant_id
+          AND CAST(:limited_marker AS text) IS NOT NULL
           AND (
               n.target_id IN :visible_target_ids
               OR (
@@ -3473,16 +3483,16 @@ _HISTORY_EDGE_SQL = text(
           CAST(:limited_marker AS text) IS NULL
           OR (
               REPLACE(
-                  COALESCE(
-                      h.snapshot->'after'->>'from_node_id',
-                      h.snapshot->'before'->>'from_node_id'
-                  ), '-', ''
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'from_node_id'
+                      ELSE h.snapshot->'after'->>'from_node_id'
+                  END, '-', ''
               ) IN (SELECT id_key FROM visible_node)
               AND REPLACE(
-                  COALESCE(
-                      h.snapshot->'after'->>'to_node_id',
-                      h.snapshot->'before'->>'to_node_id'
-                  ), '-', ''
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'to_node_id'
+                      ELSE h.snapshot->'after'->>'to_node_id'
+                  END, '-', ''
               ) IN (SELECT id_key FROM visible_node)
           )
       )
@@ -3583,18 +3593,21 @@ def _row_to_history_entry(row: Row[Any], source: str) -> TopologyHistoryEntry:
     )
 
 
-def _without_hidden_before(
+def _without_hidden_states(
     entry: TopologyHistoryEntry, visibility: NodeVisibility
 ) -> TopologyHistoryEntry:
-    """*entry* without a ``before`` state on a target that the caller may not see.
+    """*entry* without a state on a target that the caller may not see.
 
-    A node can move from a hidden target to a visible one. The statement keeps
-    that row for its ``after`` state.
+    A node can move from a hidden target to a visible one. The statement checks
+    only the state that the row shows, but the snapshot has both.
     """
-    before = entry.snapshot.get("before") if entry.snapshot else None
-    if before is None or visibility.allows_state(before):
-        return entry
-    return entry.model_copy(update={"snapshot": {**(entry.snapshot or {}), "before": None}})
+    snapshot = entry.snapshot or {}
+    hidden = {
+        side: None
+        for side in ("before", "after")
+        if snapshot.get(side) is not None and not visibility.allows_state(snapshot[side])
+    }
+    return entry.model_copy(update={"snapshot": {**snapshot, **hidden}}) if hidden else entry
 
 
 def _merge_history_pages(
@@ -3750,7 +3763,7 @@ async def query_history(
         )
         node_result = await session.execute(_HISTORY_NODE_SQL, bind_params)
         node_rows = [
-            _without_hidden_before(_row_to_history_entry(row, "node"), visibility)
+            _without_hidden_states(_row_to_history_entry(row, "node"), visibility)
             for row in node_result.fetchall()
         ]
         edge_rows: list[TopologyHistoryEntry] = []
@@ -3904,7 +3917,10 @@ _DIFF_NODE_SQL = text(
               CAST(:limited_marker AS text) IS NULL
               OR (
                   CAST(
-                      COALESCE(h.snapshot->'after'->'target_id', h.snapshot->'before'->'target_id')
+                      CASE
+                          WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->'target_id'
+                          ELSE h.snapshot->'after'->'target_id'
+                      END
                       AS text
                   ) IN :visible_states
                   AND (
@@ -3971,6 +3987,7 @@ _DIFF_EDGE_SQL = text(
         SELECT REPLACE(CAST(n.id AS text), '-', '') AS id_key
         FROM graph_node n
         WHERE n.tenant_id = :tenant_id
+          AND CAST(:limited_marker AS text) IS NOT NULL
           AND (
               n.target_id IN :visible_target_ids
               OR (
@@ -3996,16 +4013,16 @@ _DIFF_EDGE_SQL = text(
               CAST(:limited_marker AS text) IS NULL
               OR (
                   REPLACE(
-                      COALESCE(
-                          h.snapshot->'after'->>'from_node_id',
-                          h.snapshot->'before'->>'from_node_id'
-                      ), '-', ''
+                      CASE
+                          WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'from_node_id'
+                          ELSE h.snapshot->'after'->>'from_node_id'
+                      END, '-', ''
                   ) IN (SELECT id_key FROM visible_node)
                   AND REPLACE(
-                      COALESCE(
-                          h.snapshot->'after'->>'to_node_id',
-                          h.snapshot->'before'->>'to_node_id'
-                      ), '-', ''
+                      CASE
+                          WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'to_node_id'
+                          ELSE h.snapshot->'after'->>'to_node_id'
+                      END, '-', ''
                   ) IN (SELECT id_key FROM visible_node)
               )
           )
@@ -4140,6 +4157,7 @@ async def query_diff(
         edge_rows=edge_rows,
         changed_only=changed_only,
         kind_filter=kind_filter,
+        limited=visibility.hides_nodes,
     )
 
     return TopologyDiffResult(
@@ -4155,6 +4173,7 @@ def _fold_diff_entries(
     edge_rows: Sequence[Row[Any]],
     changed_only: bool,
     kind_filter: str | None,
+    limited: bool,
 ) -> tuple[list[TopologyDiffEntry], bool]:
     """Fold the per-side history rows into net diff entries + a cap flag.
 
@@ -4190,6 +4209,7 @@ def _fold_diff_entries(
                 source=source_label,
                 resource_id=resource_id,
                 changed_only=changed_only,
+                limited=limited,
             )
             if entry is None:
                 continue

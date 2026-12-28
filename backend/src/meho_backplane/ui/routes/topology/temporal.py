@@ -252,6 +252,7 @@ async def _render_timeline(
     the ``topology/_timeline_rows.html`` fragment so the next keyset page
     appends (``hx-swap="beforeend"``) without re-rendering the chrome. A
     ``target`` that does not resolve renders a recoverable near-miss banner;
+    one that several targets have as an alias renders their names to pick from;
     a tampered ``cursor`` renders a 400 banner — neither is a dead 5xx.
     """
     target_id = None
@@ -260,6 +261,8 @@ async def _render_timeline(
             target_id = await _find_target(db_session, operator, target.strip(), visibility)
         except TargetNotFoundError as exc:
             return _render_timeline_target_error(request, target=target.strip(), exc=exc)
+        except AmbiguousTargetError as exc:
+            return _render_timeline_target_ambiguous(request, target=target.strip(), exc=exc)
 
     try:
         result = await query_timeline(
@@ -468,18 +471,11 @@ def _render_timeline_target_error(
     the near-miss ``matches`` from the resolver's 404 envelope so the operator
     can correct the name, rather than dead-ending on the raw 404.
     """
-    detail: dict[str, object] = exc.detail if isinstance(exc.detail, dict) else {}
-    matches = detail.get("matches", [])
-    match_names = (
-        [m.get("name", "") for m in matches if isinstance(m, dict)]
-        if isinstance(matches, list)
-        else []
-    )
     context: dict[str, object] = {
         "page_title": "Topology · Timeline",
         "active_surface": "topology",
         "target_filter": target,
-        "near_misses": match_names,
+        "near_misses": _names_in(exc),
     }
     return get_templates().TemplateResponse(
         request,
@@ -487,6 +483,40 @@ def _render_timeline_target_error(
         context,
         status_code=status.HTTP_404_NOT_FOUND,
     )
+
+
+def _render_timeline_target_ambiguous(
+    request: Request,
+    *,
+    target: str,
+    exc: AmbiguousTargetError,
+) -> HTMLResponse:
+    """Render the 409 banner for an alias that several visible targets have.
+
+    It lists only their names. The error also has the host, the notes and more
+    of each target, so it must not leave this module as it is.
+    """
+    context: dict[str, object] = {
+        "page_title": "Topology · Timeline",
+        "active_surface": "topology",
+        "target_filter": target,
+        "target_names": _names_in(exc),
+    }
+    return get_templates().TemplateResponse(
+        request,
+        "topology/timeline_target_ambiguous.html",
+        context,
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def _names_in(exc: TargetNotFoundError | AmbiguousTargetError) -> list[str]:
+    """Only the names of the targets that the resolver error lists."""
+    detail: dict[str, object] = exc.detail if isinstance(exc.detail, dict) else {}
+    matches = detail.get("matches", [])
+    if not isinstance(matches, list):
+        return []
+    return [m.get("name", "") for m in matches if isinstance(m, dict)]
 
 
 def _render_timeline_cursor_error(request: Request, *, message: str) -> HTMLResponse:

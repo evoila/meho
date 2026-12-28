@@ -20,6 +20,7 @@ Copyright (c) 2026 evoila Group
 | --- | --- |
 | [`install.md`](./install.md) | 1 — `install.sh` cold-deploy → working MEHO in <5 min |
 | [`smoke.md`](./smoke.md) | 2 — `smoke.sh` passes (login + status + audit-row + Vault + DB-migration state) |
+| [`web-smoke.md`](./web-smoke.md) | Signs in to a deployed console in a real browser and opens every page of its menu (`scripts/acceptance/web-smoke.sh`) |
 | [`rollback.md`](./rollback.md) | 3 — `helm rollback meho` verified end-to-end with a non-trivial schema diff |
 | [`green-counter.md`](./green-counter.md) | 4 + 5 — 5-consecutive-merged-PR green-smoke counter + a `targets.yaml` entry for the lab's MEHO |
 | [`custom-policy-check.md`](./custom-policy-check.md) | The policy checks that need a person, on a test install (`scripts/acceptance/custom-policy-check.sh`) |

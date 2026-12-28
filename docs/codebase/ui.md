@@ -266,6 +266,10 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   first, and no page shows a secret that MEHO keeps. A new page in the menu
   needs a line in `PAGES`. A page with a known script fault is a strict
   expected failure, so the test fails when the fault is gone and the mark can go.
+- **Check of a running console.** `web_smoke_browser.py` tests
+  `scripts/acceptance/web-smoke.sh`, which opens every menu page of a deployed
+  console ([web-smoke.md](../acceptance/web-smoke.md)). It must pass on the
+  production app, and fail on a stand-in console on which one thing is broken.
 
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.
@@ -3638,7 +3642,7 @@ silent no-op that audits worse).
 
 * `hx-get` for scope tabs + tag filter (idempotent reads).
 * The tag datalist (`#memory-tag-options`) pins `hx-target="this"`,
-  `hx-push-url="false"`, and `hx-include="none"` on its
+  `hx-push-url="false"`, and `hx-include="this"` on its
   `hx-trigger="load"` options fetch. htmx resolves all three
   closest-wins up the ancestor chain, so without the local overrides
   the datalist inherits the filter form's `hx-target="#memory-cards"`

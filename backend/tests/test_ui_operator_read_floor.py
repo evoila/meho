@@ -140,6 +140,9 @@ _READ_ONLY_PAGES: dict[str, tuple[str, str] | None] = {
     "/ui/approvals/badge": None,
     # The "the run has ended" notice: only runs the caller started (#5110).
     "/ui/runs/notices": None,
+    # The command palette on every page. It shows a Reader the few pages a
+    # Reader may open and no record (``test_ui_palette.py``).
+    "/ui/palette": None,
     # The Run dialog asks for the state of a run; only the person who
     # started it reads it, so a Reader polls its own read (any other id 404).
     "/ui/operations/runs/{run_id}": None,

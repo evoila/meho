@@ -266,6 +266,11 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   first, and no page shows a secret that MEHO keeps. A new page in the menu
   needs a line in `PAGES`. A page with a known script fault is a strict
   expected failure, so the test fails when the fault is gone and the mark can go.
+- **Command palette.** `palette_browser.py` opens the palette with the keys and
+  the button, finds and opens records with the keyboard alone, and checks a
+  late answer, a failed search and an ended session. It measures the dialog in
+  both themes at 1280x800, 1440x900 and on a phone.
+  `MEHO_UI_SNAPSHOT_DIR=<folder>` keeps the pictures.
 - **Check of a running console.** `web_smoke_browser.py` tests
   `scripts/acceptance/web-smoke.sh`, which opens every menu page of a deployed
   console ([web-smoke.md](../acceptance/web-smoke.md)). It must pass on the
@@ -703,7 +708,8 @@ top bar: the `top_bar` macro from `meho_ui.shell` (meho-ui 0.10.0, its
 Knowledge use. It shows, at every screen width:
 
 - the MEHO logo and "Operator Console", linking to `/ui/`;
-- the **approvals bell** in the bar's notification slot (see below);
+- the **search button** of the command palette, for a signed-in person, and the
+  **approvals bell**, both in the bar's notification slot (see below);
 - the **user menu**: the person's name and initials, with **Account**
   (`/ui/account`) and **Sign out** (`/ui/auth/logout`). The link opens the "Sign out"
   page; its button sends the CSRF-checked POST that ends the session.
@@ -742,6 +748,38 @@ up the empty `start` slot is hidden; and `.meho-console-drawer` puts the
 side menu under the bar (`top` and `height` from
 `--meho-topbar-height`). Below `lg` the side menu still opens over the
 whole page, bar included.
+
+### The command palette (Cmd+K / Ctrl+K)
+
+Cmd+K on a Mac, Ctrl+K elsewhere, or the search button in the top bar opens a
+search over the page. It finds console pages, targets, approval requests that
+wait, agents and runbooks. The arrow keys move, Enter opens, Escape closes.
+With no text it shows the newest waiting requests and all pages.
+
+| Part | File |
+| ---- | ---- |
+| The list, `GET /ui/palette?q=<text>` | `routes/palette.py`, `palette/_results.html` |
+| The dialog, on every page of a signed-in person | `palette/_dialog.html`, included by `base.html` |
+| Keys, open and close | `static/src/app/command-palette.js` |
+
+- **Pages.** `PAGES` in `routes/palette.py` repeats the side menu, with the
+  lowest role that opens each page. **A new page in the menu needs a line
+  there.** `tests/test_ui_palette.py` compares the list with `base.html`, and
+  asks every page as each role whether it opens.
+- **Who finds what.** Targets, agents and runbooks need the `operator` role, and
+  requests the check of the approvals page. A Reader finds pages only. Every
+  query has the tenant of the session, and the read scope of a service login
+  counts for targets.
+- **What is searched.** Only names that the list pages show: never the
+  parameters of a request, the prompt of an agent, the steps of a runbook or
+  the secret path of a target. MEHO does not log the search text.
+- **Limits.** At most 6 matches of each kind. When there are more, a line says
+  "6 of 31 shown" and opens the page that lists them all.
+- **Failures.** When one read fails, the answer is 503, never a shorter list.
+  The dialog then removes the old links and says that the search did not work.
+  An ended session or a changed tenant closes the dialog, so its banner is seen.
+- **Fast typing.** A list belongs to its text. Enter before the new list is there
+  waits for it, and never opens a link of the old one.
 
 ### The failed-update message bar
 

@@ -118,6 +118,7 @@ from meho_backplane.ui.routes.keycloak import build_keycloak_router
 from meho_backplane.ui.routes.memory import build_memory_router
 from meho_backplane.ui.routes.operations import build_operations_router
 from meho_backplane.ui.routes.pairing import build_pairing_router
+from meho_backplane.ui.routes.palette import build_palette_router
 from meho_backplane.ui.routes.policy import build_policy_router
 from meho_backplane.ui.routes.principal_blocks import build_principal_blocks_router
 from meho_backplane.ui.routes.retrieval import build_retrieval_router
@@ -159,6 +160,7 @@ __all__ = [
     "build_memory_router",
     "build_operations_router",
     "build_pairing_router",
+    "build_palette_router",
     "build_retrieval_router",
     "build_router",
     "build_runbooks_router",
@@ -406,5 +408,7 @@ def build_router() -> APIRouter:
     router.include_router(build_policy_router())
     # The run approvals of the tenant (``/ui/run-approvals``).
     router.include_router(build_run_approvals_router())
+    # What the command palette finds (``/ui/palette/search``).
+    router.include_router(build_palette_router())
     router.include_router(build_stubs_router())
     return router

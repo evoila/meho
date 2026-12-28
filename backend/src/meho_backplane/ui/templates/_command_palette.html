@@ -1,0 +1,63 @@
+{#
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The command palette: Cmd+K or Ctrl+K on every console page. ``base.html``
+  includes it once. The pages come from the same ``nav_surfaces`` list as the
+  side menu, with the same rule for who sees which. The records come from
+  ``GET /ui/palette/search``. static/src/app/command-palette.js runs it.
+#}
+{% from "_icons.html" import icon %}
+{% from "_palette_option.html" import palette_option %}
+{% set section_titles = dict(_secondary_sections) %}
+<dialog id="meho-palette" class="modal items-start" aria-label="Go to">
+  <div class="modal-box mt-[10vh] flex h-[32rem] max-h-[80dvh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden border border-base-content/15 p-0">
+    <div class="flex shrink-0 items-center gap-3 border-b border-base-content/10 px-4 py-3 focus-within:border-primary">
+      {{ icon("search", class="size-4 shrink-0") }}
+      <input
+        id="meho-palette-text"
+        name="q"
+        type="text"
+        role="combobox"
+        aria-label="Search pages, targets, approvals, agents and runbooks"
+        aria-expanded="true"
+        aria-controls="meho-palette-list"
+        aria-autocomplete="list"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        maxlength="200"
+        placeholder="Go to a page, target, agent…"
+        class="min-w-0 flex-1 bg-transparent text-base outline-none! placeholder:text-muted"
+        data-meho-error-bar="off"
+        hx-get="/ui/palette/search"
+        hx-trigger="meho:palette-search"
+        hx-target="#meho-palette-records"
+        hx-swap="innerHTML"
+        hx-sync="this:replace"
+      />
+      <span class="loading loading-spinner loading-xs invisible shrink-0" aria-hidden="true" data-palette-busy></span>
+      <button type="button" class="btn btn-ghost btn-xs shrink-0" data-close-dialog>Close</button>
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div id="meho-palette-list" role="listbox" aria-label="Results">
+        <div role="group" aria-label="Pages" data-palette-pages>
+          <p class="meho-overline px-3 pt-3 pb-1" aria-hidden="true">Pages</p>
+          {{ palette_option("", "Dashboard", "", "activity") }}
+          {{ palette_option("get-started", "Get started", "", "check") }}
+          {% for key, href, icon_name, label, section in nav_surfaces if key != "blocked-people" or session_is_tenant_admin %}
+          {{ palette_option(href[4:], label, section_titles.get(section, ""), icon_name) }}
+          {% endfor %}
+        </div>
+        <div id="meho-palette-records" role="presentation"></div>
+      </div>
+      <p role="status" class="px-3 py-3 text-sm wrap-anywhere text-muted empty:p-0" data-palette-note></p>
+    </div>
+    <p class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-base-content/10 px-4 py-2 text-xs text-muted" aria-hidden="true">
+      <span><kbd class="kbd kbd-xs">↑</kbd> <kbd class="kbd kbd-xs">↓</kbd> move</span>
+      <span><kbd class="kbd kbd-xs">Enter</kbd> open</span>
+      <span><kbd class="kbd kbd-xs">Esc</kbd> close</span>
+    </p>
+  </div>
+  <form method="dialog" class="modal-backdrop"><button tabindex="-1" aria-label="Close"></button></form>
+</dialog>

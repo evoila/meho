@@ -31189,6 +31189,57 @@
         }
       }
     },
+    "/ui/palette/search": {
+      "get": {
+        "tags": [
+          "ui-palette"
+        ],
+        "summary": "Ui Palette Search",
+        "description": "The targets, waiting approvals, agents and runbooks that match a text.",
+        "operationId": "ui_palette_search_ui_palette_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\x00]*$",
+              "description": "A name, or a part of one.",
+              "title": "Q"
+            },
+            "description": "A name, or a part of one."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "summary": "Root",

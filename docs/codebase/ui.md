@@ -271,6 +271,8 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   console ([web-smoke.md](../acceptance/web-smoke.md)). It must pass on the
   production app, and fail on a stand-in console on which one thing is broken.
 
+- **Command palette.** `command_palette_browser.py` uses the keys, the search
+  and a failed search, and checks the window in both themes at three sizes.
 - **Shared page pieces.** `ui_kit_browser.py` opens `ui_kit_page.html`, one
   dense page with every macro of `_ui_kit.html`, in both themes at 1280x800 and
   1440x900. Nothing may stick out of its box, no button may be cut off, the
@@ -1212,6 +1214,37 @@ path in the template (`href="/ui/{{ href[4:] }}"`), so the variable
 fills only the part after it. The dashboard's **Quick jump** grid
 (`_SURFACE_TILES` in `ui/routes/dashboard.py`) shows eight shortcuts in
 four columns and builds its links the same way.
+
+### The command palette (Cmd+K / Ctrl+K)
+
+Cmd+K or Ctrl+K opens a search window on every console page, and so does the
+**Search** button in the top bar. The arrow keys move, Enter opens, Escape or
+the same keys close it. `base.html` includes it for a signed-in person.
+
+| Part | What it does |
+| --- | --- |
+| `templates/_command_palette.html` | The window, with all pages in it. They come from `nav_surfaces`, with the same rule as the side menu for who sees which, so a new page needs no second entry. |
+| `static/src/app/command-palette.js` | The keys. It filters the pages in the browser and asks for the records 150 ms after the last letter. |
+| `GET /ui/palette/search?q=` (`ui/routes/palette.py`) | The records: targets, waiting approvals, agents and runbooks, as HTML. |
+
+- **Who.** The search needs the `operator` role, like the four list pages. A
+  Reader gets 403: the window then says that their role finds pages only, and
+  asks no more until the next page load.
+- **What is found.** Only what the list pages show: the tenant of the session,
+  no deleted target, only pending requests, the latest version of a runbook.
+  Searched are the shown fields, plus the aliases and the FQDN of a target
+  and the connector and ticket of a request. The query reads no secret path,
+  system prompt or request parameter, so a match cannot tell what is in one.
+- **Bounded.** Six rows of each kind, best match first. "More match" says that
+  some are left out.
+- **Fails closed.** One failed read makes the whole answer a 503. The window
+  says that the search failed; it never says "Nothing matches". Pages still open.
+- **Fast typing.** Only the answer to the text in the field is shown. Enter
+  before the answer waits for it, so it never opens a match of an older text.
+
+An editor that uses the keys itself keeps them. Tests:
+`tests/test_ui_command_palette.py`, `tests/integration/test_ui_command_palette_pg.py`
+and `tests/browser/command_palette_browser.py`.
 
 ### Get started page
 

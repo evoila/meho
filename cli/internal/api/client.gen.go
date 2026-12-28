@@ -17547,6 +17547,12 @@ type OperationsSearchUiOperationsSearchGetParams struct {
 	Q           *string `form:"q,omitempty" json:"q,omitempty"`
 }
 
+// UiPaletteSearchUiPaletteSearchGetParams defines parameters for UiPaletteSearchUiPaletteSearchGet.
+type UiPaletteSearchUiPaletteSearchGetParams struct {
+	// Q A name, or a part of one.
+	Q string `form:"q" json:"q"`
+}
+
 // UiPolicyClassifyUiPolicyClassifyGetParams defines parameters for UiPolicyClassifyUiPolicyClassifyGet.
 type UiPolicyClassifyUiPolicyClassifyGetParams struct {
 	Connector *string `form:"connector,omitempty" json:"connector,omitempty"`
@@ -23270,6 +23276,9 @@ type ClientInterface interface {
 
 	// UiPairingListUiPairingGet request
 	UiPairingListUiPairingGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiPaletteSearchUiPaletteSearchGet request
+	UiPaletteSearchUiPaletteSearchGet(ctx context.Context, params *UiPaletteSearchUiPaletteSearchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiPolicyClassifyUiPolicyClassifyGet request
 	UiPolicyClassifyUiPolicyClassifyGet(ctx context.Context, params *UiPolicyClassifyUiPolicyClassifyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -31546,6 +31555,18 @@ func (c *Client) OperationsSearchUiOperationsSearchGet(ctx context.Context, para
 
 func (c *Client) UiPairingListUiPairingGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiPairingListUiPairingGetRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiPaletteSearchUiPaletteSearchGet(ctx context.Context, params *UiPaletteSearchUiPaletteSearchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiPaletteSearchUiPaletteSearchGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -60201,6 +60222,51 @@ func NewUiPairingListUiPairingGetRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewUiPaletteSearchUiPaletteSearchGetRequest generates requests for UiPaletteSearchUiPaletteSearchGet
+func NewUiPaletteSearchUiPaletteSearchGetRequest(server string, params *UiPaletteSearchUiPaletteSearchGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/palette/search")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "q", runtime.ParamLocationQuery, params.Q); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiPolicyClassifyUiPolicyClassifyGetRequest generates requests for UiPolicyClassifyUiPolicyClassifyGet
 func NewUiPolicyClassifyUiPolicyClassifyGetRequest(server string, params *UiPolicyClassifyUiPolicyClassifyGetParams) (*http.Request, error) {
 	var err error
@@ -66161,6 +66227,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiPairingListUiPairingGetWithResponse request
 	UiPairingListUiPairingGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiPairingListUiPairingGetResponse, error)
+
+	// UiPaletteSearchUiPaletteSearchGetWithResponse request
+	UiPaletteSearchUiPaletteSearchGetWithResponse(ctx context.Context, params *UiPaletteSearchUiPaletteSearchGetParams, reqEditors ...RequestEditorFn) (*UiPaletteSearchUiPaletteSearchGetResponse, error)
 
 	// UiPolicyClassifyUiPolicyClassifyGetWithResponse request
 	UiPolicyClassifyUiPolicyClassifyGetWithResponse(ctx context.Context, params *UiPolicyClassifyUiPolicyClassifyGetParams, reqEditors ...RequestEditorFn) (*UiPolicyClassifyUiPolicyClassifyGetResponse, error)
@@ -76961,6 +77030,28 @@ func (r UiPairingListUiPairingGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiPaletteSearchUiPaletteSearchGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiPaletteSearchUiPaletteSearchGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiPaletteSearchUiPaletteSearchGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiPolicyClassifyUiPolicyClassifyGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -84424,6 +84515,15 @@ func (c *ClientWithResponses) UiPairingListUiPairingGetWithResponse(ctx context.
 		return nil, err
 	}
 	return ParseUiPairingListUiPairingGetResponse(rsp)
+}
+
+// UiPaletteSearchUiPaletteSearchGetWithResponse request returning *UiPaletteSearchUiPaletteSearchGetResponse
+func (c *ClientWithResponses) UiPaletteSearchUiPaletteSearchGetWithResponse(ctx context.Context, params *UiPaletteSearchUiPaletteSearchGetParams, reqEditors ...RequestEditorFn) (*UiPaletteSearchUiPaletteSearchGetResponse, error) {
+	rsp, err := c.UiPaletteSearchUiPaletteSearchGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiPaletteSearchUiPaletteSearchGetResponse(rsp)
 }
 
 // UiPolicyClassifyUiPolicyClassifyGetWithResponse request returning *UiPolicyClassifyUiPolicyClassifyGetResponse
@@ -99035,6 +99135,32 @@ func ParseUiPairingListUiPairingGetResponse(rsp *http.Response) (*UiPairingListU
 	response := &UiPairingListUiPairingGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseUiPaletteSearchUiPaletteSearchGetResponse parses an HTTP response from a UiPaletteSearchUiPaletteSearchGetWithResponse call
+func ParseUiPaletteSearchUiPaletteSearchGetResponse(rsp *http.Response) (*UiPaletteSearchUiPaletteSearchGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiPaletteSearchUiPaletteSearchGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
 	}
 
 	return response, nil

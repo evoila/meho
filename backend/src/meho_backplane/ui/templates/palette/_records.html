@@ -1,0 +1,20 @@
+{#
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The answer of ``GET /ui/palette/search``: the records that match, by kind.
+  A kind without a match is left out. command-palette.js says it when nothing
+  matches at all.
+#}
+{% from "_palette_option.html" import palette_option %}
+{% for kind in kinds if kind.rows %}
+<div role="group" aria-label="{{ kind.title }}">
+  <p class="meho-overline px-3 pt-3 pb-1" aria-hidden="true">{{ kind.title }}</p>
+  {% for row in kind.rows %}
+  {{ palette_option(row.path, row.label, row.detail, kind.icon, state=row.state, at=row.at) }}
+  {% endfor %}
+  {% if kind.more %}
+  <p class="px-3 py-1 text-xs text-muted">More match. Type more letters to find the right one.</p>
+  {% endif %}
+</div>
+{% endfor %}

@@ -1,0 +1,25 @@
+{#
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  One line of the command palette: a page or a record. A real link, so a click
+  with Ctrl or the middle button opens a new tab. The focus stays in the search
+  field; command-palette.js marks the picked line with ``aria-selected``.
+  ``path`` is the address after ``/ui/``.
+#}
+{% from "_icons.html" import icon %}
+{% from "_ui_kit.html" import timestamp %}
+{% macro palette_option(path, label, detail, icon_name, state="", at=none) -%}
+<a
+  href="/ui/{{ path }}"
+  role="option"
+  aria-selected="false"
+  tabindex="-1"
+  class="flex scroll-my-9 items-center gap-3 rounded-field px-3 py-2 text-sm hover:bg-base-content/5 aria-selected:bg-primary/10 aria-selected:outline-2 aria-selected:-outline-offset-2 aria-selected:outline-primary"
+>
+  {{ icon(icon_name, class="size-4 shrink-0") }}
+  <span class="min-w-0 flex-1 truncate" title="{{ label | visible_marks }}" data-palette-label>{{ label | visible_marks }}</span>
+  {% if state %}<span class="badge badge-soft badge-sm shrink-0">{{ state }}</span>{% endif %}
+  <span class="max-w-[45%] shrink-0 truncate text-xs text-muted">{{ detail | visible_marks }}{% if at %} · {{ timestamp(at, relative=true) }}{% endif %}</span>
+</a>
+{%- endmacro %}

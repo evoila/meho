@@ -100,12 +100,16 @@ export function setUpExport({ estate, onMap, focused, drift }) {
     return said;
   }
 
-  function estateGaps({ cutOff, linesLeft }) {
+  function estateGaps({ inTray, cutOff, linesLeft }) {
     const page = document.querySelector(".estate-page");
     const said = [
       wordsOf(page.querySelector('[data-test="estate-paged"] > span')),
       wordsOf(page.querySelector('[data-test="estate-links-cut"]')),
     ];
+    if (inTray) {
+      const are = inTray === 1 ? "is" : "are";
+      said.push(`${plural(inTray, "target", "targets")} without nodes ${are} not in this picture.`);
+    }
     if (cutOff) {
       said.push(`${plural(cutOff, "open card does", "open cards do")} not show everything inside.`);
     }

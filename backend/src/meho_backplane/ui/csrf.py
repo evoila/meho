@@ -484,6 +484,7 @@ _CONSOLE_AREAS: Final[frozenset[str]] = frozenset(
         "operations",
         "pairing",
         "palette",
+        "pickers",
         "policy",
         "retrieval",
         "roles",

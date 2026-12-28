@@ -75,6 +75,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors import resolve_connector_or_label
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
+from meho_backplane.operations._available_targets import with_available_targets
 from meho_backplane.operations._branches import resolve_ingested_request
 from meho_backplane.operations._catalog_guard import (
     CatalogRefusal,
@@ -473,7 +474,11 @@ async def _resolve_descriptor(
         # #4139: same answer and same order as ``dispatch`` -- before the
         # catalog choice, so a guarded catalog never answers
         # ``unqualified_target_version`` for a missing target.
-        missing = result_target_required(op_id, 0.0)
+        missing = await with_available_targets(
+            result_target_required(op_id, 0.0),
+            operator=operator,
+            descriptor=descriptor,
+        )
         return _refused_envelope(
             missing, op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind
         )

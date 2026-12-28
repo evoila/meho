@@ -120,8 +120,8 @@ TARGETS_UPDATE_PARAMETER_SCHEMA: dict[str, Any] = {
             "format": "uuid",
             "description": (
                 "UUID of the target to change, as `list_targets` returns it in "
-                "`id`. Never the name: a name or alias could point at another "
-                "target. Only targets of your own tenant are found."
+                "`id` with `include_id: true`. Never the name: a name or alias "
+                "could point at another target. Only targets of your own tenant are found."
             ),
         },
         "aliases": {
@@ -313,11 +313,11 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
     "preconditions": (
         "A person needs the `tenant_admin` role; any lower role is refused. "
         "Each call waits until a person with that role approves it. "
-        "Get the target's `id` from list_targets; do not pass a name. "
+        "Get the target's `id` from list_targets with `include_id: true`; do not pass a name. "
         "Send at least one field to change."
     ),
     "parameter_hints": {
-        "target_id": "Required. The target's UUID from list_targets.",
+        "target_id": "Required. The target's UUID from list_targets (`include_id: true`).",
         "secret_ref": "Optional. A Vault path inside your tenant's secret path.",
         "host": "Optional. The new host or IP.",
         "extras_changes": (

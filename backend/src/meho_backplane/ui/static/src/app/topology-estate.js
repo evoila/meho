@@ -22,7 +22,9 @@
 //   * zooms. Moving around is the browser's own scrolling, so the keyboard
 //     and touch work without code here. topology-estate-keys.js has the keys that
 //     go from card to card, and topology-estate-minimap.js the minimap;
-//   * saves the map as a picture (topology-estate-export.js).
+//   * saves the map as a picture (topology-estate-export.js);
+//   * keeps the targets without nodes in a tray above the map, until the person
+//     wants them on it (topology-estate-tray.js).
 //
 // It only reads. Names come from outside systems, so they go into the page
 // as text (textContent), never as HTML.
@@ -47,6 +49,7 @@ import { setUpKeys } from "./topology-estate-keys.js";
 import { startLive } from "./topology-estate-live.js";
 import { setUpMinimap } from "./topology-estate-minimap.js";
 import { NotFound, readJson } from "./topology-estate-read.js";
+import { setUpTray } from "./topology-estate-tray.js";
 import { askWorker, stopWorker } from "./topology-estate-worker.js";
 
 const PAGE_SIZE = 20;
@@ -347,10 +350,12 @@ function start() {
 
   // What a picture of the map says about it (topology-estate-export.js).
   function whatIsOnTheMap() {
-    const boxes = [...targets, ...shown.values()];
+    const onMap = tray.onMap();
+    const boxes = [...onMap, ...shown.values()];
     const open = boxes.filter((box) => box.visit);
     return {
-      targets: targets.length,
+      targets: onMap.length,
+      inTray: tray.count,
       nodes: shown.size,
       closed: boxes.filter((box) => box.toggle && !box.visit).length,
       reading: open.some((box) => box.loading),
@@ -502,7 +507,7 @@ function start() {
         "elk.spacing.componentComponent": "32",
         "elk.layered.spacing.nodeNodeBetweenLayers": "48",
       },
-      children: targets.map((target) => toElk(target, inner)),
+      children: tray.onMap().map((target) => toElk(target, inner)),
       edges: links.map((link, i) => ({
         id: `link-${i}`,
         sources: [link.dataset.a],
@@ -538,7 +543,7 @@ function start() {
   }
 
   function draw(laidOut) {
-    drawBoxes(targets, laidOut);
+    drawBoxes(tray.onMap(), laidOut);
     links.forEach((link, i) => putAt(link, laidOut.edges[i].labels[0]));
     drawLines(lines, laidOut.edges, links.map(lineBetweenTargets), pickLinks);
     markLines(canvas, pickedLinks);
@@ -635,7 +640,7 @@ function start() {
   function mark(element) {
     const marked = "li[data-picked]";
     for (const old of document.querySelectorAll(
-      `#estate-canvas ${marked}, #estate-removed-elsewhere ${marked}`,
+      `:is(#estate-canvas, #estate-tray, #estate-removed-elsewhere) ${marked}`,
     )) {
       old.removeAttribute("data-picked");
       old.removeAttribute("aria-current");
@@ -683,14 +688,19 @@ function start() {
       const mine = await loadDetails("/ui/topology/node/" + encodeURIComponent(box.node));
       if (!mine) return;
     } else {
-      sayInDetails(
-        box.name,
-        box.id === UNASSIGNED
-          ? "These nodes belong to no target. Open the card to see them."
-          : "The map has no node for this target itself. Open the card to see what is inside.",
-      );
+      sayInDetails(box.name, aboutTarget(box));
     }
     showNextToDetails(box.head);
+  }
+
+  // The details of a card without a node of its own.
+  function aboutTarget(box) {
+    if (box.id === UNASSIGNED) return "These nodes belong to no target. Open the card to see them.";
+    if (box.toggle) {
+      return "The map has no node for this target itself. Open the card to see what is inside.";
+    }
+    const lastRead = box.live.querySelector(".estate-note").textContent.trim();
+    return `MEHO knows no nodes of this target, so there is nothing to show inside. ${lastRead}.`;
   }
 
   // The last known state of a removed node. Its details only read.
@@ -801,6 +811,7 @@ function start() {
         return;
       }
     }
+    tray.reveal(box);
     box.head.scrollIntoView({ block: "center", inline: "center" });
     box.element.querySelector("button").focus({ preventScroll: true });
     await showCard(box);
@@ -957,7 +968,7 @@ function start() {
     if (on === !view.hidden) return;
     if (!on) place = { left: view.scrollLeft, top: view.scrollTop };
     view.hidden = !on;
-    for (const element of [zoomButtons, minimap.button, message, again, ...drift.parts]) element.classList.toggle("hidden", !on);
+    for (const element of [zoomButtons, minimap.button, message, again, tray.part, ...drift.parts]) element.classList.toggle("hidden", !on);
     if (!on) return;
     view.scrollTo(place.left, place.top);
     if (takeFocus) view.focus({ preventScroll: true });
@@ -1024,6 +1035,7 @@ function start() {
   // All marks are new, and so are the cards of the removed nodes. `known` is
   // false when the changes cannot be read.
   function afterDrift(known) {
+    tray.place();
     if (!pickedRemoved) return;
     const card = drift.removed(picked);
     if (card) {
@@ -1053,7 +1065,7 @@ function start() {
     };
     targets.forEach(visit);
     const { left, top } = view.hidden ? place : { left: view.scrollLeft, top: view.scrollTop };
-    const map = { open, removed: drift.open(), zoom: zoom.value, left, top };
+    const map = { open, removed: drift.open(), all: tray.all, zoom: zoom.value, left, top };
     window.history.replaceState({ ...window.history.state, map }, "");
     window.location.reload();
   });
@@ -1120,6 +1132,13 @@ function start() {
     },
     layOut,
     applied: afterDrift,
+  });
+  const tray = setUpTray({
+    canvas,
+    targets,
+    hasChanges: (box) => drift.has(box.id),
+    all: kept?.all === true,
+    layOut,
   });
   setUpExport({ estate: canvas, onMap: whatIsOnTheMap, focused: () => focus.current, drift });
   setUpKeys({

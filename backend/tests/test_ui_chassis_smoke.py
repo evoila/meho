@@ -116,16 +116,14 @@ _AUTHORIZATION_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/auth"
 _TOKEN_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/token"
 _END_SESSION_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/logout"
 
-#: Five surface routes the chassis sidebar links to. Initiative #337
-#: work-item #5 enumerates these exact URLs; the chassis smoke test
-#: pins them so a future surface Initiative renaming the path triggers
-#: an explicit test break (not a silent sidebar-vs-route divergence).
+#: Some links of the side menu for an Operator. ``test_ui_navigation.py``
+#: checks the whole navigation.
 _SURFACE_ROUTES = (
     "/ui/broadcast",
-    "/ui/kb",
-    "/ui/topology/estate",
+    "/ui/approvals",
     "/ui/connectors",
-    "/ui/memory",
+    "/ui/kb",
+    "/ui/roles",
 )
 
 #: Subset of :data:`_SURFACE_ROUTES` that still render the chassis
@@ -515,7 +513,7 @@ def test_dashboard_authenticated_renders_console_html() -> None:
     # Page title -- the chassis page_title block resolves to "MEHO
     # Operator Console" via the dashboard.html override.
     assert "<title>MEHO Operator Console" in body
-    # Sidebar links to every one of the 5 surface routes.
+    # The side menu links to the workspaces.
     for route in _SURFACE_ROUTES:
         assert f'href="{route}"' in body, f"sidebar link to {route} missing"
     # Bento surface grid present (branded ``meho-card`` markup; the

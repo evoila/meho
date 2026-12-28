@@ -496,8 +496,8 @@ same in one line.
 
 ## Who may approve
 
-The web console shows this for your tenant: open **Roles** in the menu. The
-page lists the four roles, their login groups and the risk levels each may
+The web console shows this for your tenant: open **Settings** in the menu,
+then the tab **Roles**. The page lists the four roles, their login groups and the risk levels each may
 approve, with the stricter levels of your policy file. An Admin can open
 **People and roles** from there, to see who is in which role group.
 

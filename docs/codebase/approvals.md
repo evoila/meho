@@ -1574,7 +1574,7 @@ model, or resume endpoint):
      role floor of a standing grant, and the Admin checks of the
      settings, policy and tenant routes, and the role checks inside the
      pages of the web console (`ui/`): the write pages and forms, the
-     Admin buttons of the read pages, the menu entry "Blocked people",
+     Admin buttons of the read pages, the tab "Blocked people",
      the copies of the connector review, the list of the runbook runs
      and the role on the account page, and the confirm of the groups of
      a tenant import (`operations/ingest/service.py`), in the console

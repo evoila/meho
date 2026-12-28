@@ -71,6 +71,7 @@ from starlette.requests import Request
 from meho_backplane.connector_packages import installed_connector_packages
 from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP
 from meho_backplane.ui.maturity import surface_maturity
+from meho_backplane.ui.navigation import WORKSPACES, MenuRole, menu_role, workspace_of
 from meho_backplane.ui.paths import templates_dir
 from meho_backplane.version import deployed_version_label
 from meho_backplane.yolo_mode import TEST_MODE_BANNER, yolo_banner_on
@@ -150,6 +151,10 @@ def get_jinja_env() -> Environment:
         # tier server-side at render time — no per-route context
         # threading, no REST round-trip.
         _ENV.globals["surface_maturity"] = surface_maturity
+        # The side menu and the tabs of a workspace (``base.html``).
+        _ENV.globals["workspaces"] = WORKSPACES
+        _ENV.globals["workspace_of"] = workspace_of
+        _ENV.globals["MenuRole"] = MenuRole
         # Test mode (YOLO_MODE): the red banner on every page. The flag is
         # set once at boot, so drawing a page reads no settings.
         _ENV.globals["yolo_banner_on"] = yolo_banner_on
@@ -191,16 +196,17 @@ def visible_marks(text: str) -> str:
     return "".join(out)
 
 
-def _session_is_menu_admin(session_ctx: Any) -> bool:
-    """Whether the last token check showed a person with ``tenant_admin`` here.
+def _session_menu_role(session_ctx: Any) -> MenuRole:
+    """The role that the last token check showed in the tenant of the session.
 
-    The menu shows the admin-only entries from it. It is read from the
-    server-side map, never from the request. The pages keep their own 403.
+    The menu picks its links from it. It is read from the server-side map,
+    never from the request. The pages keep their own 403.
     """
     # Imported here: the auth package imports this module.
-    from meho_backplane.ui.auth.revalidation import session_is_tenant_admin
+    from meho_backplane.ui.auth.revalidation import session_is_reader, session_is_tenant_admin
 
-    return session_is_tenant_admin(session_ctx.session_id, session_ctx.tenant_id)
+    known = (session_ctx.session_id, session_ctx.tenant_id)
+    return menu_role(reader=session_is_reader(*known), admin=session_is_tenant_admin(*known))
 
 
 def _ui_session_context_processor(request: Request) -> dict[str, Any]:
@@ -267,7 +273,7 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
         return {
             "session_tenant": None,
             "session_display_name": None,
-            "session_is_tenant_admin": False,
+            "session_menu_role": MenuRole.OPERATOR,
             "ready": ready,
         }
     return {
@@ -287,8 +293,8 @@ def _ui_session_context_processor(request: Request) -> dict[str, Any]:
         # exposed here -- a page that names a person must not fall back
         # to an identifier.
         "session_display_name": session_ctx.display_name,
-        # Whether the menu shows the entries only a tenant admin can open.
-        "session_is_tenant_admin": _session_is_menu_admin(session_ctx),
+        # Which pages the menu links open, and which tabs it hides.
+        "session_menu_role": _session_menu_role(session_ctx),
         "ready": ready,
     }
 

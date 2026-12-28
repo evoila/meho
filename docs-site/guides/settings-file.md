@@ -279,7 +279,7 @@ make every change of the file, also the ones that MEHO refuses with a
 token: targets, `run_approval_target_kinds: true` and
 `announce_gate_enabled: false`.
 
-1. Open **Settings file** in the side menu.
+1. Open **Settings** in the side menu, then the tab **Settings file**.
 2. Choose your `meho-settings.yaml` and click **Show preview**. MEHO
    shows every change of the file. When the file has mistakes, MEHO
    lists each one with its reason and offers no **Apply** button.

@@ -4,7 +4,8 @@
 
   The settings file page: export the file, upload a file, read the preview,
   apply it, and see the history. On a new install it is also the first
-  login's landing page, with two choices (``first_run``).
+  login's landing page, with the ways to start (``first_run``). The
+  dashboard sends an admin here then, so the guide has its link here too.
 
   * The upload form posts the file (multipart) to ``/ui/settings/preview``
     and swaps the preview into ``#settings-result``.
@@ -56,6 +57,7 @@
             <a href="/ui/connectors" class="btn btn-sm" data-action="first-run-form">Fill in the form</a>
           {% endif %}
           <a href="#settings-upload-form" class="btn btn-sm btn-primary" data-action="first-run-import">Import a settings file</a>
+          <a href="/ui/get-started" class="btn btn-sm" data-action="first-run-guide">Follow the guide</a>
         </div>
       </div>
     </div>

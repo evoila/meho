@@ -17,11 +17,14 @@ from __future__ import annotations
 import asyncio
 import shutil
 import sqlite3
+import ssl
 import uuid
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -32,6 +35,7 @@ from playwright.sync_api import Browser, expect, sync_playwright
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphNode
 from meho_backplane.settings import get_settings
+from meho_backplane.topology.refresh_errors import DISCOVERY_FAILED_NOTE
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
 from tests._console_app import build_console_app
 from tests._oidc_jwt_helpers import (
@@ -483,3 +487,79 @@ def test_the_checks_can_fail(
         pytest.raises(AssertionError, match="not signed in"),
     ):
         stranger.open("/ui/topology")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize(("width", "height"), [(1280, 800), (1440, 900)])
+def test_a_refresh_that_failed_says_what_to_fix(
+    browser: Browser,
+    base_url: str,
+    sessions: dict[uuid.UUID, uuid.UUID],
+    theme: str,
+    width: int,
+    height: int,
+) -> None:
+    """The 502 of the route is shown in the details, whole and readable."""
+    target = SimpleNamespace(
+        id=uuid.uuid4(), name="site-01", product="vmware", host="site-01.example.test"
+    )
+    error = ssl.SSLCertVerificationError(1, "CERTIFICATE_VERIFY_FAILED")
+    error.add_note(DISCOVERY_FAILED_NOTE)
+    route = "meho_backplane.ui.routes.topology.batch"
+    with (
+        patch(f"{route}.resolve_target", AsyncMock(return_value=target)),
+        patch(f"{route}.refresh_target_topology", AsyncMock(side_effect=error)),
+        open_console(browser, base_url, sessions[_TENANT], theme) as console,
+    ):
+        page = console.page
+        page.set_viewport_size({"width": width, "height": height})
+        console.open("/ui/topology?view=table&q=site-01")
+        page.get_by_text("site-01", exact=True).first.click()
+        drawer = page.locator("#node-drawer")
+        drawer.locator("[data-test=refresh-target]").click()
+
+        failed = drawer.locator("[data-test=refresh-failed]")
+        expect(failed).to_contain_text("Could not refresh site-01")
+        expect(failed).to_contain_text("tls_ca_pin")
+        expect(drawer.locator("[data-test=refresh-target]")).to_be_enabled()
+        inner, outer = failed.bounding_box(), drawer.bounding_box()
+        assert inner and outer
+        assert outer["x"] <= inner["x"]
+        assert inner["x"] + inner["width"] <= min(outer["x"] + outer["width"], width)
+        assert failed.evaluate("box => box.scrollWidth <= box.clientWidth")
+        # The text has the width of the box, not a narrow column of its own.
+        text = failed.locator("[data-test=refresh-failed-message]").bounding_box()
+        assert text and text["width"] > inner["width"] * 0.8
+        # The Refresh button fades back from "disabled"; measure it after that.
+        page.evaluate(
+            "Promise.allSettled(document.getAnimations()"
+            ".filter(a => a instanceof CSSTransition).map(a => a.finished))"
+        )
+        assert not too_low(page_text(page))
+        # The failed answer itself is the only problem the browser saw.
+        assert console.problems == [f"HTTP 502: {base_url}/ui/topology/refresh/site-01"]
+
+
+@pytest.mark.parametrize("status", [401, 502, 504])
+def test_an_error_page_that_is_not_the_answer_of_the_refresh_is_not_shown(
+    browser: Browser, base_url: str, sessions: dict[uuid.UUID, uuid.UUID], status: int
+) -> None:
+    """A proxy in front of MEHO, or a session that ended, answers with a whole page."""
+    page_of_a_proxy = "<!doctype html><html><body><h1>Made-up proxy page</h1></body></html>"
+    with open_console(browser, base_url, sessions[_TENANT]) as console:
+        page = console.page
+        page.route(
+            "**/ui/topology/refresh/*",
+            lambda route: route.fulfill(
+                status=status, content_type="text/html", body=page_of_a_proxy
+            ),
+        )
+        console.open("/ui/topology?view=table&q=site-01")
+        page.get_by_text("site-01", exact=True).first.click()
+        drawer = page.locator("#node-drawer")
+        with page.expect_response("**/ui/topology/refresh/*"):
+            drawer.locator("[data-test=refresh-target]").click()
+
+        expect(drawer.locator("[data-test=refresh-target]")).to_be_enabled()
+        expect(page.locator("#topology-refresh-result")).to_be_empty()
+        expect(page.get_by_text("Made-up proxy page")).to_have_count(0)

@@ -89,6 +89,7 @@ _REVIEWED: dict[str, str] = {
         "list_targets cuts each page to the MCP profile of the session and to a "
         "hosted agent's connector list itself."
     ),
+    "operations/_connector_guides.py::_targets": "The rows go through rows_in_view first.",
     "operations/approval_context.py::_resolve_target": (
         "Names the target of an approval request for a reader of that request. "
         "The request was made with that target."

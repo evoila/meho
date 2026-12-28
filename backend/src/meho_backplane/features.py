@@ -109,8 +109,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from cryptography.fernet import Fernet
-
+from meho_backplane.fernet_key import fernet_key_state
 from meho_backplane.settings import Settings
 from meho_backplane.yolo_mode import yolo_mode_label
 
@@ -283,23 +282,21 @@ def _agent_runtime_block(settings: Settings) -> dict[str, Any]:
 def _ui_surface_block(settings: Settings) -> dict[str, Any]:
     """Whether the operator-console BFF login flow is operative.
 
-    Configured iff all three :attr:`Settings.ui_keycloak_client_id`,
-    :attr:`Settings.ui_keycloak_client_secret`, and
-    :attr:`Settings.ui_session_encryption_key` are non-empty. Any of
-    the three unset breaks the flow at runtime:
+    Configured iff :attr:`Settings.ui_keycloak_client_id` and
+    :attr:`Settings.ui_keycloak_client_secret` are non-empty and
+    :attr:`Settings.ui_session_encryption_key` is a valid URL-safe
+    Base64 Fernet key. Any missing or malformed value breaks the login
+    flow at runtime:
 
     * ``UI_KEYCLOAK_CLIENT_ID`` / ``UI_KEYCLOAK_CLIENT_SECRET`` unset →
       503 from ``GET /ui/auth/login`` carrying the gold-standard
       :data:`~meho_backplane.ui.auth.flow.MISSING_CLIENT_SECRET_DETAIL`
       message.
-    * ``UI_SESSION_ENCRYPTION_KEY`` unset →
-      :class:`~meho_backplane.ui.auth.session_store.MissingSessionEncryptionKeyError`
-      on the first session-cookie write attempt; the BFF cannot
-      Fernet-encrypt the session payload without it. G0.15-T5 (#1214)
-      added this third env var to ``missing_env`` so the ``/ready``
-      self-doc enumerates the full set the operator must wire —
-      previously the block advertised two, the operator set those,
-      redeployed, and hit a 500 on first login.
+    * ``UI_SESSION_ENCRYPTION_KEY`` unset or malformed (for example
+      standard Base64 with ``+`` / ``/`` instead of URL-safe ``-`` /
+      ``_``) → 500 on ``GET /ui/auth/login`` when Fernet rejects the
+      key. ``session_key`` reports ``"configured"``, ``"missing"``, or
+      ``"malformed"`` and never echoes the key value.
 
     The doc reference matches the one the 503 cites and where all
     three env vars are documented under Check 3 of
@@ -310,10 +307,12 @@ def _ui_surface_block(settings: Settings) -> dict[str, Any]:
         missing.append("UI_KEYCLOAK_CLIENT_ID")
     if not settings.ui_keycloak_client_secret.get_secret_value():
         missing.append("UI_KEYCLOAK_CLIENT_SECRET")
-    if not settings.ui_session_encryption_key.get_secret_value():
+    session_key = fernet_key_state(settings.ui_session_encryption_key.get_secret_value())
+    if session_key != "configured":
         missing.append("UI_SESSION_ENCRYPTION_KEY")
     return {
         "configured": not missing,
+        "session_key": session_key,
         "missing_env": missing,
         "docs": "docs/cross-repo/keycloak-web-client.md",
     }
@@ -460,16 +459,7 @@ def _approval_custody_block(settings: Settings) -> dict[str, Any]:
     because in both cases the operator must set a valid value. The key
     value itself never appears in the block.
     """
-    key = settings.approval_handoff_encryption_key.get_secret_value()
-    if not key:
-        custody = "missing"
-    else:
-        try:
-            Fernet(key.encode("ascii"))
-        except ValueError:
-            custody = "malformed"
-        else:
-            custody = "configured"
+    custody = fernet_key_state(settings.approval_handoff_encryption_key.get_secret_value())
     configured = custody == "configured"
     return {
         "configured": configured,

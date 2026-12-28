@@ -3106,10 +3106,10 @@ in `meho_backplane.topology.visibility`; the routes read them through
   unknown id, and a visible node names no hidden one in its edges or its health.
   A hidden `?selected=` node gets the same "not found" row in the table as an
   unknown id.
-* `?view=graph` walks the graph by name and does not know these limits. A
-  caller that has one is sent to the [estate overview](#estate-overview-uitopologyestate)
-  (303, or `HX-Redirect` for htmx).
-* When the view, the scope, the nodes or the graph cannot be read, the answer is 503 with
+* `?view=graph` is an [old address](#old-graph-addresses-uitopologyviewgraph). It
+  finds the names in it by the same rule: a hidden node looks like a name that
+  never existed.
+* When the view, the scope or the nodes cannot be read, the answer is 503 with
   `Cache-Control: no-store`: a page that says so, or JSON for a part of a page.
   It is never an empty table. The log line `ui_topology_read_unavailable` has
   only the tenant id and the class of the error.
@@ -3471,7 +3471,7 @@ page. No page of MEHO links to it.
   open asks with htmx every 30 seconds. It gets 204 with `HX-Redirect`, so the
   browser opens the new page.
 - The names are looked up in the person's tenant only, within the read scope of
-  a service login and the bound target view (`open_focus_read`). A node of
+  a service login and the bound target view (`read_node_visibility`). A node of
   another tenant, or a hidden one, leads to the table like a name that never
   existed. It does not make the name of a visible node ambiguous either.
 - `from_id` goes along unread. The estate page checks it.

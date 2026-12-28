@@ -409,7 +409,7 @@ def build_table_router() -> APIRouter:
                 depth=depth,
                 max_hops=max_hops,
             )
-            return await leave_old_graph(request, session_ctx, old)
+            return await leave_old_graph(request, db_session, session_ctx, old)
         return await _render_table(
             request,
             sort=sort,

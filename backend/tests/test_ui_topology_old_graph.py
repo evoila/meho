@@ -655,7 +655,7 @@ def test_a_failed_look_up_is_503_and_leads_nowhere(
     def _fail(*_args: object) -> None:
         raise error
 
-    monkeypatch.setattr(old_graph_route, "open_focus_read", _fail)
+    monkeypatch.setattr(old_graph_route, "read_node_visibility", _fail)
     with capture_logs() as logs:
         response = client.get(
             _TABLE,

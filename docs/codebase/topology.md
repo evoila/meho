@@ -1319,8 +1319,8 @@ so the guard runs only where the column is JSONB.
 which walks the graph hop by hop under limits, so a dense graph cannot
 make the database do unbounded work. The REST and CLI closure routes
 still call the unbounded recursive-CTE verbs (see Known issues). The
-console overlays use their own walk, capped by node count
-(`ui/routes/topology/queries.py`, `_bfs_neighbours`).
+focused views of the console use their own bounded walk
+(`topology/focus.py`).
 
 What `bounded_closure` does (`_bounded_walk`):
 

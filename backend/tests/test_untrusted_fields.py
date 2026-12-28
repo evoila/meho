@@ -57,7 +57,10 @@ from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools import _call_operation_run_approved as run_approved_mod
 from meho_backplane.mcp.tools._call_operation_run_approved import run_approved_over_mcp
 from meho_backplane.mcp.tools._call_operation_status import read_own_request_over_mcp
-from meho_backplane.mcp.tools.operations import _call_operation_handler
+from meho_backplane.mcp.tools.operations import (
+    _call_operation_handler,
+    _check_operation_run_handler,
+)
 from meho_backplane.mcp.tools.result_query import _result_query_handler
 from meho_backplane.operations import (
     PassThroughReducer,
@@ -718,9 +721,9 @@ async def test_a_finished_background_run_is_stored_plain_and_answered_wrapped(
         session.add(run)
         await session.commit()
         run_id = run.id
-    call = {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)}
+    check = {"run_id": str(run_id)}
     for _ in range(2):  # a second read finds the stored answer unchanged
-        answer = await _call_operation_handler(operator, dict(call))
+        answer = await _check_operation_run_handler(operator, dict(check))
         assert answer["result"]["id"] == "vm-0"
         assert answer["result"]["comment"] == wrap_vendor_text(_ATTACK)
     async with get_sessionmaker()() as session:
@@ -728,7 +731,7 @@ async def test_a_finished_background_run_is_stored_plain_and_answered_wrapped(
         assert row is not None and row.result is not None
         assert row.result["result"] == _note(0)
     with pytest.raises(McpInvalidParamsError):
-        await _call_operation_handler(_operator(tenant=2), dict(call))
+        await _check_operation_run_handler(_operator(tenant=2), dict(check))
 
 
 async def test_a_hosted_agent_gets_the_same_envelope(monkeypatch: pytest.MonkeyPatch) -> None:

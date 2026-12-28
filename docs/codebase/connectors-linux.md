@@ -674,7 +674,7 @@ cannot read or a file under an unsearchable folder raises a
 `permission_denied` error instead of returning empty rows or reporting the
 file as missing.
 When an agent starts `linux.script.run` over MCP with `async: true` and a
-person approves it, polling `call_operation` again with the same `run_id`
+person approves it, calling `check_operation_run` with the `run_id`
 returns the approved run's redacted output or `result_query` handle without
 running the script a second time (see [mcp.md](mcp.md#long-calls-call_operation-async-mode-3695)).
 

@@ -521,7 +521,7 @@ cases.
 
 ### Hosted tools compared with the MCP working surface (#5852)
 
-An agent over MCP sees 26 working-surface tools. A hosted agent can get 19 of
+An agent over MCP sees 27 working-surface tools. A hosted agent can get 19 of
 them. This table says, for each MCP tool, whether a hosted run can have it,
 and why not when it cannot. A test (`tests/test_agent_toolset_working_surface.py`)
 checks that this table and the hosted catalog agree.
@@ -538,6 +538,7 @@ hosted tool also needs its role floor, and the docs tools need the tenant's
 | `list_operation_groups` | yes | Default. With a `connectors` list, answers only for connectors in the list. |
 | `search_operations` | yes | Default. With a `connectors` list, answers only for connectors in the list. |
 | `call_operation` | yes | Default. Same dispatch: policy, grants, approval and audit. |
+| `check_operation_run` | no | It checks a call that runs in the background. A hosted `call_operation` has no `async` mode: it waits until the call ends. |
 | `preview_operation` | yes | Default. |
 | `result_query` | yes | Default. With a `connectors` list, reads only results stored under the list. |
 | `list_targets` | yes | Default. With a `connectors` list, shows only the targets of connectors in the list. |
@@ -561,7 +562,7 @@ hosted tool also needs its role floor, and the docs tools need the tenant's
 | `meho_runbook_show_template` | no | Same reason as `meho_runbook_list_templates`. |
 
 Tools that come with a paired add-on (for example the automation add-on) are
-not part of the 26 and are not in the hosted catalog.
+not part of the 27 and are not in the hosted catalog.
 
 The hosted run also has two tools MCP does not: `read_context_resource`
 (reads a Memory, knowledge or convention URI; MCP clients use
@@ -601,7 +602,7 @@ Left out of the hosted `call_operation` (`LEFT_OUT_FIELDS` in
 | Field | Why a hosted run does not get it |
 |---|---|
 | `work_ref` | MEHO sets the run's change reference itself, from the trigger that started the run. The model must not replace it on the audit rows. The same rule holds for `work_ref` on `broadcast_announce`. |
-| `async`, `run_id`, `wait_seconds` | The hosted tool waits until each call ends, also while the call waits for an approval. A background call and its status check are not needed. |
+| `async` | The hosted tool waits until each call ends, also while the call waits for an approval. A background call is not needed, and neither is `check_operation_run`. |
 
 `list_operation_groups` and `search_operations` leave out nothing. Both
 always carry the `include_raw` input and its description line, as in

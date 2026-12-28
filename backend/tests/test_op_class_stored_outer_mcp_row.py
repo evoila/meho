@@ -178,7 +178,7 @@ async def _store_class_on_another_version(op_class: str | None) -> None:
 
 
 def _pending(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-    """A background call or a check that has no result yet: no row was picked here."""
+    """A background call that has no result yet: no row was picked here."""
     return {
         "status": "pending",
         "op_id": GET_CLIENTS,
@@ -189,15 +189,13 @@ def _pending(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("control", [{"async": True}, {"run_id": "check"}])
 @pytest.mark.parametrize(("stored", "detail"), [("credential_read", "aggregate"), (None, "full")])
 @pytest.mark.asyncio
-async def test_background_start_and_check_read_the_class_of_every_version(
+async def test_background_start_reads_the_class_of_every_version(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     seeded_operator_tenant: None,  # noqa: F811
     stub_call_operation: AsyncMock,
     stub_embedding_service: AsyncMock,
-    control: dict[str, Any],
     stored: str | None,
     detail: str,
 ) -> None:
@@ -205,15 +203,10 @@ async def test_background_start_and_check_read_the_class_of_every_version(
     client, _operator = client_with_operator
     await ingest(stub_embedding_service, {})
     await _store_class_on_another_version(stored)
-    if control.get("run_id"):
-        control = {"run_id": str(uuid.uuid4())}
 
-    with (
-        patch(
-            "meho_backplane.mcp.tools.operations.submit_async_call",
-            new=AsyncMock(side_effect=_pending),
-        ),
-        patch("meho_backplane.mcp.tools.operations.poll_call", new=AsyncMock(side_effect=_pending)),
+    with patch(
+        "meho_backplane.mcp.tools.operations.submit_async_call",
+        new=AsyncMock(side_effect=_pending),
     ):
         response = post_mcp(
             client,
@@ -227,7 +220,7 @@ async def test_background_start_and_check_read_the_class_of_every_version(
                         "connector_id": CONNECTOR_ID,
                         "op_id": GET_CLIENTS,
                         "params": {"q": MADE_UP_VALUE},
-                        **control,
+                        "async": True,
                     },
                 },
             },

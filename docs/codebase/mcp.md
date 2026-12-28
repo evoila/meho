@@ -255,7 +255,7 @@ The size check of the lean tool profiles counts them (see "Lean tool
 profiles under 6,000 tokens" below).
 
 - One tool: at most 6,000 characters.
-- The whole default list (26 tools, docs add-on on): at most 70,000
+- The whole default list (27 tools, docs add-on on): at most 70,000
   characters, about 17,500 tokens.
 
 When #4112 set the limits, the default list went from 96,804 to 66,092
@@ -623,17 +623,20 @@ The full rules, bounds, and errors are in
 ### Long calls: `call_operation` async mode (#3695)
 
 A long call (a deploy, a multi-step operation that runs for minutes) should
-not hold one MCP request open the whole time. `call_operation` takes three
-optional arguments for this. They are MCP controls and never reach the
-dispatcher:
+not hold one MCP request open the whole time. Two tools do this, one job
+each. `call_operation` starts a call; `check_operation_run` checks it.
+Before, `call_operation` did both jobs, and small models mixed the inputs
+of the two jobs. In one evaluation of open-weight models, 42 to 72 percent
+of the failed tool calls were such calls.
 
-- **`async: true`** starts the call in the background and answers at once
+- **`call_operation` with `async: true`** starts the call in the background and answers at once
   with `status="pending"` and `extras.run_id`. It uses the same
   `operation_run` row and background runner as `POST /api/v1/operations/call`
   with `async: true` (see [`async-governed-dispatch.md`](async-governed-dispatch.md)),
   so the policy checks, approvals and audit rows are the same as for a normal
-  call.
-- **`run_id`** (with the same `connector_id` and `op_id`) checks that run.
+  call. `async` is an MCP control and never reaches the dispatcher.
+- **`check_operation_run` with `run_id`** checks that run. It needs no
+  `connector_id` and no `op_id`: MEHO reads both from the stored run.
   While it runs: `status="pending"` or `"running"`, with
   `extras.started_at` and `duration_ms` counted from the start. When it is
   done: the stored `OperationResult` of the call, with `extras.run_id` added.
@@ -657,7 +660,7 @@ dispatcher:
   `false` and the advice in `extras.remediation`: MEHO does not know if the
   change happened, do not run it again, check the target first (#5025).
   Checking never runs the call again.
-- **`wait_seconds`** (only with `run_id`, #5264) makes the check wait up to
+- **`wait_seconds`** on `check_operation_run` (optional, #5264) makes the check wait up to
   that many seconds for the run to end. The answer comes as soon as the run
   ends, or after the wait with `pending` / `running` as before. `0` or no
   value answers at once. An agent with only MCP tools has no shell, so it
@@ -665,21 +668,24 @@ dispatcher:
   after check. The limit is 50 seconds (`MAX_RUN_WAIT_SECONDS`), below the
   usual 60-second read limit of HTTP proxies. The `inputSchema` holds the
   range, so a larger value gets `-32602` with a message that names the
-  maximum. `wait_seconds` without `run_id` gives
-  `data.reason="wait_without_run_id"`. The wait holds no database
+  maximum. The wait holds no database
   connection: see
   [`async-governed-dispatch.md`](async-governed-dispatch.md#waiting-for-a-run-to-end-5264).
 
-An unknown run, a run of another tenant, or a run of a different
-`connector_id` / `op_id` gives the same `-32602` error with
-`data.reason="unknown_run"`. The caller's own approval request id sent as
+An unknown run, a run of another tenant, or a run that another person
+started gives the same `-32602` error with `data.reason="unknown_run"`. In a
+session whose profile has a connector list, so does a run of another profile
+and a run on a connector that is no longer on the list. The caller's own approval request id sent as
 `run_id` gives `data.reason="run_id_is_approval_request"` and names the way
-to read that request (#7623, see
+to read that request, but only when a session of the same profile may read it
+and its connector is still on the list (#7623, see
 [approvals.md](approvals.md#how-the-one-who-asked-reads-the-outcome-of-an-approved-run-7623)).
-Sending `async: true` and `run_id` together
-gives `data.reason="async_with_run_id"`. No tool is added: the working
-surface stays at 26 tools, and the `outputSchema` status enum gains
-`pending` and `running`. Code: `mcp/tools/_call_operation_async.py`. Tests:
+`call_operation` no longer takes `run_id` or `wait_seconds`. A client that
+still sends one of them gets `-32602`, nothing runs, and the message names
+`check_operation_run` (`mcp/moved_inputs.py`). Both tools answer with the
+same shape (`mcp/tools/_operation_result_schema.py`), and the `isError` flag
+and the audit status follow the same rule for both.
+Code: `mcp/tools/_call_operation_async.py`. Tests:
 `tests/test_mcp_call_operation_async.py`.
 
 ### Wrong connector or op id (#4031)
@@ -1279,13 +1285,13 @@ explicitly.
 
 A client can ask for a smaller tool list. It adds `?profile=<name>` to
 the MCP URL, for example `https://<meho-host>/mcp?profile=investigate`.
-A small model then sees 9 or 13 tools, not 26, and keeps more of its
+A small model then sees 10 or 14 tools, not 27, and keeps more of its
 context window for the job.
 
 | Profile | Tools |
 |---|---|
-| `investigate` (9) | `meho_status`, `meho_connector_list`, `list_targets`, `list_operation_groups`, `search_operations`, `call_operation`, `result_query`, `search_knowledge`, `search_memory` |
-| `operate` (13) | `investigate` plus `preview_operation`, `meho_broadcast_recent`, `meho_broadcast_announce`, `meho_broadcast_watch` |
+| `investigate` (10) | `meho_status`, `meho_connector_list`, `list_targets`, `list_operation_groups`, `search_operations`, `call_operation`, `check_operation_run`, `result_query`, `search_knowledge`, `search_memory` |
+| `operate` (14) | `investigate` plus `preview_operation`, `meho_broadcast_recent`, `meho_broadcast_announce`, `meho_broadcast_watch` |
 
 The lists are in `mcp/profiles.py`.
 
@@ -1605,12 +1611,12 @@ table can never silently drift from the code:
   reclassification or an un-pinned addition fails CI at the listing path
   a client actually observes.
 
-Counts: **26 working + 55 operator + 1 pairing-gated automation =
-82 registered tools**, plus the **3 human-only verbs** (below) that
-carry no MCP registration under any claim set. Four of the 26 working
+Counts: **27 working + 55 operator + 1 pairing-gated automation =
+83 registered tools**, plus the **3 human-only verbs** (below) that
+carry no MCP registration under any claim set. Four of the 27 working
 tools (`ask_docs`, `search_docs`, `read_docs`, `list_doc_collections`)
 appear only when the tenant has the `meho-docs` capability; a session
-without it lists 22. The 26 working and 55
+without it lists 23. The 27 working and 55
 operator counts are the **unpaired baseline** — a session with every
 capability provisioned but no add-on paired — so they stay byte-identical
 to a build that never carried the automation family; the single
@@ -1649,6 +1655,7 @@ add-on-family gate.
 | `add_to_memory` | operator | — | Save a scoped memory entry (user / tenant / target). |
 | `ask_docs` | operator | `meho-docs` | Synthesized, cited answer over a vendor-document collection. |
 | `call_operation` | read_only | — | Invoke a resolved connector operation against a target. A Reader's change is refused before the policy gate; a Reader's read goes on to the gate. |
+| `check_operation_run` | read_only | — | Check a call that `call_operation` started with `async: true`. Nothing runs again. A caller reads only the runs it started. |
 | `list_doc_collections` | operator | `meho-docs` | List the documentation collections this session may search. |
 | `list_operation_groups` | operator | — | List a connector's enabled operation groups. |
 | `list_targets` | operator | — | List the tenant's accessible infrastructure targets. |
@@ -1859,7 +1866,7 @@ synchronous, session-tagged row (`method='MCP'`,
 `path='/mcp/tools/call/<tool_name>'`, `agent_session_id` set when the
 client negotiated an `Mcp-Session-Id`). The check is: over a trailing
 window, is the **set of MCP-session-invoked tool names** a subset of the
-26-name working surface? Any name outside it is an operator-plane tool a
+27-name working surface? Any name outside it is an operator-plane tool a
 real session reached — an exception to record and disposition before
 cutover.
 
@@ -1867,7 +1874,7 @@ The query reuses the #3134 reflex-KPI seam conventions — the
 `MCP_TOOL_PATH_PREFIX = '/mcp/tools/call/'` filter, the
 `agent_session_id IS NOT NULL` "agent surface" split, and successful
 rows only (`status_code = 200`). The working-surface allowlist it checks
-against is the same 26 names the conformance suite pins, so the SQL and
+against is the same 27 names the conformance suite pins, so the SQL and
 the CI pin cannot drift.
 
 Authoritative SQL (Postgres, per tenant, trailing 30 days):
@@ -1887,7 +1894,7 @@ SELECT tool_name
 FROM mcp_calls
 WHERE tool_name NOT IN (
   'add_to_knowledge','add_to_memory','ask_docs','call_operation',
-  'list_doc_collections','list_operation_groups','list_targets',
+  'check_operation_run','list_doc_collections','list_operation_groups','list_targets',
   'meho_broadcast_announce','meho_broadcast_recent','meho_broadcast_watch',
   'meho_connector_list','meho_runbook_abort','meho_runbook_list_runs',
   'meho_runbook_list_templates','meho_runbook_next','meho_runbook_show_template',
@@ -2518,6 +2525,11 @@ Sizes are UTF-8 bytes of the whole `tools/list` entry as compact JSON.
 | `investigate` (9 tools) | 34,494 | 14,340 | 3,503 / 3,511 / 3,449 |
 | `operate` (13 tools) | 49,620 | 21,243 | 5,199 / 5,177 / 5,093 |
 | Full default list (26 tools) | 92,106 | 45,132 | 10,961 / 10,916 / 10,753 |
+
+The two tables are the sizes when the limits were set. Now that
+`check_operation_run` is a tool of its own, `investigate` has 10 tools
+(16,423 bytes, 3,997 Qwen2.5 tokens), `operate` has 14 (23,997 bytes, 5,852
+tokens) and the full default list has 27 (48,885 bytes, 11,840 tokens).
 
 The tokens are counted on the list as one compact JSON text. The byte
 count divided by 4 is a little higher than every tokenizer count.

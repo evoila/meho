@@ -66,17 +66,14 @@ _PROPERTY: Final[dict[str, Any]] = {
     "type": "string",
     "format": "uuid",
     "description": (
-        "Only for `extras.requester_runs_once: true`: after the approval, send "
-        "the same `connector_id` and `op_id` with this set to its "
-        "`extras.approval_request_id`. MEHO runs the stored request. A second "
-        "call is refused."
+        "After the approval: its `extras.approval_request_id`. Send only "
+        "`connector_id`, `op_id` and this. The stored request runs once."
     ),
 }
 
 _TOOL_TEXT: Final[str] = (
-    "\n\nWhen an awaiting approval has `extras.requester_runs_once: true`, "
-    "approval runs nothing; call again with `run_approved_request` to run it "
-    "once for your answer."
+    "\n\nIf a waiting approval has `extras.requester_runs_once: true`, the "
+    "approval runs nothing: then call with `run_approved_request`."
 )
 
 

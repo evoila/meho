@@ -44,6 +44,7 @@
     target                -- str: the target name the page address named, or ""
 -#}
 {% from "_icons.html" import icon %}
+{% from "_picker.html" import picker %}
 {#- Shared by the target + params inputs of a destructive op. Abort first:
     a late response to an earlier preview would otherwise fill the region
     with a hash for values the person has already changed. -#}
@@ -157,7 +158,7 @@ htmx.trigger(this.form.querySelector('[data-action=run-preview]'), 'htmx:abort')
           placeholder="e.g. prod-k8s"
           value="{{ target }}"
           aria-label="Target name"
-          autocomplete="off"
+          {{ picker("targets") }}
           {% if safety == "destructive" %}data-clears-preview hx-on:input="{{ clear_preview_js }}"{% endif %}
         />
       </label>

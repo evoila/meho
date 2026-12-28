@@ -6,6 +6,7 @@
   context contract names the variables). A login that may not edit sees the
   same rules without a form. Each form posts to the preview, which writes nothing.
 -#}
+{% from "_picker.html" import picker %}
 <section class="space-y-3" data-policy-approvals>
   <h2 class="text-lg font-semibold">Stricter approvals of this tenant</h2>
   <p class="text-sm text-muted">
@@ -70,7 +71,7 @@
         <input type="hidden" name="action" value="operation" />
         <input type="hidden" name="based_on" value="{{ tenant_based_on }}" />
         <label class="text-sm">Operation (a rule that is there is replaced)
-          <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-bordered input-sm font-mono" />
+          <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-sm font-mono" {{ picker("operations") }} />
         </label>
         <label class="text-sm">Who approves
           <select name="approver" class="select select-bordered select-sm">

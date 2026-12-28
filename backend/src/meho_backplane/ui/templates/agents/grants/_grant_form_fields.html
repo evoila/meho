@@ -18,10 +18,10 @@
     * ``mode``            -- "create" | "elevate". In elevate mode the
                              ``expires_at`` field is required.
 
-  ``principal_sub`` is a free-text field for now (the picker over
-  registered principals is T4 #1831; until it lands a free-text field is
-  the accepted shape -- the same precedent #1825 set for ``identity_ref``).
+  The principal, the operation and the target are search fields
+  (``_picker.html``). Each still takes typed text: a pattern, ``*`` or an id.
 -#}
+{% from "_picker.html" import picker %}
 {%- macro field_value(field) -%}
   {%- if values and field in values and values[field] not in (None, "") -%}
     {{- values[field] -}}
@@ -57,11 +57,12 @@
     value="{{ field_value('principal_sub') }}"
     class="input input-bordered input-sm font-mono w-full {{ error_class('principal_sub', 'input-error') }}"
     aria-label="Principal sub"
-    placeholder="agent-incident-triage"
+    placeholder="agent:incident-triage"
+    {{ picker("principals") }}
     aria-describedby="grant-principal-hint"
   />
   <span id="grant-principal-hint" class="text-xs text-subtle">
-    The JWT ``sub`` of the agent principal this grant applies to.
+    The JWT <span class="font-mono">sub</span> of the agent principal this grant applies to.
   </span>
   {{ error_for('principal_sub') }}
 </label>
@@ -78,6 +79,7 @@
     class="input input-bordered input-sm font-mono w-full {{ error_class('op_pattern', 'input-error') }}"
     aria-label="Op pattern"
     placeholder="vault.kv.* or *"
+    {{ picker("operations") }}
     aria-describedby="grant-op-pattern-hint"
   />
   <span id="grant-op-pattern-hint" class="text-xs text-subtle">
@@ -96,11 +98,12 @@
       value="{{ field_value('target_scope') }}"
       class="input input-bordered input-sm font-mono w-full {{ error_class('target_scope', 'input-error') }}"
       aria-label="Target scope"
-      placeholder="UUID, * , or blank for any"
+      placeholder="Search a target"
+      {{ picker("targets", writes="id") }}
       aria-describedby="grant-target-scope-hint"
     />
     <span id="grant-target-scope-hint" class="text-xs text-subtle">
-      A target UUID, <span class="font-mono">*</span>, or blank (= any target).
+      A target, its UUID, <span class="font-mono">*</span>, or blank (= any target).
     </span>
     {{ error_for('target_scope') }}
   </label>

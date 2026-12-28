@@ -32,10 +32,8 @@ layers the three writes on top:
   ``HX-Redirect: /ui/agents/grants``; 404 on an absent / cross-tenant
   id.
 
-The ``principal_sub`` field is free-text (the picker over registered
-principals is T4 #1831; until it lands a free-text field is the
-accepted shape -- the same precedent the agent-definitions create modal
-set for ``identity_ref`` per #1825). The grant service does not
+The ``principal_sub`` field searches the registered principals
+(``templates/_picker.html``) and takes typed text too. The grant service does not
 validate ``principal_sub`` against registered principals (a grant may
 be issued ahead of the principal's first login), so a free-text sub is
 accepted as the backend contract intends.

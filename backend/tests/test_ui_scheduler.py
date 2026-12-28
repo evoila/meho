@@ -690,7 +690,7 @@ def test_detail_hides_cancel_on_terminal_trigger() -> None:
 
 
 def test_create_modal_renders_for_tenant_admin() -> None:
-    """A tenant_admin GET renders the create modal with the agent dropdown."""
+    """A tenant_admin GET renders the create modal with the agent search field."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_agent(tenant_id=_TENANT_A)
     client, mock, _ = _client_with_role(
@@ -704,7 +704,8 @@ def test_create_modal_renders_for_tenant_admin() -> None:
     body = response.text
     assert 'id="scheduler-create-modal"' in body
     assert 'hx-post="/ui/scheduler/create"' in body
-    assert str(_AGENT_ID) in body  # agent dropdown option
+    assert 'data-picker="agents" data-picker-writes="id"' in body
+    assert "no agent definitions yet" not in body
     assert 'hx-post="/ui/scheduler/validate-cron"' in body  # live cron validation
     # #2340: the form's `find button[type=submit]` disabled-elt must be
     # disinherited so the descendant validate-cron POST does not inherit it
@@ -1054,8 +1055,16 @@ def test_create_submit_rejects_operator_with_403() -> None:
     assert _trigger_count(_TENANT_A) == 0
 
 
-def test_create_submit_unknown_agent_rerenders_modal() -> None:
-    """A create referencing an absent agent_definition re-renders with an error."""
+@pytest.mark.parametrize(
+    ("sent", "message"),
+    [
+        (str(_AGENT_ID), "No agent definition with that id exists"),
+        ("a typed name", "Pick an agent from the list."),
+        ("", "Pick an agent from the list."),
+    ],
+)
+def test_create_submit_unknown_agent_rerenders_modal(sent: str, message: str) -> None:
+    """A create that names no agent of the tenant re-renders with an error."""
     _seed_tenant(_TENANT_A, "tenant-a")
     # No agent seeded -- the FK pre-flight fails.
     client, mock, csrf = _client_with_role(
@@ -1066,7 +1075,7 @@ def test_create_submit_unknown_agent_rerenders_modal() -> None:
             "/ui/scheduler/create",
             data={
                 "kind": "cron",
-                "agent_definition_id": str(_AGENT_ID),
+                "agent_definition_id": sent,
                 "cron_expr": "0 9 * * *",
                 "timezone": "UTC",
                 "inputs": '{"prompt": "scheduled run"}',
@@ -1078,6 +1087,7 @@ def test_create_submit_unknown_agent_rerenders_modal() -> None:
         mock.stop()
     assert response.status_code == 200, response.text
     assert "alert-error" in response.text
+    assert message in response.text
     assert _trigger_count(_TENANT_A) == 0
 
 

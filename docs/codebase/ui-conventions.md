@@ -178,6 +178,43 @@ One trap for whoever clears the remainder:
 classes are *present*. That test changes in the same pull request, or CI
 fails.
 
+## Search fields: nobody copies an id
+
+A field for a target, an operation, a connector, an agent or an agent principal
+lets the person search for the record. Turn it on for a text field:
+
+```html
+{% from "_picker.html" import picker %}
+
+<input type="text" name="target" class="input input-sm w-full" {{ picker("targets") }} />
+<input type="text" name="target_scope" class="input input-sm w-full"
+       {{ picker("targets", writes="id") }} />
+<input type="text" name="op_id" class="input input-sm w-full"
+       {{ picker("operations", connector_field="connector_id") }} />
+```
+
+| Kind | Offers | The form sends |
+|---|---|---|
+| `targets` | targets that are not deleted | the name, or with `writes="id"` the id |
+| `operations` | operations that a call can find now, with `connector_field` those of one connector | the operation id |
+| `connectors` | connectors with such an operation | the connector id |
+| `agents` | agent definitions, also those that are off | the name, or with `writes="id"` the id |
+| `principals` | agent principals that are not revoked | the client id, `agent:<name>` |
+
+- **The server still decides.** The field stays a text field: a pattern, `*` or a
+  pasted id is sent as typed. Check it on the server as before.
+- **With `writes="id"`** the person sees the name, and below it the id that goes out.
+  Any change of the text drops the picked id.
+- **Who sees what.** `GET /ui/pickers/{kind}` (`ui/routes/pickers.py`) needs the
+  `operator` role and reads the tenant of the session only. A service login gets the
+  targets of its read scope only. An option has an id, a name and one line of detail:
+  never add a host, a secret path or a prompt.
+- **At most 50 options.** With more, `complete` is `false` and the list says so.
+- **When the database cannot answer** the route says 503 and the list says that it
+  could not be read. It never shows an empty list instead.
+- `data-picker-off="true"` on the field stops the search, for example while a form
+  asks for a service login, which MEHO has no list of.
+
 ## Before opening a pull request
 
 - A visible change carries before/after screenshots.

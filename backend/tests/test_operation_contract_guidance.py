@@ -6,10 +6,11 @@
 * :func:`bounded_guidance` keeps only the prose keys of
   ``llm_instructions``, cuts each text and the whole block to fixed
   limits, and returns ``None`` when nothing is left.
-* ``search_operations`` with ``op_id`` carries the block only while the
-  ``OPERATION_CONTRACT_GUIDANCE`` switch is on. With the switch off, or
-  for an op without guidance, the answer has no ``guidance`` key.
+* ``search_operations`` with ``op_id`` always carries the block when the op
+  has guidance. For an op without guidance, the answer has no ``guidance``
+  key.
 * Ranked hits never carry it.
+* Guidance of an op that belongs to one tenant never reaches another tenant.
 * The exact-op answer with the block matches the tool's ``outputSchema``.
 """
 
@@ -22,9 +23,12 @@ from uuid import UUID
 
 import jsonschema
 import pytest
+from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._contract_guidance import (
@@ -39,6 +43,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
 _TENANT: UUID = UUID("00000000-0000-0000-0000-0000000047a7")
+_OTHER_TENANT: UUID = UUID("00000000-0000-0000-0000-0000000047b8")
 
 _GUIDANCE = {
     "when_to_call": "Use this to read one widget by its name.",
@@ -206,7 +211,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("OPERATION_CONTRACT_GUIDANCE", raising=False)
     get_settings.cache_clear()
     reset_dispatcher_caches()
     clear_registry()
@@ -229,18 +233,13 @@ def embedding_stub(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return service
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
-    monkeypatch.setenv("OPERATION_CONTRACT_GUIDANCE", "true" if on else "false")
-    get_settings.cache_clear()
-
-
-def _operator() -> Operator:
+def _operator(tenant_id: UUID = _TENANT) -> Operator:
     return Operator(
         sub="op-test",
         name="Test Operator",
         email=None,
         raw_jwt="<test-raw-jwt>",
-        tenant_id=_TENANT,
+        tenant_id=tenant_id,
         tenant_role=TenantRole.OPERATOR,
     )
 
@@ -276,30 +275,28 @@ async def _register(
     )
 
 
-async def _contract(op_id: str) -> dict[str, Any]:
-    answer = await search_operations(_operator(), {"connector_id": "vault-1.x", "op_id": op_id})
+async def _contract(op_id: str, tenant_id: UUID = _TENANT) -> dict[str, Any]:
+    answer = await search_operations(
+        _operator(tenant_id), {"connector_id": "vault-1.x", "op_id": op_id}
+    )
     operation: dict[str, Any] = answer["operation"]
     return operation
 
 
 @pytest.mark.asyncio
-async def test_contract_always_carries_guidance_even_with_removed_env_false(
-    embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch
+async def test_contract_carries_guidance_and_keeps_the_machine_keys_outside(
+    embedding_stub: AsyncMock,
 ) -> None:
     await _register(embedding_stub, op_id="vault.widget.read", llm_instructions=_GUIDANCE)
-    _switch(monkeypatch, on=False)
     contract = await _contract("vault.widget.read")
     assert contract["guidance"]["when_to_call"] == _GUIDANCE["when_to_call"]
     assert contract["pagination_hint"] == {"style": "cursor", "param": "after"}
 
 
 @pytest.mark.asyncio
-async def test_switch_on_contract_carries_bounded_guidance(
-    embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_contract_guidance_is_bounded(embedding_stub: AsyncMock) -> None:
     long_instructions = {**_GUIDANCE, "output_shape": "o" * 5000}
     await _register(embedding_stub, op_id="vault.widget.read", llm_instructions=long_instructions)
-    _switch(monkeypatch, on=True)
 
     contract = await _contract("vault.widget.read")
 
@@ -314,27 +311,21 @@ async def test_switch_on_contract_carries_bounded_guidance(
 
 
 @pytest.mark.asyncio
-async def test_switch_on_op_without_guidance_has_no_block(
-    embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_op_without_guidance_has_no_block(embedding_stub: AsyncMock) -> None:
     await _register(embedding_stub, op_id="vault.widget.bare", llm_instructions=None)
     await _register(
         embedding_stub,
         op_id="vault.widget.machine",
         llm_instructions={"pagination_hint": {"style": "cursor", "param": "after"}},
     )
-    _switch(monkeypatch, on=True)
 
     assert "guidance" not in await _contract("vault.widget.bare")
     assert "guidance" not in await _contract("vault.widget.machine")
 
 
 @pytest.mark.asyncio
-async def test_switch_on_ranked_hits_do_not_change(
-    embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ranked_hits_do_not_carry_guidance(embedding_stub: AsyncMock) -> None:
     await _register(embedding_stub, op_id="vault.widget.read", llm_instructions=_GUIDANCE)
-    _switch(monkeypatch, on=True)
 
     answer = await search_operations(
         _operator(), {"connector_id": "vault-1.x", "query": "read one widget"}
@@ -355,15 +346,46 @@ async def test_switch_on_ranked_hits_do_not_change(
         }
 
 
+async def _add_own_row(op_id: str, tenant_id: UUID, llm_instructions: dict[str, Any]) -> None:
+    """Give *tenant_id* its own row of the built-in op, with other guidance."""
+    async with get_sessionmaker()() as session:
+        built_in = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+            )
+        ).scalar_one()
+        values = {
+            column.key: getattr(built_in, column.key)
+            for column in EndpointDescriptor.__mapper__.column_attrs
+            if column.key not in {"id", "created_at", "updated_at"}
+        }
+        values.update(tenant_id=tenant_id, llm_instructions=llm_instructions)
+        session.add(EndpointDescriptor(**values))
+        await session.commit()
+
+
 @pytest.mark.asyncio
-async def test_exact_op_answer_matches_output_schema(
-    embedding_stub: AsyncMock, monkeypatch: pytest.MonkeyPatch
+async def test_guidance_of_one_tenant_never_reaches_another_tenant(
+    embedding_stub: AsyncMock,
 ) -> None:
+    """Same op id, two tenants: each reads only the guidance of its own row."""
+    op_id = "vault.widget.read"
+    await _register(embedding_stub, op_id=op_id, llm_instructions=_GUIDANCE)
+    await _add_own_row(op_id, _OTHER_TENANT, {"when_to_call": "Only for the other tenant."})
+
+    other = await _contract(op_id, _OTHER_TENANT)
+    assert other["guidance"] == {"when_to_call": "Only for the other tenant."}
+    mine = await _contract(op_id)
+    assert mine["guidance"] == bounded_guidance(_GUIDANCE)
+    assert "Only for the other tenant." not in str(mine)
+
+
+@pytest.mark.asyncio
+async def test_exact_op_answer_matches_output_schema(embedding_stub: AsyncMock) -> None:
     """The MCP answer, with and without guidance, matches ``outputSchema``."""
     long_instructions = {**_GUIDANCE, "when_to_use": "w" * 4000}
     await _register(embedding_stub, op_id="vault.widget.read", llm_instructions=long_instructions)
     await _register(embedding_stub, op_id="vault.widget.bare", llm_instructions=None)
-    _switch(monkeypatch, on=False)
 
     for op_id, expect_guidance in (("vault.widget.read", True), ("vault.widget.bare", False)):
         answer = with_data_notice(

@@ -918,10 +918,8 @@ def _instructions() -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_switch_off_hides_instruction_examples_that_name_the_parameter(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    stub_embedding_service: AsyncMock,
 ) -> None:
-    monkeypatch.setenv("OPERATION_CONTRACT_GUIDANCE", "true")
-    get_settings.cache_clear()
     await _register(stub_embedding_service, llm_instructions=_instructions())
 
     exact = await search_operations(_operator(), {"connector_id": _CONNECTOR, "op_id": _OP})
@@ -951,7 +949,6 @@ async def test_switch_off_hides_instruction_examples_that_name_the_parameter(
 async def test_switch_on_shows_instruction_examples_that_name_the_parameter(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OPERATION_CONTRACT_GUIDANCE", "true")
     _switch_on(monkeypatch)
     await _register(stub_embedding_service, llm_instructions=_instructions())
     exact = await search_operations(_operator(), {"connector_id": _CONNECTOR, "op_id": _OP})

@@ -589,13 +589,13 @@ _REMOVE_LLM_INSTRUCTIONS: dict[str, Any] = {
     ),
     "preconditions": (
         "An Operator or an Admin may ask; a Reader is refused. "
-        "Get the target's `id` from list_targets; do not pass a name. "
+        "Get the target's `id` from list_targets with `include_id: true`; do not pass a name. "
         "Preview the call first: the preview shows the target, its product "
         "and how many topology records point at it. When that count is not "
         "zero, the call fails unless `force` is true."
     ),
     "parameter_hints": {
-        "target_id": "Required. The target's UUID from list_targets.",
+        "target_id": "Required. The target's UUID from list_targets (`include_id: true`).",
         "force": "Optional. True removes the target even when topology records point at it.",
     },
     "output_shape": "{'status': 'removed' | 'unchanged', 'target_id', 'name'}",

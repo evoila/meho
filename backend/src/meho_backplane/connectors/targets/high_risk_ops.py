@@ -252,9 +252,9 @@ _TARGET_ID_SCHEMA: Final[dict[str, Any]] = {
     "type": "string",
     "format": "uuid",
     "description": (
-        "UUID of the target, as `list_targets` returns it in `id`. Never the "
-        "name: a name or alias could point at another target. Only targets of "
-        "your own tenant are found."
+        "UUID of the target, as `list_targets` returns it in `id` with "
+        "`include_id: true`. Never the name: a name or alias could point at "
+        "another target. Only targets of your own tenant are found."
     ),
 }
 
@@ -330,9 +330,11 @@ _MARK_LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
         "A person needs the `tenant_admin` role; any lower role is refused. "
         "Call preview_operation first and send its `preview_hash`. Each call "
         "waits until an Admin approves it. Get the target's `id` from "
-        "list_targets; do not pass a name."
+        "list_targets with `include_id: true`; do not pass a name."
     ),
-    "parameter_hints": {"target_id": "Required. The target's UUID from list_targets."},
+    "parameter_hints": {
+        "target_id": "Required. The target's UUID from list_targets (`include_id: true`)."
+    },
     "output_shape": _OUTPUT_SHAPE,
     "next_step": "The call waits for approval and then runs with the same params.",
 }
@@ -350,7 +352,7 @@ _UNMARK_LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
         "they prove that it is not MEHO's own login system."
     ),
     "parameter_hints": {
-        "target_id": "Required. The target's UUID from list_targets.",
+        "target_id": "Required. The target's UUID from list_targets (`include_id: true`).",
         "reason": "Required. Why the mark is taken off, in plain words. No secret.",
     },
     "output_shape": _OUTPUT_SHAPE,

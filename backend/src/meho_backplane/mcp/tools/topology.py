@@ -1696,6 +1696,15 @@ _LIST_TARGETS_INPUT_SCHEMA: Final[dict[str, Any]] = {
             ),
             "maxLength": 256,
         },
+        "include_id": {
+            "type": "boolean",
+            "default": False,
+            "description": (
+                "Add each target's UUID as `id`. Only for a tool that asks "
+                "for a `target_id` (change, remove or mark a target). "
+                "`target` is always a `name`, never this id."
+            ),
+        },
     },
     "additionalProperties": False,
 }
@@ -1711,9 +1720,10 @@ _LIST_TARGETS_DESCRIPTION: Final[str] = (
     "concrete target name and only have a product in mind ('list the "
     "Kubernetes clusters' → `connector_id=k8s-1.x`). Tenant scope is the "
     "operator's own tenant unless a `platform_admin` passes `tenant`.\n\n"
-    "Returns `{targets: [{id, name, aliases, product, host}, ...], "
+    "Returns `{targets: [{name, aliases, product, host}, ...], "
     "next_cursor: <name|null>}` ordered by name; `next_cursor` is the "
-    "last name on the page when more rows may exist, else null.\n\n"
+    "last name on the page when more rows may exist, else null. Pass "
+    "`include_id: true` only when a tool asks for a `target_id`.\n\n"
     "LARGE PAGES: a page over the JSONFlux threshold (more than 50 rows "
     "or 4 KB) is not inlined. `targets` is then absent and the response "
     "carries `row_count` (rows on this page), `next_cursor`, and a "
@@ -1834,7 +1844,7 @@ async def _list_targets_handler(
     Runs the same tenant-scoped, name-keyset-paginated query over
     ``targets`` the T5 REST ``GET /api/v1/targets`` route runs — CLI /
     MCP / REST are sibling fronts on one backplane, so this is a direct
-    substrate query, not a REST-route wrapper. It selects only the five
+    substrate query, not a REST-route wrapper. It selects only the
     projected columns: hydrating whole rows would decode every target's
     ``fingerprint`` / ``extras`` JSON and CA pin just to discard them
     (#3858). The optional
@@ -1857,6 +1867,9 @@ async def _list_targets_handler(
     the field name on ``meho_connector_*`` / ``meho_scheduler_create``.
     ``tenant`` (v0.8.0 wire shape) is retained as a deprecated alias;
     the two are mutually exclusive (passing both rejects with -32602).
+
+    A row has the target's UUID (``id``) only with ``include_id: true``:
+    models passed it as the ``target`` of a call, which takes a name.
 
     The page is returned through :func:`_reduce_target_page`, so a page
     over the JSONFlux threshold comes back as a result handle.
@@ -1915,9 +1928,10 @@ async def _list_targets_handler(
     if not read_any and connector_id:
         await _reject_unknown_connector(scope_tenant_id, connector_id)
 
+    include_id = arguments.get("include_id") is True
     targets = [
         {
-            "id": str(t.id),
+            **({"id": str(t.id)} if include_id else {}),
             "name": t.name,
             "aliases": list(t.aliases),
             "product": t.product,
@@ -2073,7 +2087,10 @@ register_mcp_tool(
                     "items": {
                         "type": "object",
                         "properties": {
-                            "id": {"type": "string"},
+                            "id": {
+                                "type": "string",
+                                "description": "Only present with `include_id: true`.",
+                            },
                             "name": {"type": "string"},
                             "aliases": {
                                 "type": "array",
@@ -2094,7 +2111,7 @@ register_mcp_tool(
                                 "description": HIGH_RISK_SOURCE_DESCRIPTION,
                             },
                         },
-                        "required": ["id", "name", "aliases", "product", "host"],
+                        "required": ["name", "aliases", "product", "host"],
                     },
                 },
                 "next_cursor": {

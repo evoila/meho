@@ -1,0 +1,68 @@
+{#- SPDX-License-Identifier: Apache-2.0
+    Copyright (c) 2026 evoila Group
+
+    The page of ui_kit_browser.py: every macro of _ui_kit.html with dense
+    and with difficult values. Not part of the console. -#}
+{% extends "base.html" %}
+{% from "_components.html" import badge, button %}
+{% from "_ui_kit.html" import copy_id, drawer, empty_state, facts, notice, page_header, timestamp, value %}
+{% block content %}
+<div class="space-y-6">
+  {% call page_header("Request history of the cluster " ~ long, intro="Every request of the last seven days, with the person or agent that made it and what MEHO answered.", badge=badge("Beta", variant="outline")) %}
+    {{ button("Export", variant="default") }}{{ button("New request", variant="primary") }}
+  {% endcall %}
+
+  <div class="grid gap-3 md:grid-cols-2">
+    {{ notice("The next check runs in 5 minutes.") }}
+    {{ notice("The connector is up to date.", tone="success", title="Done") }}
+    {{ notice("Three approvals wait for a second person.", tone="warning", title="Waiting") }}
+    {% call notice("MEHO could not read " ~ long, tone="error", title="Not reachable") %}
+      <p class="text-muted">Last answer: {{ timestamp(at) }}</p>{{ button("Try again", variant="default") }}
+    {% endcall %}
+  </div>
+
+  <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+    <div class="space-y-6">
+      <div class="rounded-box border border-base-content/10 bg-base-100">
+        <table class="table table-sm">
+          <thead class="text-muted"><tr><th>Request</th><th>Operation</th><th>When</th><th>Dry run</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            {% for number, id, when in rows %}
+            <tr>
+              <td>{{ copy_id(id, name="request id") }}</td>
+              <td class="w-full max-w-0 truncate" title="{{ long }}">{{ value(long) }}</td>
+              <td>{{ timestamp(when) }}</td>
+              <td>{{ value([true, false, none][number % 3]) }}</td>
+              <td>{{ button("Review", size="xs", variant="default") }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="rounded-box border border-base-content/10 bg-base-100">
+        {{ empty_state("No request matches " ~ long, body="Change the filter, or wait for the next request.", action=button("Clear the filter", variant="default")) }}
+      </div>
+    </div>
+
+    {% set actions %}{{ button("Open the audit entry", variant="default") }}{{ button("Run again", variant="primary") }}{{ button("Close") }}{% endset %}
+    {% call drawer("kit-drawer", "POST:" ~ long, actions=actions) %}
+      <div class="space-y-6">
+        {{ facts([
+          ("Request", copy_id(rows[0][1], name="request id", keep=none)),
+          ("Image", copy_id("sha256:" ~ "9f86d081884c7d65" * 4, name="digest")),
+          ("Whole digest", copy_id("sha256:" ~ "9f86d081884c7d65" * 4, name="whole digest", keep=none)),
+          ("Started", timestamp(at)),
+          ("Seen", timestamp("2026-12-22T14:45:26.844448Z", relative=true)),
+          ("Ended", timestamp(none)),
+          ("Next run", timestamp("soon")),
+          ("Fast backup", false),
+          ("Parent", none),
+          ("Parts", ["supervisors", "seat", none, true]),
+          ("A name of a value that is much too long for one line", long),
+        ]) }}
+        {% for number, id, when in rows %}<p class="text-sm">{{ timestamp(when) }} step {{ number }}</p>{% endfor %}
+      </div>
+    {% endcall %}
+  </div>
+</div>
+{% endblock %}

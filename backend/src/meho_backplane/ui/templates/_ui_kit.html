@@ -27,11 +27,13 @@
 
 {#- A time in UTC, to the minute; the hint has the seconds. `relative`
     shows "3 min ago" for a time in the past. No time: a dash. A value
-    that is not a time: "unknown". -#}
+    that is not a time: "unknown". In a narrow box the line breaks between
+    the day and the time; a table cell wants class="whitespace-nowrap". -#}
 {% macro timestamp(at, relative=false, class="") -%}
 {%- set _iso = at | utc_iso -%}
 {%- if _iso -%}
-<time datetime="{{ _iso }}" title="{{ at | format_utc(seconds=true) }}" class="whitespace-nowrap tabular-nums {{ class }}">{{ at | format_ago if relative else at | format_utc }}</time>
+{%- set _text = at | format_ago if relative else at | format_utc -%}
+<time datetime="{{ _iso }}" title="{{ at | format_utc(seconds=true) }}" class="tabular-nums {{ class }}">{% if _text.endswith(" UTC") %}{{ _text[:11] }}<span class="whitespace-nowrap">{{ _text[11:] }}</span>{% else %}{{ _text }}{% endif %}</time>
 {%- else -%}
 <span class="{{ class }}">{{ at | format_utc }}</span>
 {%- endif -%}
@@ -44,9 +46,9 @@
 {% macro copy_id(id, name="id", keep=12) -%}
 {%- set _full = id | copyable -%}
 {%- if _full -%}
-<span class="inline-flex max-w-full flex-wrap items-center gap-x-1 align-middle">
+<span class="inline-flex max-w-full flex-wrap items-center gap-x-1 align-middle" data-meho-copy-root>
   <span class="inline-flex min-w-0 max-w-full items-center gap-1">
-    <code class="min-w-0 truncate pr-0.5 font-mono text-xs" title="{{ _full | visible_marks }}" data-meho-copy-text>{{ (_full if keep is none else _full | short_id(keep)) | visible_marks }}</code>
+    <code class="min-w-0 truncate pr-0.5 font-mono text-xs selection:bg-primary/15!" title="{{ _full | visible_marks }}" data-meho-copy-text>{{ (_full if keep is none else _full | short_id(keep)) | visible_marks }}</code>
     <button type="button" class="group btn btn-ghost btn-square btn-xs shrink-0" title="Copy {{ name }}" aria-label="Copy {{ name }}" data-meho-copy="{{ _full }}">
       {{ icon("copy", class="size-3.5 group-data-[copy-state=copied]:hidden") }}
       {{ icon("check", class="hidden size-3.5 text-success group-data-[copy-state=copied]:block") }}
@@ -91,9 +93,9 @@
 {#- Names and values, one pair per row: `[("Status", "ok"), ...]`. A value
     may be another macro's output; anything else goes through `value`. -#}
 {% macro facts(rows) -%}
-<dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+<dl class="grid grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
   {% for name, content in rows %}
-  <dt class="max-w-40 wrap-anywhere text-subtle">{{ name }}</dt>
+  <dt class="wrap-anywhere text-subtle">{{ name }}</dt>
   <dd class="min-w-0 wrap-anywhere">{{ content if content is escaped else value(content) }}</dd>
   {% endfor %}
 </dl>
@@ -104,7 +106,7 @@
     stays in view and is never taller than the window: the `call` block
     scrolls inside it. -#}
 {% macro drawer(id, title, actions=none) -%}
-<aside id="{{ id }}" aria-labelledby="{{ id }}-title" class="flex min-w-0 flex-col self-start overflow-hidden rounded-box border border-base-content/10 bg-base-100 lg:sticky lg:top-[calc(var(--meho-topbar-height)+1rem)] lg:max-h-[calc(100dvh-var(--meho-topbar-height)-2rem)]">
+<aside id="{{ id }}" aria-labelledby="{{ id }}-title" class="flex min-w-0 flex-col self-start overflow-hidden rounded-box border border-base-content/10 bg-base-100 lg:sticky lg:top-[calc(var(--meho-topbar-height,0px)+1rem)] lg:max-h-[calc(100dvh-var(--meho-topbar-height,0px)-2rem)]">
   <header class="shrink-0 border-b border-base-content/10 p-4">
     <h2 id="{{ id }}-title" class="wrap-anywhere text-base font-semibold">{{ title }}</h2>
     {% if actions %}<div class="mt-2 flex flex-wrap gap-2">{{ actions }}</div>{% endif %}

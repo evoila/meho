@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Final
@@ -45,7 +46,7 @@ EMPTY: Final[str] = "—"
 UNKNOWN: Final[str] = "unknown"
 
 #: The name of the hash in front of a digest: ``sha256:9f86d0...``.
-_HASH_NAME = re.compile(r"^sha\d+:")
+_HASH_NAME = re.compile(r"^sha(?:1|224|256|384|512):")
 
 
 def _is_missing(value: object) -> bool:
@@ -66,7 +67,7 @@ def _read_time(value: object) -> datetime | None:
         if isinstance(value, datetime):
             return as_utc(value).astimezone(UTC)
     except (ValueError, OverflowError):
-        pass
+        return None
     return None
 
 
@@ -134,26 +135,55 @@ def display_value(value: object) -> str:
         return "true" if value else "false"
     if isinstance(value, datetime):
         return format_utc(value)
-    if isinstance(value, (dict, list, tuple)):
-        return json.dumps(value, ensure_ascii=False, default=display_value)
+    if isinstance(value, (Mapping, list, tuple, AbstractSet)):
+        return _json(value)
     return str(value)
+
+
+def _json(value: object) -> str:
+    """*value* as JSON, also with keys and values that JSON does not have.
+
+    Two different keys with the same text both stay. A set has no order of
+    its own, so its parts are sorted: the page is the same each time.
+    """
+    if isinstance(value, Enum):
+        return _json(value.value)
+    if isinstance(value, Mapping):
+        return "{" + ", ".join(f"{_json_key(k)}: {_json(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(map(_json, value)) + "]"
+    if isinstance(value, AbstractSet):
+        return "[" + ", ".join(sorted(map(_json, value))) + "]"
+    if value is None or isinstance(value, (str, int, float)):
+        return json.dumps(value, ensure_ascii=False)
+    return json.dumps(display_value(value), ensure_ascii=False)
+
+
+def _json_key(key: object) -> str:
+    text = _json(key)
+    return text if text.startswith('"') else json.dumps(text, ensure_ascii=False)
 
 
 def copyable(value: object) -> str:
     """The exact text a copy button copies; empty when *value* is no identifier."""
+    if isinstance(value, Enum):
+        return copyable(value.value)
     if _is_missing(value) or isinstance(value, bool):
         return ""
-    return str(value.value if isinstance(value, Enum) else value)
+    return str(value)
 
 
 def short_id(value: object, keep: int = 12) -> str:
     """The first *keep* characters of an identifier and "…" when more follow.
 
-    The name of a hash (``sha256:``) comes on top of *keep*.
+    The name of a hash (``sha256:``) comes on top of *keep*. At least one
+    character stays.
     """
+    if _is_missing(value):
+        return EMPTY
     text = display_value(value)
     name = _HASH_NAME.match(text)
-    end = keep + (name.end() if name else 0)
+    end = max(keep, 1) + (name.end() if name else 0)
     return text if len(text) <= end else f"{text[:end]}…"
 
 

@@ -35,7 +35,8 @@ from tests.browser._contrast import page_text, too_low
 
 _GALLERY = Path(__file__).with_name("ui_kit_page.html")
 _SIZES = {"laptop": (1280, 800), "desktop": (1440, 900)}
-_IDS = [str(uuid.UUID(int=0xA1B2C3D4_0000_4000_8000_000000000000 + n)) for n in range(40)]
+_ROWS = 120
+_IDS = [str(uuid.UUID(int=0xA1B2C3D4_0000_4000_8000_000000000000 + n)) for n in range(_ROWS)]
 _LONG = "/mcp/tools/call/" + "an_operation_name_without_any_place_to_break_" * 4
 #: No time zone, as SQLite gives it back.
 _AT = datetime(2026, 12, 22, 14, 45, 26, 844448)
@@ -69,9 +70,13 @@ _STICKS_OUT = """() => {
 }"""
 
 
+#: How many lines the text of an element takes.
+_LINES = "e => new Set([...e.getClientRects()].map(r => Math.round(r.top))).size"
+
+
 async def _gallery(request: Request) -> HTMLResponse:
     page = get_jinja_env().from_string(_GALLERY.read_text(encoding="utf-8"))
-    rows = [(n, _IDS[n], _AT - timedelta(hours=7 * n)) for n in range(40)]
+    rows = [(n, _IDS[n], _AT - timedelta(hours=7 * n)) for n in range(_ROWS)]
     return HTMLResponse(page.render(ready=True, rows=rows, long=_LONG, at=_AT))
 
 
@@ -151,6 +156,37 @@ def test_every_macro_fits_and_is_readable(
         console.assert_clean()
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width", ["22rem", "16rem", "14rem"])
+def test_a_narrow_drawer_holds_its_facts_with_wide_letters(
+    browser: Browser, base_url: str, width: str, theme: str
+) -> None:
+    # Another computer draws the same font a little wider, so a value that just
+    # fits here sticks out there.
+    with open_console(browser, base_url, "no-session", theme) as console:
+        page = _open(console, "laptop")
+        page.add_style_tag(content="main { letter-spacing: 0.04em; }")
+        page.locator("#kit-drawer").evaluate(
+            """(e, width) => {
+              e.parentElement.style.gridTemplateColumns = `minmax(0, 1fr) ${width}`; }""",
+            width,
+        )
+        _picture(page, f"{theme}_narrow_{width}")
+        page.evaluate("window.scrollTo(0, 600)")
+        _picture(page, f"{theme}_narrow_{width}_scrolled")
+
+        assert page.evaluate(_STICKS_OUT) == []
+        # A time breaks between the day and the time of day, nowhere else.
+        for at in page.locator("#kit-drawer time").all():
+            assert at.evaluate(_LINES) <= 2
+        for clock in page.locator("#kit-drawer time > span").all():
+            assert clock.evaluate(_LINES) == 1
+        # In a table it stays on one line.
+        cell = page.locator("tbody time").first
+        assert cell.evaluate(_LINES) == 1
+        console.assert_clean()
+
+
 def test_the_check_sees_what_sticks_out(browser: Browser, base_url: str) -> None:
     with open_console(browser, base_url, "no-session") as console:
         page = _open(console, "laptop")
@@ -203,10 +239,11 @@ def test_the_copy_button_copies_the_whole_id_under_a_strict_policy(
     ],
     ids=["no-clipboard", "refused"],
 )
+@pytest.mark.parametrize("theme", ["light", "dark"])
 def test_a_failed_copy_says_so_and_selects_the_whole_id(
-    browser: Browser, base_url: str, broken: str
+    browser: Browser, base_url: str, theme: str, broken: str
 ) -> None:
-    with open_console(browser, base_url, "no-session") as console:
+    with open_console(browser, base_url, "no-session", theme) as console:
         page = _open(console, "laptop")
         page.evaluate(broken)
         cell = page.locator("tbody tr").first
@@ -217,8 +254,49 @@ def test_a_failed_copy_says_so_and_selects_the_whole_id(
         )
         assert page.evaluate("window.getSelection().toString()") == _IDS[0]
         expect(cell.locator("[data-icon=check]")).to_be_hidden()
-        _picture(page, "copy_failed")
+        _picture(page, f"{theme}_copy_failed")
         assert page.evaluate(_STICKS_OUT) == []
+        assert too_low(page_text(page)) == []
+        console.assert_clean()
+
+
+def test_a_failed_copy_without_a_selection_does_not_promise_one(
+    browser: Browser, base_url: str
+) -> None:
+    with open_console(browser, base_url, "no-session") as console:
+        page = _open(console, "laptop")
+        page.evaluate(
+            """() => { navigator.clipboard.writeText = () => Promise.reject(new Error("no"));
+              window.getSelection = () => null; }"""
+        )
+        cell = page.locator("tbody tr").first
+        cell.get_by_role("button", name="Copy request id").click()
+
+        expect(cell.get_by_role("status")).to_have_text("Not copied.")
+        expect(cell.locator("code")).to_have_text(_IDS[0])
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("works", [True, False], ids=["copied", "refused"])
+def test_a_copy_button_alone_in_other_markup_raises_no_script_error(
+    browser: Browser, base_url: str, works: bool
+) -> None:
+    with open_console(browser, base_url, "no-session") as console:
+        page = _open(console, "laptop")
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=base_url)
+        page.evaluate(
+            """works => {
+              if (!works) navigator.clipboard.writeText = () => Promise.reject(new Error("no"));
+              document.querySelector("main").innerHTML =
+                '<button type="button" data-meho-copy="the value">Copy</button>'; }""",
+            works,
+        )
+        button = page.get_by_role("button", name="Copy", exact=True)
+        button.click()
+
+        expect(button).to_have_attribute("data-copy-state", "copied" if works else "failed")
+        if works:
+            assert _read_clipboard(page) == "the value"
         console.assert_clean()
 
 

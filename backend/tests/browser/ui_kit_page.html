@@ -31,7 +31,7 @@
             <tr>
               <td>{{ copy_id(id, name="request id") }}</td>
               <td class="w-full max-w-0 truncate" title="{{ long }}">{{ value(long) }}</td>
-              <td>{{ timestamp(when) }}</td>
+              <td>{{ timestamp(when, class="whitespace-nowrap") }}</td>
               <td>{{ value([true, false, none][number % 3]) }}</td>
               <td>{{ button("Review", size="xs", variant="default") }}</td>
             </tr>

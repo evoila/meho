@@ -45,8 +45,11 @@ work:
 ```html
 {% from "_ui_kit.html" import copy_id, timestamp %}
 <td>{{ copy_id(row.request_id, name="request id") }}</td>
-<td>{{ timestamp(row.created_at) }}</td>
+<td>{{ timestamp(row.created_at, class="whitespace-nowrap") }}</td>
 ```
+
+In a narrow box a time breaks between the day and the time of day. In a
+table cell give it `class="whitespace-nowrap"`, so it stays on one line.
 
 Buttons, badges, dialogs and pagers come from meho-ui's
 `_components.html`; the kit does not repeat them. Without a macro, use the

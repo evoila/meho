@@ -11,6 +11,9 @@
 // not work (no permission, or a page without https, where browsers give no
 // clipboard), the whole value is shown and selected, so the person can copy
 // it by hand.
+//
+// The button, the shown id and the message sit in one ``data-meho-copy-root``.
+// Without that element the button still copies; only the message is missing.
 
 (function () {
   "use strict";
@@ -18,12 +21,19 @@
   var SHOWN_MS = 2000;
   var timers = new WeakMap();
 
+  function part(button, selector) {
+    var root = button.closest("[data-meho-copy-root]");
+    return root && root.querySelector(selector);
+  }
+
   function show(button, state, message) {
-    var status = button.closest("span").parentElement.querySelector("[data-meho-copy-status]");
+    var status = part(button, "[data-meho-copy-status]");
     window.clearTimeout(timers.get(button));
     button.dataset.copyState = state;
-    status.textContent = message;
-    status.className = state === "failed" ? "text-xs text-error" : "sr-only";
+    if (status) {
+      status.textContent = message;
+      status.className = state === "failed" ? "text-xs text-error" : "sr-only";
+    }
   }
 
   function copied(button) {
@@ -32,11 +42,17 @@
   }
 
   function failed(button) {
-    var text = button.parentElement.querySelector("[data-meho-copy-text]");
-    show(button, "failed", "Not copied. The value is selected: copy it by hand.");
-    text.textContent = button.dataset.mehoCopy;
-    text.classList.replace("truncate", "break-all");
-    window.getSelection().selectAllChildren(text);
+    var text = part(button, "[data-meho-copy-text]");
+    var selection = window.getSelection();
+    var selects = Boolean(text && selection);
+    show(button, "failed", selects ? "Not copied. The value is selected: copy it by hand." : "Not copied.");
+    if (text) {
+      text.textContent = button.dataset.mehoCopy;
+      text.classList.replace("truncate", "break-all");
+    }
+    if (selects) {
+      selection.selectAllChildren(text);
+    }
   }
 
   // Resolves when the answer is on the page, so a test can wait for it.

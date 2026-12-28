@@ -55,6 +55,8 @@ _NOT_A_TIME = [
 
 class _Colour(Enum):
     RED = "red"
+    NONE = None
+    YES = True
 
 
 class _State(StrEnum):
@@ -126,6 +128,15 @@ def test_an_old_time_from_another_zone_shows_the_utc_day() -> None:
         ([None, True, "ä", _AT], '[null, true, "ä", "2026-12-22 14:45 UTC"]'),
         ({"fast": False}, '{"fast": false}'),
         ([], "[]"),
+        (
+            {_ID: 1, None: 2, True: 3, 4: 5, "": 6, _State.DONE: 7},
+            f'{{"{_ID}": 1, "null": 2, "true": 3, "4": 5, "": 6, "done": 7}}',
+        ),
+        ({("a", 1): "b"}, '{"[\\"a\\", 1]": "b"}'),
+        ({_AT: _AT}, '{"2026-12-22 14:45 UTC": "2026-12-22 14:45 UTC"}'),
+        ({1: "a", "1": "b"}, '{"1": "a", "1": "b"}'),
+        ({"b", "a", "c"}, '["a", "b", "c"]'),
+        ([frozenset(), _Colour.RED, {"on": [_ID]}], f'[[], "red", {{"on": ["{_ID}"]}}]'),
     ],
 )
 def test_a_value_is_never_shown_as_python_writes_it(value: object, shown: str) -> None:
@@ -138,12 +149,30 @@ def test_an_id_is_cut_only_when_it_is_longer() -> None:
     assert short_id(f"sha256:{digest}") == "sha256:9f86d081884c…"
     assert short_id(_ID, 8) == "a1b2c3d4…"
     assert short_id("abcdefghijkl") == "abcdefghijkl"
-    assert short_id(None) == "—"
+    assert short_id("sha1:" + digest) == "sha1:9f86d081884c…"
+    # No hash has this name, so it does not make the shown part longer.
+    assert short_id("sha99999999999999:" + digest) == "sha999999999…"
 
 
-@pytest.mark.parametrize("value", [None, "", " ", True, False])
+@pytest.mark.parametrize("keep", [0, -5])
+def test_a_shortened_id_keeps_one_character(keep: int) -> None:
+    assert short_id("abcdef", keep) == "a…"
+    assert short_id("sha256:abcdef", keep) == "sha256:a…"
+
+
+@pytest.mark.parametrize("keep", [12, 0, -5])
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_a_missing_id_is_a_dash(value: object, keep: int) -> None:
+    assert short_id(value, keep) == "—"
+
+
+@pytest.mark.parametrize("value", [None, "", " ", True, False, _Colour.NONE, _Colour.YES])
 def test_what_is_no_id_cannot_be_copied(value: object) -> None:
     assert copyable(value) == ""
+
+
+def test_the_value_of_an_enum_is_copied() -> None:
+    assert (copyable(_Colour.RED), copyable(_State.DONE)) == ("red", "done")
 
 
 # ------------------------------------------------------------------- macros

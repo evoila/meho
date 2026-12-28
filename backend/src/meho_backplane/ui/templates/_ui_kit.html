@@ -1,0 +1,129 @@
+{#
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The console's own page pieces: times, values, copyable ids, notices,
+  empty states, fact lists, side drawers and page headers. They hold the
+  layout and data rules of docs/codebase/ui-conventions.md, so a page that
+  uses them cannot break those rules.
+
+  Buttons, badges, dialogs, tables and pagers are in meho-ui's
+  `_components.html`; do not repeat them here. Every value goes through
+  autoescape. Pass a macro's output or a `set` block where a parameter
+  takes markup; plain text there is escaped.
+
+  Usage:
+    {% from "_ui_kit.html" import timestamp, copy_id %}
+    {{ timestamp(row.created_at) }}
+    {{ copy_id(row.request_id, name="request id") }}
+#}
+{% from "_icons.html" import icon %}
+
+{#- Any value as text: a dash for none, true / false in lower case.
+    A character a reader cannot see is shown as a mark. -#}
+{% macro value(content) -%}
+{{ content | display_value | visible_marks }}
+{%- endmacro %}
+
+{#- A time in UTC, to the minute; the hint has the seconds. `relative`
+    shows "3 min ago" for a time in the past. No time: a dash. A value
+    that is not a time: "unknown". In a narrow box the line breaks between
+    the day and the time; a table cell wants class="whitespace-nowrap". -#}
+{% macro timestamp(at, relative=false, class="") -%}
+{%- set _iso = at | utc_iso -%}
+{%- if _iso -%}
+{%- set _text = at | format_ago if relative else at | format_utc -%}
+<time datetime="{{ _iso }}" title="{{ at | format_utc(seconds=true) }}" class="tabular-nums {{ class }}">{% if _text.endswith(" UTC") %}{{ _text[:11] }}<span class="whitespace-nowrap">{{ _text[11:] }}</span>{% else %}{{ _text }}{% endif %}</time>
+{%- else -%}
+<span class="{{ class }}">{{ at | format_utc }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{#- An id, cut to `keep` characters, with a button that copies the whole
+    of it (static/src/app/ui-kit.js). `keep=none` shows all that fits.
+    `name` says what the id is: screen readers hear "Copy request id".
+    Never pass a secret: the whole value is in the page. -#}
+{% macro copy_id(id, name="id", keep=12) -%}
+{%- set _full = id | copyable -%}
+{%- if _full -%}
+<span class="inline-flex max-w-full flex-wrap items-center gap-x-1 align-middle" data-meho-copy-root>
+  <span class="inline-flex min-w-0 max-w-full items-center gap-1">
+    <code class="min-w-0 truncate pr-0.5 font-mono text-xs selection:bg-primary/15!" title="{{ _full | visible_marks }}" data-meho-copy-text>{{ (_full if keep is none else _full | short_id(keep)) | visible_marks }}</code>
+    <button type="button" class="group btn btn-ghost btn-square btn-xs shrink-0" title="Copy {{ name }}" aria-label="Copy {{ name }}" data-meho-copy="{{ _full }}">
+      {{ icon("copy", class="size-3.5 group-data-[copy-state=copied]:hidden") }}
+      {{ icon("check", class="hidden size-3.5 text-success group-data-[copy-state=copied]:block") }}
+    </button>
+  </span>
+  <span role="status" class="sr-only" data-meho-copy-status></span>
+</span>
+{%- else -%}
+{{ value(id) }}
+{%- endif -%}
+{%- endmacro %}
+
+{#- A message in the page: soft colour, readable in both themes. `tone` is
+    info, success, warning or error; the words must carry the meaning too.
+    A `call` block adds markup under the message. -#}
+{% macro notice(message, tone="info", title=none) -%}
+{%- set _tones = {
+      "info": "alert-info border-info/40",
+      "success": "alert-success border-success/40",
+      "warning": "alert-warning border-warning/40",
+      "error": "alert-error border-error/40",
+    } -%}
+<div role="{{ "alert" if tone in ("error", "warning") else "status" }}" class="alert alert-soft {{ _tones[tone] }} border text-sm text-base-content">
+  <div class="min-w-0 wrap-anywhere">
+    {% if title %}<p class="font-semibold">{{ title }}</p>{% endif %}
+    {% if message %}<p>{{ message }}</p>{% endif %}
+    {% if caller is defined %}<div class="mt-2 space-y-2">{{ caller() }}</div>{% endif %}
+  </div>
+</div>
+{%- endmacro %}
+
+{#- What a list shows when it has no rows. `action` takes markup, such as
+    a `button(...)`. (meho-ui's empty_state fades its text below 4.5:1.) -#}
+{% macro empty_state(title, body=none, action=none) -%}
+<div class="px-4 py-10 text-center">
+  <p class="wrap-anywhere font-semibold">{{ title }}</p>
+  {% if body %}<p class="mx-auto mt-1 max-w-prose wrap-anywhere text-sm text-muted">{{ body }}</p>{% endif %}
+  {% if action %}<div class="mt-4 flex flex-wrap justify-center gap-2">{{ action }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- Names and values, one pair per row: `[("Status", "ok"), ...]`. A value
+    may be another macro's output; anything else goes through `value`. -#}
+{% macro facts(rows) -%}
+<dl class="grid grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+  {% for name, content in rows %}
+  <dt class="wrap-anywhere text-subtle">{{ name }}</dt>
+  <dd class="min-w-0 wrap-anywhere">{{ content if content is escaped else value(content) }}</dd>
+  {% endfor %}
+</dl>
+{%- endmacro %}
+
+{#- A side drawer next to a list. The title has its own line above the
+    actions (`actions` takes markup, the close button too). From lg up it
+    stays in view and is never taller than the window: the `call` block
+    scrolls inside it. -#}
+{% macro drawer(id, title, actions=none) -%}
+<aside id="{{ id }}" aria-labelledby="{{ id }}-title" class="flex min-w-0 flex-col self-start overflow-hidden rounded-box border border-base-content/10 bg-base-100 lg:sticky lg:top-[calc(var(--meho-topbar-height,0px)+1rem)] lg:max-h-[calc(100dvh-var(--meho-topbar-height,0px)-2rem)]">
+  <header class="shrink-0 border-b border-base-content/10 p-4">
+    <h2 id="{{ id }}-title" class="wrap-anywhere text-base font-semibold">{{ title }}</h2>
+    {% if actions %}<div class="mt-2 flex flex-wrap gap-2">{{ actions }}</div>{% endif %}
+  </header>
+  <div class="min-h-0 flex-1 overflow-y-auto p-4" tabindex="0" role="region" aria-labelledby="{{ id }}-title">{{ caller() }}</div>
+</aside>
+{%- endmacro %}
+
+{#- The top of a page: title, one line about the page, and the page's
+    actions from a `call` block. `badge` takes markup, such as the
+    included `_maturity_badge.html`. -#}
+{% macro page_header(title, intro=none, badge=none) -%}
+<header class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+  <div class="min-w-0 max-w-prose">
+    <h1 class="flex flex-wrap items-center gap-2 text-2xl font-semibold"><span class="min-w-0 wrap-anywhere">{{ title }}</span>{% if badge %}{{ badge }}{% endif %}</h1>
+    {% if intro %}<p class="mt-1 wrap-anywhere text-sm text-muted">{{ intro }}</p>{% endif %}
+  </div>
+  {% if caller is defined %}<div class="flex flex-wrap items-center gap-2">{{ caller() }}</div>{% endif %}
+</header>
+{%- endmacro %}

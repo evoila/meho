@@ -27,6 +27,42 @@ the closest existing template
 rather than inventing a new shape — and prefer extending a macro over
 adding a seventh spelling of the same thing.
 
+**The console's own pieces are in `_ui_kit.html`.** They hold the layout
+and data rules, so a page that uses them keeps those rules without extra
+work:
+
+| Macro | Use it for |
+|---|---|
+| `timestamp(at, relative=false)` | Any time: `2026-12-22 14:45 UTC`, or `3 min ago`, with the seconds in the hint. Takes a `datetime` or ISO text, with or without a zone. |
+| `value(content)` | Any stored value: `—` for none, `true` / `false`, a list as JSON. |
+| `copy_id(id, name="request id")` | An id, SHA or digest: 12 characters and a button that copies all of it. Never a secret. |
+| `notice(message, tone, title)` | A message in the page, readable in both themes. |
+| `empty_state(title, body, action)` | A list without rows. |
+| `facts([(name, value), …])` | Names and values of one thing. |
+| `drawer(id, title, actions)` | A side drawer that scrolls inside and is never taller than the window. |
+| `page_header(title, intro, badge)` | The title and the actions of a page. |
+
+```html
+{% from "_ui_kit.html" import copy_id, timestamp %}
+<td>{{ copy_id(row.request_id, name="request id") }}</td>
+<td>{{ timestamp(row.created_at, class="whitespace-nowrap") }}</td>
+```
+
+In a narrow box a time breaks between the day and the time of day. In a
+table cell give it `class="whitespace-nowrap"`, so it stays on one line.
+
+Buttons, badges, dialogs and pagers come from meho-ui's
+`_components.html`; the kit does not repeat them. Without a macro, use the
+filters of `ui/formatters.py`: `format_utc`, `format_ago`, `short_id`,
+`display_value`. A value that should be a time and is not one reads
+"unknown". For a long name without spaces use `wrap-anywhere`, not
+`break-words`: with `break-words` a grid or flex box still grows to the
+whole length of the name and pushes the page wide.
+
+`tests/browser/ui_kit_page.html` shows every macro with difficult values.
+Add a new macro there: `tests/browser/ui_kit_browser.py` then checks it in
+both themes.
+
 Measured on `main`, 2026-11-02: `btn` appears 1219 times across 156
 templates in 15 variants, `badge` 900 times in 15 variants. Four of those
 variants (`btn-accent`, `btn-secondary`, `btn-active`, `btn-circle`)

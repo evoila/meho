@@ -34,8 +34,8 @@ in a row, not in a "Children" count and not found by ``q``. When the view,
 the scope or the nodes cannot be read, the answer is 503, never an empty
 table.
 
-Sort column + direction defaults are the ``name`` column ascending
--- a stable, human-meaningful order. ``?selected=<id>`` marks one node: its
+The default order is ``last_seen``, newest first. ``name`` and ``kind`` start
+with A, the two times with the newest. ``?selected=<id>`` marks one node: its
 row scrolls into view and its details open.
 """
 
@@ -97,11 +97,19 @@ class _SortColumn(StrEnum):
 
 
 class _SortDirection(StrEnum):
-    """Sort direction enum -- ``asc`` (default) or ``desc``."""
+    """Sort direction enum -- ``asc`` or ``desc``."""
 
     ASC = "asc"
     DESC = "desc"
 
+
+#: The first order of each column: names from A, times from the newest.
+_FIRST_DIRECTION: Final[dict[_SortColumn, _SortDirection]] = {
+    _SortColumn.NAME: _SortDirection.ASC,
+    _SortColumn.KIND: _SortDirection.ASC,
+    _SortColumn.LAST_SEEN: _SortDirection.DESC,
+    _SortColumn.FIRST_SEEN: _SortDirection.DESC,
+}
 
 #: Page-size cap surfaced at the HTTP boundary. Tighter than the
 #: substrate's ``_MAX_NODE_LIMIT`` (1000); the UI table renders the
@@ -131,7 +139,8 @@ def _next_direction(current_sort: _SortColumn, target_sort: str, direction: _Sor
     """Compute the next sort direction for a column header link.
 
     A click on the currently-active sort column toggles asc/desc; a
-    click on a different column resets to asc. Pure helper so the
+    click on a different column starts with that column's first order
+    (:data:`_FIRST_DIRECTION`). Pure helper so the
     template's ``href`` builder stays a one-liner and the
     asc/desc-toggle behaviour is unit-testable via the substrate
     helpers alone.
@@ -142,14 +151,14 @@ def _next_direction(current_sort: _SortColumn, target_sort: str, direction: _Sor
             if direction == _SortDirection.ASC
             else _SortDirection.ASC.value
         )
-    return _SortDirection.ASC.value
+    return _FIRST_DIRECTION[_SortColumn(target_sort)].value
 
 
 async def _render_table(
     request: Request,
     *,
-    sort: _SortColumn = _SortColumn.NAME,
-    direction: _SortDirection = _SortDirection.ASC,
+    sort: _SortColumn,
+    direction: _SortDirection,
     kind: str | None = None,
     name_contains: str | None = None,
     limit: int = _LIMIT_DEFAULT,
@@ -338,16 +347,17 @@ def build_table_router() -> APIRouter:
 
     async def _handler(
         request: Request,
-        sort: _SortColumn = Query(default=_SortColumn.NAME),
+        sort: _SortColumn = Query(default=_SortColumn.LAST_SEEN),
         # The table takes ``asc`` / ``desc`` (checked again by
         # ``_validate_sort_direction``). The other two values are in
         # addresses of the old graph only.
-        direction: str = Query(
-            default=_SortDirection.ASC.value,
+        direction: str | None = Query(
+            default=None,
             max_length=32,
             pattern=r"^(asc|desc|dependents|dependencies)$",
             description=(
-                "``asc`` / ``desc`` sort the table. ``dependents`` / ``dependencies`` "
+                "``asc`` / ``desc`` sort the table. Without it, ``name`` and ``kind`` start "
+                "with A, and the times with the newest. ``dependents`` / ``dependencies`` "
                 "are for old links with ``view=graph&from=<name>`` only."
             ),
         ),
@@ -413,7 +423,9 @@ def build_table_router() -> APIRouter:
         return await _render_table(
             request,
             sort=sort,
-            direction=_validate_sort_direction(direction),
+            direction=(
+                _FIRST_DIRECTION[sort] if direction is None else _validate_sort_direction(direction)
+            ),
             kind=kind,
             name_contains=q,
             limit=limit,

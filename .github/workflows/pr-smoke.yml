@@ -27,6 +27,9 @@
 #   4. The repository variable `RKE2_SMOKE_ENABLED` is `true`.
 #   5. A pull request puts the `pull_request_target` trigger back (the
 #      comment at `on:` below has it).
+#   6. The smoke install turns the Web Console on (`uiConsole.enabled:
+#      true` with its login client and Secret). The smoke script fails
+#      when the console login answers 503.
 # `docs/codebase/devops.md` ("Per-PR ephemeral cluster smoke") says the same.
 #
 # # Cross-repo dependency (BLOCKING for green runs)
@@ -391,7 +394,8 @@ jobs:
         # The smoke script (scripts/ci/pr-smoke.sh) port-forwards into the
         # ephemeral Service and asserts the public operator surfaces
         # (/healthz 200, /version git_sha non-empty, /api/v1/health 401
-        # unauthenticated). Separate from the operator-facing
+        # unauthenticated, the Web Console login redirect and its CSS and
+        # JS files). Separate from the operator-facing
         # smoke script of the consumer repository, which exercises
         # the full federation chain with real credentials.
         run: bash scripts/ci/pr-smoke.sh "$NS"

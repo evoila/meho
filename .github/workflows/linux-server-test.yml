@@ -76,6 +76,7 @@ on:
       - 'scripts/ci/retry.sh'
       - 'scripts/ci/hide_proxy_name.py'
       - 'scripts/ci/check-openbao-unseal.sh'
+      - 'scripts/ci/pr-smoke.sh'
       - 'scripts/setup/**'
       - 'scripts/pre-pr.sh'
       - 'scripts/tests/**'
@@ -140,7 +141,7 @@ jobs:
           set -euo pipefail
           for pattern in test_mint_review_app_token.py test_openbao_unseal_conditions.py \
               test_pre_pr.py test_hide_proxy_name.py test_install_verify.py \
-              test_scripts_tests_run_in_ci.py; do
+              test_console_smoke_checks.py test_scripts_tests_run_in_ci.py; do
             python -m unittest discover -s scripts/tests -p "${pattern}" -v
           done
 

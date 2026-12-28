@@ -4724,6 +4724,9 @@ shows a `pr-smoke` check.
      place of `workflow_dispatch`. The comment at `on:` in the workflow
      has the exact lines. `test_ci_pr_smoke_off.py` and the `pr-smoke.yml`
      case in `test_ci_fork_runner_isolation.py` then need the same change.
+  6. The smoke install turns the Web Console on: `uiConsole.enabled: true`
+     with its login client and Secret. The example overlay leaves it off,
+     and the smoke script fails when the console login answers 503.
 
 The rest of this section describes the workflow as it runs when it is on.
 
@@ -4872,7 +4875,7 @@ Steps, in order:
 ### Smoke contract (`scripts/ci/pr-smoke.sh`)
 
 The smoke script is deliberately scoped to the **unauthenticated
-operator surface** — four assertions, no Keycloak access token:
+operator surface** — seven assertions, no Keycloak access token:
 
 | Endpoint | Assertion | Why |
 | --- | --- | --- |
@@ -4880,6 +4883,16 @@ operator surface** — four assertions, no Keycloak access token:
 | `/version` | `git_sha` present and not `"unknown"` | Confirms the deployed image carries build metadata (`image.yml` / `pr-smoke.yml` pass `GIT_SHA` as a Docker `build-arg`, #631) and isn't a fallback build |
 | `/version` | `chart_version` present, not `"unknown"`, non-empty | Confirms the helm-installed chart injected `CHART_VERSION` from `.Chart.Version` (#631) — the deployed-chart provenance the governance backplane exists to answer |
 | `/api/v1/health` | HTTP 401 unauthenticated | Negative auth test — a 200 here would mean auth middleware regressed open OR Keycloak realm is wired wrong; both are PR-blocking regressions the v0.1 deploy goal treats as non-negotiable |
+| `/ui/` | HTTP 302 to `/ui/auth/login` | A browser without a session gets to the console login |
+| `/ui/auth/login` | HTTP 302 to the login server, with `client_id`, `redirect_uri`, `state`, `response_type=code`, a `code_challenge` and `code_challenge_method=S256` | A person can start to sign in. 503 = console off or its login client not set, 502 = MEHO cannot reach the login server, 500 = a broken login |
+| six files under `/ui/static/` | HTTP 200, not empty, and a CSS or JS content type | Without them the console shows without its style or does not react |
+
+`install-verify.sh` runs the same three console checks. Both scripts hold
+the same file list; `backend/tests/test_console_smoke_assets.py` fails when
+the lists differ or name a file the console pages do not load. The scripts
+never print the redirect address: it holds the one-time `state`.
+`scripts/tests/test_console_smoke_checks.py` runs both scripts against a
+small web server, for a working console and for each failure.
 
 The full authenticated federation-chain smoke (the consumer's own
 `smoke.sh` — operator-facing, real Keycloak + Vault credentials, against

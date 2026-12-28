@@ -13,8 +13,11 @@
 #
 # This is the v0.1 PR-smoke contract — deliberately scoped to the
 # unauthenticated surface (`/healthz`, `/version`, `/api/v1/health` 401
-# negative test). The authenticated federation-chain smoke lives in
-# the consumer's own operator-facing smoke script (real credentials,
+# negative test, the redirect of the Web Console to the login server, and
+# the CSS and JS files of the console). The console must be turned on in
+# the smoke install (`uiConsole.enabled: true`).
+#
+# The authenticated federation-chain smoke lives in the consumer's own operator-facing smoke script (real credentials,
 # against the persistent install) and is exercised in
 # Goal #11 G2.8 against the production-style instance, not per PR.
 #
@@ -70,11 +73,74 @@ sleep 3
 # `-o /dev/null -w '%{http_code}'` strips the body and emits just the
 # HTTP status as the command's stdout, ready to compare to a literal.
 http_code() {
-  local url="$1"
+  http_info '%{http_code}' "$1"
+}
+
+# The same request with another curl write-out format in $1. Redirects are
+# not followed.
+http_info() {
+  local format="$1" url="$2"
   curl -sS \
     --retry 5 --retry-delay 1 --retry-connrefused \
-    -o /dev/null -w '%{http_code}' \
+    -o /dev/null -w "$format" \
     "$url"
+}
+
+# The CSS and JS files every console page needs, one from each place MEHO
+# serves them from. pr-smoke.sh and install-verify.sh hold the same list
+# (backend/tests/test_console_smoke_assets.py compares them).
+CONSOLE_ASSETS=(
+  /ui/static/dist/tailwind.css
+  /ui/static/brand/evoila-tokens.css
+  /ui/static/shell/meho-topbar.css
+  /ui/static/shell/js/meho-theme.js
+  /ui/static/src/vendor/htmx.min.js
+  /ui/static/src/vendor/alpine.min.js
+)
+
+# Say what is wrong with the address the console login sends the browser
+# to. Prints nothing when it is a login server with a complete PKCE
+# request. The address itself is never printed: it holds the one-time
+# `state`, and the name of the login server may be private.
+login_redirect_problem() {
+  local base="$1" url="${2%%#*}" query="" name pattern
+  if [[ ! "$url" =~ ^https?://[^/?#]+/ || "$url" == "$base"/ui/* ]]; then
+    echo "it does not redirect to a login server"
+    return 0
+  fi
+  if [[ "$url" == *\?* ]]; then query="${url#*\?}"; fi
+  query="&${query}&"
+  for name in client_id redirect_uri state; do
+    pattern="&${name}=[^&]+&"
+    if [[ ! "$query" =~ $pattern ]]; then
+      echo "the redirect has no ${name}"
+      return 0
+    fi
+  done
+  pattern='&code_challenge=[A-Za-z0-9_-]{43}&'
+  if [[ "$query" != *"&response_type=code&"* ]]; then
+    echo "the redirect has no response_type=code"
+  elif [[ ! "$query" =~ $pattern ]]; then
+    echo "the redirect has no valid PKCE code_challenge"
+  elif [[ "$query" != *"&code_challenge_method=S256&"* ]]; then
+    echo "the redirect has no code_challenge_method=S256"
+  fi
+}
+
+# Say what is wrong with one CSS or JS file. Prints nothing when it is
+# good. $2 is "<status> <size> <content type>". A 200 is not enough: an
+# empty file, or an HTML page in its place, also leaves the console broken.
+asset_problem() {
+  local path="$1" code size type kind="css"
+  read -r code size type <<<"$2" || true
+  if [[ "$path" == *.js ]]; then kind="javascript"; fi
+  if [[ "$code" != "200" ]]; then
+    echo "expected 200, got '$code'"
+  elif [[ -z "$size" || "$size" == "0" ]]; then
+    echo "the file is empty"
+  elif [[ "$type" != *"/$kind"* ]]; then
+    echo "expected a $kind file, got content type '$type'"
+  fi
 }
 
 echo ">> assert /healthz returns 200"
@@ -118,5 +184,38 @@ if [[ "$code" != "401" ]]; then
   echo "::error title=/api/v1/health auth gate regressed::expected 401, got $code" >&2
   exit 1
 fi
+
+BASE_URL="http://127.0.0.1:8000"
+
+echo ">> assert /ui/ without a session redirects to /ui/auth/login"
+read -r code location <<<"$(http_info '%{http_code} %{redirect_url}' "$BASE_URL/ui/")"
+if [[ "$code" != "302" || ! "$location" =~ ^"$BASE_URL"/ui/auth/login(\?|$) ]]; then
+  echo "::error title=/ui/ failed::expected 302 to /ui/auth/login, got $code" >&2
+  exit 1
+fi
+
+echo ">> assert /ui/auth/login redirects to the login server with PKCE"
+# 503 means the console has no login client (`uiConsole` in the chart
+# values), 502 that MEHO cannot reach the login server, 500 a broken login.
+read -r code location <<<"$(http_info '%{http_code} %{redirect_url}' "$BASE_URL/ui/auth/login")"
+if [[ "$code" != "302" ]]; then
+  echo "::error title=/ui/auth/login failed::expected 302, got $code" >&2
+  exit 1
+fi
+problem="$(login_redirect_problem "$BASE_URL" "$location")"
+if [[ -n "$problem" ]]; then
+  echo "::error title=/ui/auth/login failed::$problem" >&2
+  exit 1
+fi
+
+echo ">> assert the console CSS and JS files are served"
+for asset in "${CONSOLE_ASSETS[@]}"; do
+  info="$(http_info '%{http_code} %{size_download} %{content_type}' "$BASE_URL$asset")"
+  problem="$(asset_problem "$asset" "$info")"
+  if [[ -n "$problem" ]]; then
+    echo "::error title=$asset failed::$problem" >&2
+    exit 1
+  fi
+done
 
 echo ">> PR smoke passed"

@@ -1268,14 +1268,14 @@ def test_corpus_search_session_gone_propagates_401() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_dashboard_surface_grid_includes_corpus_tile() -> None:
-    """The dashboard surface-tile grid links to ``/ui/corpus``."""
+def test_the_memory_page_links_to_the_corpus() -> None:
+    """The corpus is a tab next to Memory, which every role may open."""
     _seed_tenant(_TENANT_A, "tenant-a")
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
 
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/")
+        response = client.get("/ui/memory")
 
     assert response.status_code == 200, response.text
     body = response.text

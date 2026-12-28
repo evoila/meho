@@ -265,6 +265,7 @@ async def _render_dashboard(
     show_get_started = audit_allowed and not await has_tested_system(session.tenant_id)
     context = {
         "page_title": "Dashboard",
+        "active_surface": "dashboard",
         "show_get_started": show_get_started,
         "ready": readiness["ready"],
         "readiness_checks": readiness["checks"],

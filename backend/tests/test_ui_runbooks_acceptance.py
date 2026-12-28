@@ -24,7 +24,7 @@ What the single end-to-end test pins (issue #1385 acceptance criteria):
   (draft -> published -> deprecated), read back through the read surface;
 * operator blocked (403) from author / publish / deprecate (the write
   surfaces gate on ``require_ui_admin``);
-* the runbooks sidebar link + dashboard tile render.
+* the runbooks tab renders.
 
 Harness shape mirrors the T1-T3 suites (KB read-surface precedent
 #870): a minimal FastAPI app wired with the BFF middlewares + the UI
@@ -456,8 +456,6 @@ def test_runbooks_surface_end_to_end() -> None:
         assert "drain-node" in catalog.text
         assert "rotate-cert" in catalog.text
         assert "draft" in catalog.text  # status badge
-        # The sidebar link is part of the full-page chrome.
-        assert 'href="/ui/runbooks"' in catalog.text
 
         # --- 2. Operator filters: target_kind narrows the catalog. ---------
         filtered = op_client.get("/ui/runbooks/list", params={"target_kind": "k8s-node"})
@@ -573,13 +571,8 @@ def test_runbooks_surface_end_to_end() -> None:
     finally:
         operator_mock.stop()
 
-    # --- 7. Discoverability: dashboard tile + sidebar link render. ---------
-    with respx.mock(assert_all_called=False):
-        dash_client = _authenticated_client(operator_soft_session)
-        dashboard = dash_client.get("/ui/")
-    assert dashboard.status_code == 200, dashboard.text
-    assert 'href="/ui/runbooks"' in dashboard.text  # tile + sidebar both link
-    assert "Runbooks" in dashboard.text
+    # --- 7. Discoverability: the page is a tab next to Operations. ---------
+    assert '<a href="/ui/runbooks" aria-current="page">Runbooks</a>' in catalog.text
 
 
 def test_runbooks_post_completion_operator_sees_full_steps() -> None:

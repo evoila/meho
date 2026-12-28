@@ -269,6 +269,8 @@ def test_first_login_lands_on_settings_with_two_choices() -> None:
         assert page.status_code == 200
         assert "data-settings-first-run" in page.text
         assert 'data-action="first-run-form"' in page.text
+        # The dashboard sends the admin here, so the tab next to it does not show.
+        assert '<a href="/ui/get-started"' in page.text
         assert 'href="/ui/connectors"' in page.text
         assert 'data-action="first-run-import"' in page.text
     finally:
@@ -291,6 +293,8 @@ def test_a_platform_admin_below_admin_gets_both_choices_and_the_target_form(
     assert "data-settings-first-run" in page.text
     assert 'data-action="first-run-import"' in page.text
     assert 'data-action="first-run-form"' in page.text
+    # The dashboard sends the admin here, so the tab next to it does not show.
+    assert '<a href="/ui/get-started"' in page.text
     assert form.status_code == 200, form.text
 
 

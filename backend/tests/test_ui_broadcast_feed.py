@@ -583,5 +583,5 @@ def test_rows_are_ordered_by_the_full_timestamp_text() -> None:
 
 def test_sidebar_links_render_their_full_console_path() -> None:
     body = _get("/ui/broadcast").text
-    for href in ("/ui/broadcast", "/ui/approvals", "/ui/connectors/registry", "/ui/kb"):
+    for href in ("/ui/broadcast", "/ui/approvals", "/ui/audit", "/ui/kb"):
         assert f'href="{href}"' in body

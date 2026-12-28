@@ -382,6 +382,7 @@ async def create_session(
     can_switch_tenant: bool = False,
     display_name: str | None = None,
     tenant_admin: bool | None = None,
+    reader: bool = False,
     client_block: dict[str, Any] | None = None,
     session_kind: str = BROWSER,
 ) -> DecryptedSession:
@@ -445,7 +446,7 @@ async def create_session(
     The caller verified the access token right before this call, so
     creation also records the validation instant for the read path
     (:func:`~meho_backplane.ui.auth.revalidation.mark_session_validated`)
-    and the role of the token (*tenant_admin*, ``None`` if unknown).
+    and the role of the token (*tenant_admin*, ``None`` if unknown, and *reader*).
     """
     # Imported here: the revalidation module imports the refresh module,
     # which imports this module.
@@ -475,6 +476,7 @@ async def create_session(
         row.id,
         tenant_id=tenant_id,
         tenant_admin=tenant_admin,
+        reader=reader,
         access_token=access_token,
         tenant_chosen=tenant_chosen,
         client_block=client_block,

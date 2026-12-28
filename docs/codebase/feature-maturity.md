@@ -76,7 +76,7 @@ in-process — there is deliberately no dedicated REST read surface):
   #2678 mapped `conventions` → `memory_knowledge` and `runbooks` →
   `write_surfaces`, both matching the /ui area mapping).
 - **`/ui` area-header badge chips** (#2677) —
-  `meho_backplane.ui.maturity` maps sidebar surfaces onto registry
+  `meho_backplane.ui.maturity` maps console pages onto registry
   keys and a shared Jinja include renders the chip; see
   `docs/codebase/ui.md`.
 

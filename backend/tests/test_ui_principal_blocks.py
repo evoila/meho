@@ -62,6 +62,8 @@ from tests.test_ui_agent_grants import (
 )
 
 _PAGE = "/ui/blocked-people"
+#: A page of the same workspace, open to an Operator: its tabs show the entry.
+_SETTINGS_PAGE = "/ui/roles"
 _UNBLOCK = f"{_PAGE}/unblock"
 _BLOCKED = "person-to-block"
 
@@ -978,11 +980,13 @@ def test_the_menu_entry_shows_only_for_a_tenant_admin() -> None:
     ):
         client, mock, _csrf = _client(role=role)
         try:
-            first = client.get("/ui/account")
-            second = client.get("/ui/account")
+            first = client.get(_SETTINGS_PAGE)
+            second = client.get(_SETTINGS_PAGE)
         finally:
             mock.stop()
-        assert first.status_code == 200 and second.status_code == 200, first.text
+        # A Reader opens no page of Settings, so no page shows them its tabs.
+        opens = 403 if name == "reader" else 200
+        assert [first.status_code, second.status_code] == [opens, opens], first.text
         seen[name] = _PAGE in first.text and _PAGE in second.text
         assert (_PAGE in first.text) == (_PAGE in second.text)
     assert seen == {"admin": True, "operator": False, "reader": False}
@@ -993,13 +997,13 @@ def test_the_menu_entry_follows_the_role_after_a_tenant_switch() -> None:
     both = {"meho_tenants": [f"{_TENANT_A}:tenant-a:Admins", f"{_TENANT_B}:tenant-b:Operators"]}
     client, mock, _csrf = _client(extra_claims=both)
     try:
-        in_a = client.get("/ui/account")
+        in_a = client.get(_SETTINGS_PAGE)
         asyncio.run(
             save_session_tenant(
                 client.session_id, tenant_id=_TENANT_B, tenant_chosen=True, can_switch=True
             )
         )
-        in_b = client.get("/ui/account")
+        in_b = client.get(_SETTINGS_PAGE)
     finally:
         mock.stop()
     assert in_a.status_code == 200 and in_b.status_code == 200, in_b.text
@@ -1047,13 +1051,13 @@ def test_after_a_role_change_the_page_follows_at_once_and_the_menu_on_the_next_p
     keys = _make_keypair_and_jwks()
     client, mock, _csrf = _client(role=before, keys=keys)
     try:
-        start = client.get("/ui/account")
+        start = client.get(_SETTINGS_PAGE)
         _store_token(client.session_id, keys, after)
         page = client.get(_PAGE)
         now[0] += 59
-        early = client.get("/ui/account")
+        early = client.get(_SETTINGS_PAGE)
         now[0] += 2
-        late = client.get("/ui/account")
+        late = client.get(_SETTINGS_PAGE)
     finally:
         mock.stop()
     assert [r.status_code for r in (start, early, late)] == [200, 200, 200]
@@ -1236,14 +1240,14 @@ def test_only_a_person_with_tenant_admin_gets_the_menu_entry_at_sign_in_and_at_a
         # Every page view checks the token again.
         monkeypatch.setenv("UI_SESSION_READ_REVALIDATION_SECONDS", "0")
         get_settings.cache_clear()
-        page = client.get("/ui/account")
+        page = client.get(_SETTINGS_PAGE)
         at_token_check = revalidation.session_is_tenant_admin(session_id, _TENANT_A)
     finally:
         mock.stop()
     assert at_sign_in is sees_entry
     assert at_token_check is sees_entry
-    if page.status_code == 200:
-        assert (_PAGE in page.text) is sees_entry
+    assert page.status_code == 200 or not sees_entry, page.text
+    assert (_PAGE in page.text) is sees_entry
 
 
 @pytest.mark.parametrize(
@@ -1272,14 +1276,15 @@ def test_a_platform_admin_below_admin_gets_the_menu_entry_at_sign_in_and_at_a_to
         at_sign_in = revalidation.session_is_tenant_admin(session_id, _TENANT_A)
         monkeypatch.setenv("UI_SESSION_READ_REVALIDATION_SECONDS", "0")
         get_settings.cache_clear()
-        page = client.get("/ui/account")
+        page = client.get(_SETTINGS_PAGE)
         at_token_check = revalidation.session_is_tenant_admin(session_id, _TENANT_A)
         blocked_people = client.get(_PAGE)
     finally:
         mock.stop()
     assert at_sign_in is sees_entry
     assert at_token_check is sees_entry
-    assert page.status_code == 200, page.text
+    if role is TenantRole.OPERATOR or sees_entry:
+        assert page.status_code == 200, page.text
     assert (_PAGE in page.text) is sees_entry
     assert blocked_people.status_code == (200 if sees_entry else 403)
 
@@ -1308,12 +1313,13 @@ def test_the_first_page_after_the_tenant_choice_shows_the_menu_entry_to_a_platfo
         chosen = client.post(
             "/ui/tenant/switch", data={"csrf_token": csrf, "tenant": str(_TENANT_A)}
         )
-        page = client.get("/ui/account")
+        page = client.get(_SETTINGS_PAGE)
     finally:
         mock.stop()
     assert at_sign_in is False
     assert chosen.status_code == 303, chosen.text
-    assert page.status_code == 200, page.text
+    # A Reader opens no page of Settings.
+    assert page.status_code == (200 if sees_entry else 403), page.text
     assert (_PAGE in page.text) is sees_entry
 
 

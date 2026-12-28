@@ -38,20 +38,6 @@ from meho_backplane import __version__
 from meho_backplane.ui.paths import static_src_dir, templates_dir
 from meho_backplane.ui.templating import get_jinja_env, reset_templating_for_testing
 
-# The five surface routes the chassis sidebar links to. Sourced from
-# Initiative #337 work-item 5 + Goal #336 done-when (broadcast / kb /
-# topology / connectors / memory). Surface-Initiative tasks rename
-# their target URL if needed; the chassis owns the canonical list.
-_EXPECTED_SURFACE_HREFS = (
-    "/ui/broadcast",
-    "/ui/kb",
-    "/ui/topology/estate",
-    "/ui/connectors",
-    "/ui/memory",
-    # Agents console (G10.8-T1 #1825) -- a top-level sidebar surface.
-    "/ui/agents",
-)
-
 
 def _ui_env_factory() -> Iterator[Environment]:
     """Yield a fresh-ish Jinja env across tests.
@@ -174,13 +160,6 @@ def test_base_template_renders_top_bar_and_drawer(ui_env: Environment) -> None:
     assert "drawer-toggle" in html
     assert "drawer-content" in html
     assert "drawer-side" in html
-
-
-def test_base_template_links_every_surface(ui_env: Environment) -> None:
-    """Sidebar enumerates all five G10.x surface routes."""
-    html = ui_env.get_template("base.html").render(ready=True)
-    for href in _EXPECTED_SURFACE_HREFS:
-        assert f'href="{href}"' in html, f"missing surface link: {href}"
 
 
 def test_base_template_wires_alpine_directives(ui_env: Environment) -> None:
@@ -825,7 +804,7 @@ def test_side_menu_keeps_nav_tenant_and_version_but_not_the_bar_duplicates(
     """The side menu keeps its own content; the bar's controls are not repeated."""
     html = ui_env.get_template("base.html").render(ready=True)
     side = html[html.index('class="drawer-side') :]
-    assert "Surfaces" in side
+    assert "Workspaces" in side
     assert "Tenant" in side
     assert "ready" in side
     assert "/ui/auth/logout" not in side

@@ -6,7 +6,8 @@ Copyright (c) 2026 evoila Group
 # Web console smoke of a deployed MEHO
 
 `scripts/acceptance/web-smoke.sh` signs in to a running console in a real
-browser (headless Chromium) and opens every page of the side menu. Run it
+browser (headless Chromium) and opens every page: the links of the side
+menu and the tabs of each page. Run it
 after each deploy to a test or staging install. [`smoke.md`](./smoke.md) checks
 the API; this checks what a person sees.
 
@@ -18,9 +19,9 @@ It only reads. It opens pages and sends no form except the sign-in.
 | --- | --- |
 | `sign-in` | The console sends the browser to the login server, its form takes the user name and the password, and the browser comes back to the console signed in. The login server must be on HTTPS. |
 | each page | It answers 200. No request of the page fails or gets status 400 or higher: script, style, picture, or a part that loads later. No script fails and nothing is in the browser's error log. The page finishes loading, has a heading, and is a page of the tenant of this run. |
-| `menu` | The menu offers at least the dashboard, Approvals, Audit, Targets and Operations. |
+| `menu` | The menu and the tabs offer at least the dashboard, Approvals, Audit, Targets and Operations. |
 
-The pages come from the menu itself, so a new page is checked from its first
+The pages come from the menu and the tabs themselves, so a new page is checked from its first
 day. Everything that is not a clear pass is `[FAIL]`, also an answer that never
 comes: a page has 30 seconds to open and 20 more to load its parts. A failed
 page does not stop the run, so one run shows every fault.
@@ -50,7 +51,7 @@ once for the system libraries.
 | `--tenant` | Optional. Id of the tenant the login must be in. Without it, all pages must be for the same tenant as the first page. |
 | `--ca-file` | Optional, Linux only. PEM file of your internal CA. The browser trusts it for this run, next to the public CAs, and still checks the certificate. Needs `certutil` (package `libnss3-tools`). |
 
-**The login.** It must be an Admin of the tenant: the menu shows Policy and
+**The login.** It must be an Admin of the tenant: the console shows Policy and
 Settings file to everyone, but only an Admin may open them, and a refused page
 is a `[FAIL]`. It must sign in with a user name and a password only: no second
 step, and no password change at the next sign-in. So use it on test and staging

@@ -564,9 +564,9 @@ block and unblock writes one audit row (`principal.block` or
 `principal.unblock`). The row of a page action names the console route
 (`POST /ui/blocked-people`, `POST /ui/blocked-people/unblock`); the rows of
 REST calls name the REST method and path. The request row of the form keeps
-its own `http.post:` name. The menu entry "Blocked people" shows only for a
+its own `http.post:` name. The tab "Blocked people" shows only for a
 person with `tenant_admin`; a service, runner or agent login with that role
-does not see it, the same as the page refuses it. The entry follows the role
+does not see it, the same as the page refuses it. The tab follows the role
 of the read-path token check (`ui/auth/revalidation.py`, kept per session
 and tenant on the server, never read from the request). That check runs at
 sign-in, after a tenant switch, and on the first page view after

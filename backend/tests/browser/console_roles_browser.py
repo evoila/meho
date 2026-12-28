@@ -55,6 +55,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.flow import clear_discovery_cache
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_FORM_FIELD
+from meho_backplane.ui.navigation import WORKSPACES
 from meho_backplane.ui.routes.policy.edit import POLICY_NEEDS_ADMIN
 from meho_backplane.ui.routes.policy.limits_edit import LIMITS_NEED_PLATFORM_ADMIN
 from tests._oidc_jwt_helpers import (
@@ -502,6 +503,7 @@ def people(base_url: str) -> Iterator[People]:
                 # As the sign-in does it.
                 can_switch_tenant=platform_admin,
                 tenant_admin=_RANK[role] >= _RANK[ADMIN],
+                reader=role == READER,
             )
         return SignedIn(made.id, token)
 
@@ -666,26 +668,104 @@ def test_a_page_with_a_known_fault_opens_clean(
         person.assert_clean()
 
 
-def test_the_menu_shows_the_admin_entry_to_admins_only(
-    browser: Browser, base_url: str, people: People
+_LOWEST = {rule.path: rule.lowest for rules in PAGES.values() for rule in rules}
+
+
+def _hrefs(links: Locator) -> list[str]:
+    return [str(link.get_attribute("href")) for link in links.all()]
+
+
+def test_the_menu_picks_its_pages_by_the_roles_of_the_pages() -> None:
+    """A page with another lowest role in the menu would send people to a refusal."""
+    pages = [page for workspace in WORKSPACES for page in workspace.pages]
+    assert {page.href for page in pages} <= _LOWEST.keys(), (
+        "give each new menu page its lowest role in PAGES"
+    )
+    assert {p.href: p.lowest.name.lower() for p in pages} == {
+        p.href: _LOWEST[p.href] for p in pages
+    }
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_every_role_reaches_its_pages_from_the_menu(
+    browser: Browser, base_url: str, people: People, role: str
 ) -> None:
-    menus: dict[str, set[str]] = {}
-    for role in ROLES:
-        with _signed_in(browser, base_url, people, role) as person:
-            person.opens("/ui/", "Operator Console")
-            menu = person.console.page.locator("nav.meho-nav")
-            menu.get_by_text("More & Admin").click()
-            links = menu.locator("li a")
-            expect(links.last).to_be_visible()
-            menus[role] = {str(link.get_attribute("href")) for link in links.all()}
-            # The tenant box is a link only for a person who can switch.
-            switch = menu.get_by_test_id("tenant-switch")
-            assert switch.count() == (1 if role == PLATFORM_ADMIN else 0), role
-    assert menus[READER] == menus[OPERATOR]
-    assert menus[ADMIN] - menus[READER] == {"/ui/blocked-people"}
-    assert menus[READER] < menus[ADMIN] == menus[PLATFORM_ADMIN]
-    known = {rule.path for rules in PAGES.values() for rule in rules}
-    assert menus[ADMIN] <= known, "give each new menu page its lowest role in PAGES"
+    """By clicking: the link of each workspace, then what its tabs offer."""
+    with _signed_in(browser, base_url, people, role) as person:
+        page = person.console.page
+        person.opens("/ui/", "Operator Console")
+        menu, tabs = page.locator("nav.meho-nav li a"), page.locator("nav.meho-tabs a")
+        # The tenant box is a link only for a person who can switch.
+        switch = page.locator("nav.meho-nav").get_by_test_id("tenant-switch")
+        assert switch.count() == (1 if role == PLATFORM_ADMIN else 0)
+        links, reached = _hrefs(menu), set[str]()
+        assert len(links) == 9
+        for number, href in enumerate(links):
+            offered = [p.href for p in WORKSPACES[number].pages]
+            if _RANK[role] < _RANK[_LOWEST[href]]:
+                # No page of this workspace is for this role.
+                assert all(_RANK[role] < _RANK[_LOWEST[path]] for path in offered), href
+                continue
+            with page.expect_navigation(url=base_url + href):
+                menu.nth(number).click()
+            person.settle()
+            person.assert_clean()
+            expect(page.locator('nav.meho-tabs a[aria-current="page"]')).to_have_attribute(
+                "href", href
+            )
+            expect(page.locator("nav.meho-nav li a[aria-current]")).to_have_attribute("href", href)
+            reached |= set(_hrefs(tabs))
+        allowed = {
+            p.href
+            for workspace in WORKSPACES
+            for p in workspace.pages
+            if _RANK[role] >= _RANK[_LOWEST[p.href]]
+        }
+        assert allowed <= reached
+        assert ("/ui/blocked-people" in reached) is (_RANK[role] >= _RANK[ADMIN])
+
+
+#: What sticks out of its box, or out of the window, in the menu and the tabs.
+_CUT_OFF = """() => {
+  const wide = document.documentElement;
+  const bad = wide.scrollWidth > wide.clientWidth ? ["the page is wider than the window"] : [];
+  const menu = innerWidth >= 1024 ? [...document.querySelectorAll("nav.meho-nav li a")] : [];
+  for (const link of [...menu, ...document.querySelectorAll("nav.meho-tabs a")]) {
+    const box = link.getBoundingClientRect();
+    const text = link.querySelector("span") ?? link;
+    const inside = box.width > 0 && box.left >= 0 && box.right <= innerWidth;
+    const seen = link.closest(".meho-tabs") || (box.top >= 0 && box.bottom <= innerHeight);
+    if (!inside || !seen || text.scrollWidth > text.clientWidth) bad.push(link.innerText.trim());
+  }
+  // Each row of tabs starts where the page starts, also the second one on a phone.
+  const main = document.querySelector("main"), rows = {};
+  const left = main.getBoundingClientRect().left + parseFloat(getComputedStyle(main).paddingLeft);
+  for (const tab of document.querySelectorAll("nav.meho-tabs a")) {
+    const box = tab.getBoundingClientRect();
+    rows[box.top] ??= box.left + parseFloat(getComputedStyle(tab).paddingLeft);
+  }
+  if (Object.values(rows).some((x) => Math.abs(x - left) > 1)) bad.push("a row starts elsewhere");
+  return bad;
+}"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("size", [(1280, 800), (1440, 900), (390, 844)], ids=lambda s: str(s[0]))
+def test_no_link_of_the_menu_or_the_tabs_is_cut_off(
+    browser: Browser, base_url: str, people: People, size: tuple[int, int], theme: str
+) -> None:
+    """The Admin has the most tabs. On a wide window the whole menu shows without scrolling."""
+    session_id = people[_TENANT, ADMIN].session_id
+    with open_console(browser, base_url, session_id, theme) as console:
+        console.page.set_viewport_size({"width": size[0], "height": size[1]})
+        for workspace in WORKSPACES:
+            path = workspace.pages[0].href
+            console.open(path)
+            console.page.evaluate("document.fonts.ready")
+            assert console.page.evaluate(_CUT_OFF) == [], path
+        # The check can fail.
+        console.page.add_style_tag(content=".meho-tabs a { width: 2rem; }")
+        assert "Policy" in console.page.evaluate(_CUT_OFF)
 
 
 @pytest.mark.parametrize(

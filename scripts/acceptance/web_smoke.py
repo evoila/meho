@@ -178,7 +178,7 @@ class Watch:
 
 @dataclass(frozen=True)
 class Visit:
-    """What one page gave: its problems, its tenant, and the addresses in its menu."""
+    """What one page gave: its problems, its tenant, and the addresses in its menu and tabs."""
 
     problems: list[str]
     tenant: str | None = None
@@ -204,7 +204,7 @@ def visit(context: BrowserContext, console: str, path: str) -> Visit:
                 watch.problems.append("the page has no heading")
             tenant = page.locator("body").get_attribute("data-meho-tenant") or None
             menu = tuple(
-                page.locator('nav.meho-nav a[href^="/ui/"]').evaluate_all(
+                page.locator('nav:is(.meho-nav, .meho-tabs) a[href^="/ui/"]').evaluate_all(
                     "links => links.map(link => link.getAttribute('href'))"
                 )
             )
@@ -337,9 +337,13 @@ def run(
 
         home = visit(context, console, HOME)
         wanted = (tenant or home.tenant or "").lower()
-        paths = [HOME, *(path for path in dict.fromkeys(home.menu) if path != HOME)]
+        # The menu opens one page of each workspace. The others are its tabs, so
+        # the list grows while the pages are opened.
+        paths, offered = [HOME], set[str]()
         for path in paths:
             seen = home if path == HOME else visit(context, console, path)
+            offered |= set(seen.menu)
+            paths += [found for found in dict.fromkeys(seen.menu) if found not in paths]
             problems = list(seen.problems)
             if not wanted or (seen.tenant or "").lower() != wanted:
                 problems.append(
@@ -347,7 +351,7 @@ def run(
                     f"not for {wanted or 'a known tenant'}"
                 )
             report(path, problems)
-        missing = sorted(CORE - set(home.menu))
+        missing = sorted(CORE - offered)
         report("menu", [f"the menu does not offer {path}" for path in missing])
     finally:
         context.close()

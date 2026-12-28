@@ -24,7 +24,8 @@ Which guides fit (:func:`guides_for_connector`):
 Only what the caller may see counts. Another tenant's targets and connectors
 never change the answer, and neither do the ones outside the connector list
 of the session's tool profile or of a hosted agent
-(:mod:`meho_backplane.targets.caller_view`).
+(:mod:`meho_backplane.targets.caller_view`), or the targets outside the read
+scope of a service login (:mod:`meho_backplane.operations.service_read_scopes`).
 
 A guide file that cannot be read is an error, never "no guide". The listing
 still answers and says so in ``agent_guide.error``; the resource read fails.
@@ -33,6 +34,7 @@ still answers and says so in ``agent_guide.error``; the resource read fails.
 from __future__ import annotations
 
 import functools
+from collections.abc import Callable
 from typing import Any, Final
 from urllib.parse import quote
 
@@ -66,6 +68,7 @@ from meho_backplane.operations._target_connector_limit import (
     allowed_connectors_var,
     restore_saved_ingest_profiles_for,
 )
+from meho_backplane.operations.service_read_scopes import targets_in_read_scope
 from meho_backplane.targets.caller_view import caller_view, rows_in_view
 
 __all__ = [
@@ -182,7 +185,7 @@ async def _visible_connectors(operator: Operator, products: set[str]) -> list[_T
 
 
 async def _targets(operator: Operator, products: set[str]) -> list[Target]:
-    """The live targets of *products* that the operator may see."""
+    """The live targets of *products* that the operator may see and read."""
     async with get_sessionmaker()() as session:
         stmt = select(Target).where(
             Target.tenant_id == operator.tenant_id,
@@ -192,6 +195,7 @@ async def _targets(operator: Operator, products: set[str]) -> list[Target]:
         targets = list((await session.execute(stmt)).scalars().all())
     with caller_view(operator):
         visible = await rows_in_view(targets)
+    visible, _, _ = await targets_in_read_scope(operator, visible)
     await restore_saved_ingest_profiles_for(visible)
     return visible
 
@@ -227,8 +231,16 @@ def _entry(guide: Guide, *, body: bool) -> dict[str, Any]:
     }
 
 
-def fit_guides(answer: dict[str, Any], guides: list[Guide], max_bytes: int) -> dict[str, Any]:
+def fit_guides(
+    answer: dict[str, Any],
+    guides: list[Guide],
+    max_bytes: int,
+    *,
+    size: Callable[[dict[str, Any]], int] = compact_size,
+) -> dict[str, Any]:
     """Return *answer* with as much of *guides* as fits under *max_bytes*.
+
+    *size* counts the bytes of an answer the way its reader gets it.
 
     A text is whole or ``null``, never cut: half a recipe can be harmful.
     First every guide is named, then the texts go in by ID while they fit.
@@ -237,7 +249,7 @@ def fit_guides(answer: dict[str, Any], guides: list[Guide], max_bytes: int) -> d
     fitted = {**answer, "guides": [], "guides_more": len(guides)}
     for guide in guides:
         fitted["guides"].append(_entry(guide, body=False))
-        if compact_size(fitted) >= max_bytes:
+        if size(fitted) >= max_bytes:
             fitted["guides"].pop()
             break
     fitted["guides_more"] = len(guides) - len(fitted["guides"])
@@ -245,7 +257,7 @@ def fit_guides(answer: dict[str, Any], guides: list[Guide], max_bytes: int) -> d
         del fitted["guides_more"]
     for index in range(len(fitted["guides"])):
         fitted["guides"][index] = _entry(guides[index], body=True)
-        if compact_size(fitted) >= max_bytes:
+        if size(fitted) >= max_bytes:
             fitted["guides"][index] = _entry(guides[index], body=False)
     return fitted
 

@@ -9,12 +9,17 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.guides import AppliesTo, Guide
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup, Target
+from meho_backplane.db.models import (
+    EndpointDescriptor,
+    OperationGroup,
+    ServicePrincipalReadScope,
+    Target,
+)
 
 
 async def guide_op_handler(operator: Operator, target: Any, params: dict[str, Any]) -> None:
@@ -38,14 +43,34 @@ def guide(
     )
 
 
-def operator(tenant_id: uuid.UUID, *, profile: str | None = None) -> Operator:
+def operator(
+    tenant_id: uuid.UUID,
+    *,
+    profile: str | None = None,
+    kind: PrincipalKind = PrincipalKind.USER,
+) -> Operator:
     return Operator(
         sub="op-guide",
         raw_jwt="fixture-jwt-not-real",
         tenant_id=tenant_id,
         tenant_role=TenantRole.OPERATOR,
         mcp_tool_profile=profile,
+        principal_kind=kind,
     )
+
+
+async def set_read_scope(tenant_id: uuid.UUID, entries: list[dict[str, Any]]) -> None:
+    """Limit the reads of the service login :func:`operator` makes."""
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            ServicePrincipalReadScope(
+                tenant_id=tenant_id,
+                principal_sub="op-guide",
+                entries=entries,
+                set_by_sub="person-admin",
+                set_at=datetime.now(UTC),
+            )
+        )
 
 
 def register_class(product: str, version: str, version_range: str | None) -> None:
@@ -122,12 +147,13 @@ async def seed_target(
     product: str = "acme",
     asserted: str | None = None,
     deleted: bool = False,
-) -> None:
+) -> uuid.UUID:
     """Store a target whose last probe found *version* (``None``: not known)."""
+    target_id = uuid.uuid4()
     async with get_sessionmaker()() as session, session.begin():
         session.add(
             Target(
-                id=uuid.uuid4(),
+                id=target_id,
                 tenant_id=tenant_id,
                 name=f"{product}-{uuid.uuid4().hex[:8]}",
                 product=product,
@@ -137,3 +163,4 @@ async def seed_target(
                 deleted_at=datetime.now(UTC) if deleted else None,
             )
         )
+    return target_id

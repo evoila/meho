@@ -1264,7 +1264,9 @@ that is missing from the operation catalog.
 - The MCP resource `meho://connectors/{connector_id}/guide`
   (`mcp/resources/connector_guide.py`) gives the same guides. A known
   connector without a fitting guide gives an empty list. An unknown
-  connector, or another tenant's, is refused with `unknown_connector`.
+  connector, or another tenant's, is refused with `unknown_connector`. So is
+  an ID that no connector can have (empty, over 256 characters, with a control
+  character, a slash or `..`), before any database read.
 
 `applies_to.connector` is the product name, the first part of the connector
 ID: `k8s` for `k8s-1.x`, `vmware` for `vmware-rest-9.0`.
@@ -1280,7 +1282,9 @@ Which version counts:
 - Every other connector a guide names must be installed and visible to the
   tenant, with a version that fits.
 - With a connector list (of the session's tool profile or of a hosted
-  agent), targets and connectors outside the list do not count.
+  agent), targets and connectors outside the list do not count. The resource
+  refuses a connector outside the list, as the tool does.
+- With a read scope on a service login, targets outside the scope do not count.
 
 Limits and errors:
 

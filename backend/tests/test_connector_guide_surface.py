@@ -11,7 +11,9 @@ check, mostly through ``POST /mcp``:
   other connector the guide names;
 * a second tenant's targets and connectors change nothing;
 * no guide, a guide that is too long, and a guide file that cannot be read;
-* an unknown connector, a connector with no operations yet, tool profiles;
+* an unknown connector, a connector with no operations yet, tool profiles,
+  the read scope of a service login;
+* a connector ID that cannot be one, and a database that does not answer;
 * the size limits and paging of the listing;
 * the guides that ship with MEHO: they fit whole and name real operations.
 """
@@ -19,6 +21,7 @@ check, mostly through ``POST /mcp``:
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -26,14 +29,19 @@ from typing import Any
 import jsonschema
 import pytest
 from fastapi.testclient import TestClient
+from kubernetes_asyncio import client as k8s
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane import answer_limits
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.guides import Guide, GuideError, validate_guide_operations
+from meho_backplane.connectors.kubernetes.ops_workload import deployment_info
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.mcp.handlers import handle_resources_read
+from meho_backplane.mcp.resources import connector_guide as resource
 from meho_backplane.mcp.server import McpInternalError, McpInvalidParamsError
 from meho_backplane.operations import _connector_guides as surface
 from meho_backplane.operations import reset_dispatcher_caches
@@ -49,6 +57,7 @@ from tests.connector_guide_helpers import (
     register_class,
     seed_connector,
     seed_target,
+    set_read_scope,
 )
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
@@ -267,7 +276,7 @@ async def test_every_other_connector_of_a_guide_must_be_there(ship: Ship) -> Non
     assert await _ids(connector_id) == []
     # Another tenant's, one from a package that is gone, one without code.
     await seed_connector("store", "2.1", tenant_id=_TENANT_B)
-    await seed_connector("store", "2.2", owner_package="meho-connectors-gone")
+    await seed_connector("store", "2.2", owner_package="acme-pkg-gone")
     await seed_connector("store", "2.3", handler_ref="no_such_module.handler")
     assert await _ids(connector_id) == []
     await seed_connector("store", "1.0")
@@ -344,6 +353,113 @@ async def test_only_what_a_limited_caller_may_see_counts(
     assert (await _read(asked, profile="old-only"))["guides"] == []
 
 
+@pytest.mark.asyncio
+async def test_a_hosted_agent_cannot_read_a_connector_outside_its_list(ship: Ship) -> None:
+    ship(guide("acme.one"), guide("store.one", ("store", "*")))
+    acme, store = await seed_connector(), await seed_connector("store", "2.0")
+    with connector_limit(frozenset({acme})):
+        assert await _ids(acme) == ["acme.one"]
+        # One that exists and one that does not get the same refusal.
+        for name in (store, "store-rest-7.7"):
+            with pytest.raises(McpInvalidParamsError) as refused:
+                await _read(name)
+            assert refused.value.data == {"reason": "connector_not_allowed"}
+
+
+@pytest.mark.asyncio
+async def test_a_target_outside_the_read_scope_never_picks_the_guide(ship: Ship) -> None:
+    ship(guide("acme.new", ("acme", ">=9.1")), guide("acme.old", ("acme", "<9.1")))
+    register_class("acme", "9.x", ">=9.0,<10.0")
+    connector_id = await seed_connector(version="9.x")
+    in_scope = await seed_target(_TENANT_A, "9.0")
+    await seed_target(_TENANT_A, "9.5")
+    await seed_target(_TENANT_B, "9.5")
+
+    async def ids(tenant_id: uuid.UUID, kind: PrincipalKind) -> list[str]:
+        who = operator(tenant_id, kind=kind)
+        listed = await list_operation_groups(who, {"connector_id": connector_id})
+        read = await _read(connector_id, tenant_id, kind=kind)
+        assert listed.get("agent_guide", {"guides": []})["guides"] == read["guides"]
+        return [entry["id"] for entry in read["guides"]]
+
+    # Without a scope a service login sees every target of its tenant.
+    assert await ids(_TENANT_A, PrincipalKind.SERVICE) == ["acme.new", "acme.old"]
+    await set_read_scope(_TENANT_A, [{"target_id": str(in_scope)}])
+    assert await ids(_TENANT_A, PrincipalKind.SERVICE) == ["acme.old"]
+    # The scope is of one login in one tenant.
+    assert await ids(_TENANT_A, PrincipalKind.USER) == ["acme.new", "acme.old"]
+    assert await ids(_TENANT_B, PrincipalKind.SERVICE) == ["acme.new"]
+    # A scope that covers no target leaves the version of the connector ID.
+    await set_read_scope(_TENANT_B, [{"target_name_pattern": "no-such-*"}])
+    assert await ids(_TENANT_B, PrincipalKind.SERVICE) == []
+
+
+# ---------------------------------------------------------------------------
+# A connector ID that cannot be one, and a database that does not answer
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "%00",
+        "acme-rest-9.0%00",
+        "%20",
+        "%0A",
+        "%7F",
+        "..",
+        "..%2F",
+        "..%2F..%2Fetc",
+        "acme%5Crest-9.0",
+        "a" * 257,
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_connector_id_that_cannot_be_one_never_reaches_the_database(
+    ship: Ship, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    ship(guide())
+
+    async def _must_not_run(**_: Any) -> None:
+        raise AssertionError("the ID was looked up")
+
+    monkeypatch.setattr(resource, "_require_dispatchable_connector", _must_not_run)
+    with pytest.raises(McpInvalidParamsError) as refused:
+        await _read(raw)
+    assert refused.value.data == {"reason": "unknown_connector"}
+    assert "a" * 257 not in str(refused.value)
+
+
+def test_half_a_character_is_not_a_connector_id() -> None:
+    """Checked on its own: no database can store it, the audit row included."""
+    with pytest.raises(McpInvalidParamsError):
+        resource._checked_connector_id("acme-\ud800-9.0")
+
+
+@pytest.mark.parametrize("uri_id", ["", "../x", "a/b"])
+@pytest.mark.asyncio
+async def test_an_address_with_an_extra_slash_is_no_guide_address(uri_id: str) -> None:
+    with pytest.raises(McpInvalidParamsError, match="resource not found"):
+        await _read(uri_id)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_database_read_is_an_error_and_not_an_empty_answer(
+    ship: Ship, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ship(guide())
+    connector_id = await seed_connector()
+
+    def _down() -> None:
+        raise OperationalError("SELECT 1", {}, Exception("the database is down"))
+
+    monkeypatch.setattr(surface, "get_sessionmaker", _down)
+    with pytest.raises(OperationalError):
+        await _read(connector_id)
+    with pytest.raises(OperationalError):
+        await _listing(connector_id)
+
+
 # ---------------------------------------------------------------------------
 # Sizes and paging
 # ---------------------------------------------------------------------------
@@ -370,6 +486,24 @@ def test_guides_that_cannot_even_be_named_are_counted() -> None:
     assert compact_size(fitted) < surface.GUIDE_BLOCK_MAX_BYTES
     assert 0 < len(fitted["guides"]) < 20
     assert fitted["guides_more"] == 20 - len(fitted["guides"])
+
+
+@pytest.mark.asyncio
+async def test_the_resource_stays_under_the_limit_as_it_is_sent(
+    ship: Ship, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quotes and line ends take more bytes on the wire than in the text."""
+    monkeypatch.setattr(answer_limits, "COMPLETE_ANSWER_WIRE_BYTES", 4096)
+    ship(guide("acme.a", body='"\n' * 700), guide("acme.b", body='"\n' * 100))
+    connector_id = await seed_connector()
+    answer = await handle_resources_read(
+        operator(_TENANT_A), {"uri": f"meho://connectors/{connector_id}/guide"}
+    )
+    text = answer["contents"][0]["text"]
+    # The text alone fits; the text as a JSON string would not have.
+    assert compact_size({"body": '"\n' * 700}) < 4096 < len(json.dumps(json.dumps('"\n' * 700)))
+    assert len(json.dumps(text)) < 4096
+    assert [g["body"] for g in json.loads(text)["guides"]] == [None, '"\n' * 100]
 
 
 @pytest.mark.asyncio
@@ -451,3 +585,16 @@ async def test_shipped_guides_fit_whole_and_name_real_operations() -> None:
     # The real connector ID, with the operations MEHO registers at start.
     assert await _ids("k8s-1.x") == ["k8s.deployment.safe-change"]
     assert "agent_guide" not in await _listing("vault-1.x")
+
+
+def test_the_kubernetes_guide_names_real_status_fields() -> None:
+    """Step "Check" of the guide must not send an agent to a field that is not there."""
+    info = deployment_info(k8s.V1Deployment(status=k8s.V1DeploymentStatus(replicas=1)))
+    named = {
+        field
+        for shipped in surface.shipped_guides()
+        if shipped.id == "k8s.deployment.safe-change"
+        for field in re.findall(r"`status\.(\w+)`", shipped.body)
+    }
+    assert named
+    assert named <= info["status"].keys()

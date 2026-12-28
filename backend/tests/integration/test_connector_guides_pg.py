@@ -6,6 +6,7 @@
 The unit suite (``tests/test_connector_guide_surface.py``) runs on SQLite.
 This test runs the same reads on a real cluster: the versions out of the
 ``jsonb`` fingerprint, the second connector a guide names, and the tenant scope.
+PostgreSQL also refuses a NUL character in a text, which SQLite takes.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from sqlalchemy import delete
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, Target, Tenant
 from meho_backplane.mcp.resources.connector_guide import _connector_guide_handler
+from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.operations import _connector_guides as surface
 from meho_backplane.operations.meta_tools import list_operation_groups
 from tests.connector_guide_helpers import (
@@ -74,3 +76,11 @@ async def test_each_tenant_gets_the_guide_for_its_own_versions(
         read = await _connector_guide_handler(who, {"connector_id": connector_id})
         assert [entry["id"] for entry in listed["agent_guide"]["guides"]] == ids
         assert json.loads(json.dumps(read["guides"])) == listed["agent_guide"]["guides"]
+
+
+async def test_a_nul_character_in_the_connector_id_is_an_unknown_connector(
+    tenants: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    with pytest.raises(McpInvalidParamsError) as refused:
+        await _connector_guide_handler(operator(tenants[0]), {"connector_id": "guidea-rest-9.x%00"})
+    assert refused.value.data == {"reason": "unknown_connector"}

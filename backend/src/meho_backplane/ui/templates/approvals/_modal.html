@@ -680,14 +680,14 @@
       {% if request.created_at %}
         <div class="flex items-baseline justify-between gap-4">
           <dt class="shrink-0 text-subtle">Requested at</dt>
-          <dd><time datetime="{{ request.created_at }}" class="font-mono text-xs">{{ request.created_at }}</time></dd>
+          <dd><time datetime="{{ request.created_at }}" title="{{ request.created_at }}" class="font-mono text-xs">{{ request.get("created_at_display") or request.created_at }}</time></dd>
         </div>
       {% endif %}
       {#- The MEHO release the request was made under (#5030). -#}
       {% if request.release_id %}
         <div class="flex items-baseline justify-between gap-4">
           <dt class="shrink-0 text-subtle">MEHO release</dt>
-          <dd class="font-mono text-xs [overflow-wrap:anywhere] text-right">{{ request.release_id }}</dd>
+          <dd class="font-mono text-xs [overflow-wrap:anywhere] text-right" title="{{ request.release_id }}">{{ request.get("release_label") or request.release_id }}</dd>
         </div>
       {% endif %}
       {#- The policy rule of the call (#6044): the rule that decided. An
@@ -1108,6 +1108,12 @@
                   <td class="font-mono [overflow-wrap:anywhere]">
                     {% if value is mapping or (value is sequence and value is not string) %}
                       <pre class="whitespace-pre-wrap text-xs">{{ value | tojson(indent=2) }}</pre>
+                    {% elif value is none %}
+                      <span class="text-subtle">&mdash;</span>
+                    {% elif value is sameas true %}
+                      true
+                    {% elif value is sameas false %}
+                      false
                     {% else %}
                       {{ value }}
                     {% endif %}
@@ -1210,12 +1216,12 @@
     {% set calls_again_step = "When a hosted agent run asked and still waits, it runs in that wait. Else it runs once, when the person who asked sends the call once more." %}
     <div
       role="alert"
-      class="alert {{ 'alert-error' if safety in ('dangerous', 'destructive') else 'alert-warning' }} mt-5 items-start"
+      class="alert alert-soft {{ 'alert-error border border-error/40' if safety in ('dangerous', 'destructive') else 'alert-warning border border-warning/40' }} mt-5 items-start"
       data-approval-gate="confirm"
       data-safety-level="{{ safety if safety else '' }}"
     >
       {{ icon("shield-check", class="size-5 shrink-0") }}
-      <div>
+      <div class="min-w-0 flex-1">
         {% if runs_on_approve %}
           <h4 class="text-sm font-semibold">Deciding runs the parked write</h4>
           <p class="text-xs [overflow-wrap:anywhere]">
@@ -1251,18 +1257,63 @@
             of this change ticket still wait{{ "" if request.chain.step > 2 else "s" }} for a decision.
           </p>
         {% endif %}
-        {% for blocked in blocked_steps %}
+        {% set blocked_groups = request.get("chain_blocked_groups") or blocked_steps %}
+        {% if runs_on_approve %}
+          {% set blocked_consequence = "If this step needs it, approving now runs this step without it." %}
+          {% set blocked_consequence_many = "If this step needs them, approving now runs this step without them." %}
+        {% elif request.calls_again %}
+          {% set blocked_consequence = "If this step needs it, it runs without it when the hosted agent run continues or the person who asked sends the call once more." %}
+          {% set blocked_consequence_many = "If this step needs them, it runs without them when the hosted agent run continues or the person who asked sends the call once more." %}
+        {% else %}
+          {% set blocked_consequence = "If this step needs it, it runs without it when the requester gets the values." %}
+          {% set blocked_consequence_many = "If this step needs them, it runs without them when the requester gets the values." %}
+        {% endif %}
+        {% if blocked_steps | length == 1 %}
+          {% set blocked = blocked_steps[0] %}
           <p class="mt-1 text-xs font-semibold [overflow-wrap:anywhere]" data-approval-chain-blocked="{{ blocked.reason }}">
-            {{ blocked.message }}
-            {% if runs_on_approve %}
-              If this step needs it, approving now runs this step without it.
-            {% elif request.calls_again %}
-              If this step needs it, it runs without it when the hosted agent run continues or the person who asked sends the call once more.
-            {% else %}
-              If this step needs it, it runs without it when the requester gets the values.
-            {% endif %}
+            {{ blocked.message }} {{ blocked_consequence }}
           </p>
-        {% endfor %}
+        {% elif blocked_steps | length > 1 %}
+          {% set needs_check = request.get("chain_blocked_headline") == "Check earlier step" %}
+          <p class="mt-2 text-xs font-semibold [overflow-wrap:anywhere]" data-approval-chain-blocked-summary="{{ blocked_steps | length }}">
+            {{ blocked_steps | length }} earlier steps of this change ticket
+            {% if needs_check %}need a check{% else %}did not run{% endif %}
+            ({{ blocked_groups | length }} operation{{ "s" if blocked_groups | length != 1 else "" }}).
+            {{ blocked_consequence_many }}
+          </p>
+          {% if blocked_groups | length <= 2 %}
+            <ul class="mt-1.5 space-y-1 text-xs" data-approval-chain-blocked-list>
+              {% for group in blocked_groups %}
+                <li class="[overflow-wrap:anywhere]" data-approval-chain-blocked="{{ group.reason }}">
+                  <span class="font-mono font-semibold">{{ group.op_id }}</span>
+                  &mdash; {{ group.get("reason_text") or group.message }}
+                  {%- if group.get("waits_for") %} (request <span class="font-mono">{{ group.waits_for }}</span>){% endif %}
+                  {%- if group.get("count", 1) > 1 %}
+                    <span class="badge badge-xs badge-ghost ml-1 font-mono">&times;{{ group.count }}</span>
+                  {%- endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <details class="mt-2" data-approval-chain-blocked-details>
+              <summary class="cursor-pointer text-xs font-medium underline-offset-2 hover:underline">
+                Show {{ blocked_groups | length }} affected operations ({{ blocked_steps | length }} earlier steps)
+              </summary>
+              <ul class="mt-1.5 max-h-44 space-y-1 overflow-y-auto pr-1 text-xs" data-approval-chain-blocked-list>
+                {% for group in blocked_groups %}
+                  <li class="[overflow-wrap:anywhere]" data-approval-chain-blocked="{{ group.reason }}">
+                    <span class="font-mono font-semibold">{{ group.op_id }}</span>
+                    &mdash; {{ group.get("reason_text") or group.message }}
+                    {%- if group.get("waits_for") %} (request <span class="font-mono">{{ group.waits_for }}</span>){% endif %}
+                    {%- if group.get("count", 1) > 1 %}
+                      <span class="badge badge-xs badge-ghost ml-1 font-mono">&times;{{ group.count }}</span>
+                    {%- endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            </details>
+          {% endif %}
+        {% endif %}
         {% if safety %}
           <div class="mt-2 flex flex-wrap items-center gap-2">
             {{ proposed_effect_safety_badge(safety) }}
@@ -1453,7 +1504,8 @@
             If this step needs an earlier step, it may fail.
           </p>
         {% endif %}
-        {% for blocked in blocked_steps %}
+        {% if blocked_steps | length == 1 %}
+          {% set blocked = blocked_steps[0] %}
           <p class="text-xs font-semibold text-error [overflow-wrap:anywhere]" data-approval-confirm="blocked-step">
             {{ blocked.message }}
             {% if runs_on_approve %}
@@ -1467,7 +1519,23 @@
             {% endif %}
             If it needs that earlier step, it may fail or change the wrong thing.
           </p>
-        {% endfor %}
+        {% elif blocked_steps | length > 1 %}
+          <p class="text-xs font-semibold text-error [overflow-wrap:anywhere]" data-approval-confirm="blocked-step">
+            {{ blocked_steps | length }} earlier steps of this change ticket
+            ({{ blocked_groups | length }} operation{{ "s" if blocked_groups | length != 1 else "" }})
+            did not end OK.
+            {% if runs_on_approve %}
+              Approving this step runs it at once and cannot be un-approved.
+            {% elif request.calls_again %}
+              Approving this step runs nothing now. {{ calls_again_step }} It
+              cannot be un-approved.
+            {% else %}
+              Approving lets the requester get the values; this step runs then, not
+              now, and cannot be un-approved.
+            {% endif %}
+            If it needs those earlier steps, it may fail or change the wrong thing.
+          </p>
+        {% endif %}
         <div class="flex items-center justify-end gap-2">
           <button type="button" class="btn btn-ghost btn-sm" x-on:click="armed = ''">Cancel</button>
           <button

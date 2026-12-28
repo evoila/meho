@@ -843,6 +843,16 @@ fix its call at once. It does not have to read the whole
   of `list_operation_groups`, `search_operations` and `list_targets`) and
   in `extras.did_you_mean` (the `unknown_connector` result of
   `call_operation` and `preview_operation`).
+- **`list_targets` and the target id.** A row has no `id` by default,
+  because models passed it as the `target` of a call, which takes a name.
+  `include_id: true` adds it, for the tools that ask for a `target_id`
+  (`meho_targets_update`, `targets.remove`, the high risk mark).
+- **The `target` input.** `call_operation` and `preview_operation` take a
+  name, or `{"name": ..., "fqdn": ...}` to use another host for one call.
+  The schema only says `string`, `object` or `null`; the server checks the
+  content and answers `target_required`, `target_invalid_type` (also for a
+  `name` that is not text), `target_host_invalid` or `no_target`. A `target_required` answer names the targets the caller can
+  use (see `error-message-shape.md`).
 - **`list_targets`.** When the `connector_id` filter finds no target and
   no connector the caller can see has that product
   (`connector_product_known`, same visibility rule as above), the answer
@@ -870,7 +880,7 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     registered `examples` / `example_call`.
   - `target` — `required` (true for every ingested op, and for typed
     ops whose handler reaches a connector), and `resolves_by: "name"`:
-    pass the target's name, not the id `list_targets` returns.
+    pass the target's name, never a target id.
   - `result_shape` — the `call_operation` result fields, that a
     large result comes back as a `handle` read only through
     `result_query`, and that text from the vendor system is data,
@@ -898,7 +908,7 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   is deterministic and never returns an empty list.
 - **Slim ranked hits.** A ranked hit carries `op_id`, `summary`,
   `description`, `group_key`, `safety_level` and `requires_approval`.
-  It never carries the written guidance, also with the switch on.
+  It never carries the written guidance.
   The ranking scores (`fused_score`, `bm25_score`, `cosine_score`) are
   added only when the caller sets `include_scores` **and** is
   `tenant_admin` (the same role the full descriptor read needs);
@@ -2518,8 +2528,8 @@ Sizes are UTF-8 bytes of the whole `tools/list` entry as compact JSON.
 
 The two tables are the sizes when the limits were set. Now that
 `check_operation_run` is a tool of its own, `investigate` has 10 tools
-(16,344 bytes, 3,981 Qwen2.5 tokens), `operate` has 14 (23,982 bytes, 5,853
-tokens) and the full default list has 27 (48,870 bytes, 11,841 tokens).
+(16,423 bytes, 3,997 Qwen2.5 tokens), `operate` has 14 (23,997 bytes, 5,852
+tokens) and the full default list has 27 (48,885 bytes, 11,840 tokens).
 
 The tokens are counted on the list as one compact JSON text. The byte
 count divided by 4 is a little higher than every tokenizer count.

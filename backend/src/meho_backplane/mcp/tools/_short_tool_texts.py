@@ -42,11 +42,16 @@ __all__ = [
     "SEARCH_KNOWLEDGE_SHORT",
     "SEARCH_MEMORY_SHORT",
     "SEARCH_OPERATIONS_SHORT",
+    "TARGET_INPUT_TEXT",
 ]
 
-_TARGET = (
-    'A target `name` from `list_targets` (not its id; do not guess), as "<name>" or '
-    '{"name": "<name>"}. Null for operations without a target.'
+#: The ``target`` input of ``call_operation`` and ``preview_operation``, in the
+#: full and in the short tool text.
+TARGET_INPUT_TEXT: Final = (
+    'A target `name` from `list_targets` (never an id; do not guess): "<target-name>". '
+    "Required when the operation's `target_required` is true. The form "
+    '{"name": "<target-name>"} also works; add `fqdn` to use another host for '
+    "this call only."
 )
 
 #: The ``filter`` input of ``meho_broadcast_recent`` and ``meho_broadcast_watch``.
@@ -213,10 +218,9 @@ PREVIEW_OPERATION_SHORT: Final = ShortText(
         '`status="unavailable"`.'
     ),
     inputs={
-        "op_id": "Op id from `search_operations`.",
-        "target": _TARGET,
-        "target.fqdn": "Host for this call only.",
-        "params": "Operation params (checked as by `call_operation`).",
+        "op_id": "From `search_operations`.",
+        "target": TARGET_INPUT_TEXT,
+        "params": "Params (checked as by `call_operation`).",
     },
 )
 
@@ -304,8 +308,7 @@ CALL_OPERATION_SHORT: Final = ShortText(
     ),
     inputs={
         "op_id": "From `search_operations`.",
-        "target": _TARGET,
-        "target.fqdn": "Host for this call only.",
+        "target": TARGET_INPUT_TEXT,
         "params": (
             "Operation params; unknown fields refused, secrets hidden. " + REVEAL_FLAG_SHORT_TEXT
         ),
@@ -390,7 +393,7 @@ LIST_TARGETS_SHORT: Final = ShortText(
     description=(
         "List the targets you can act on, optionally for one connector. The "
         "`name` of a row is the `target` that `call_operation` and "
-        "`query_topology` take. Returns {targets: [{id, name, aliases, product, "
+        "`query_topology` take. Returns {targets: [{name, aliases, product, "
         "host}], next_cursor}, by name; pass `next_cursor` as `cursor` for the "
         "next page. A large page has no `targets` but `row_count` and a "
         "`handle`: read it with `result_query`, or narrow with `connector_id` or "
@@ -402,6 +405,7 @@ LIST_TARGETS_SHORT: Final = ShortText(
         "tenant": "Old name of `tenant_id`. Do not send both.",
         "limit": "Page size (default 100, max 500).",
         "cursor": "The last `name` of the previous page.",
+        "include_id": "Add each target's UUID; only for a tool that asks for `target_id`.",
     },
 )
 

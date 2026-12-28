@@ -188,17 +188,6 @@
             "type": "string"
           },
           "target": {
-            "minLength": 1,
-            "properties": {
-              "fqdn": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
             "type": [
               "string",
               "object",
@@ -874,6 +863,10 @@
               "null"
             ]
           },
+          "include_id": {
+            "default": false,
+            "type": "boolean"
+          },
           "limit": {
             "default": 100,
             "maximum": 500,
@@ -974,7 +967,6 @@
                 }
               },
               "required": [
-                "id",
                 "name",
                 "aliases",
                 "product",
@@ -4364,17 +4356,6 @@
             "type": "object"
           },
           "target": {
-            "minLength": 1,
-            "properties": {
-              "fqdn": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
             "type": [
               "string",
               "object",

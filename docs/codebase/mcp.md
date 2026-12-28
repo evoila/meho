@@ -677,7 +677,8 @@ started gives the same `-32602` error with `data.reason="unknown_run"`. In a
 session whose profile has a connector list, so does a run of another profile
 and a run on a connector that is no longer on the list. The caller's own approval request id sent as
 `run_id` gives `data.reason="run_id_is_approval_request"` and names the way
-to read that request (#7623, see
+to read that request, but only when a session of the same profile may read it
+and its connector is still on the list (#7623, see
 [approvals.md](approvals.md#how-the-one-who-asked-reads-the-outcome-of-an-approved-run-7623)).
 `call_operation` no longer takes `run_id` or `wait_seconds`. A client that
 still sends one of them gets `-32602`, nothing runs, and the message names

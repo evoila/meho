@@ -26,7 +26,13 @@ from sqlalchemy import select
 
 from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors.schemas import OperationResult
+from meho_backplane.connectors.schemas import (
+    FetchMore,
+    FetchMoreDrillIn,
+    FetchMoreNativePagination,
+    OperationResult,
+    ResultHandle,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationRun, OperationRunOrigin, OperationRunStatus
 from meho_backplane.mcp import registry as mcp_registry
@@ -74,8 +80,10 @@ def _check(client: TestClient, run_id: object, *, req_id: int = 1, **more: Any) 
     return _call(client, {"run_id": str(run_id), **more}, req_id=req_id, tool="check_operation_run")
 
 
-def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
-    """Return the structured result and check it against the outputSchema.
+def _structured(
+    response: Any, *, is_error: bool = False, tool: str = "check_operation_run"
+) -> dict[str, Any]:
+    """Return the structured result and check it against the outputSchema of *tool*.
 
     ``is_error`` is the expected MCP ``isError`` flag. It follows the
     envelope ``status`` (#3675): a failed run answers ``status="error"``,
@@ -88,7 +96,7 @@ def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
     assert result["isError"] is is_error, result
     structured: dict[str, Any] = json.loads(result["content"][0]["text"])
     assert structured == json.loads(result["content"][0]["text"])
-    entry = mcp_registry.get_tool("call_operation")
+    entry = mcp_registry.get_tool(tool)
     assert entry is not None
     jsonschema.validate(
         instance=structured,
@@ -155,7 +163,8 @@ async def test_async_call_returns_pending_then_the_stored_result(
         _call(
             client,
             {**base, "params": {"kind": "vault-role", "name": "async-node"}, "async": True},
-        )
+        ),
+        tool="call_operation",
     )
     assert started["status"] == "pending"
     assert started["audit_id"] is None
@@ -239,6 +248,55 @@ async def test_finished_run_near_the_ceiling_stays_within_the_limit(
     assert payload["extras"]["retry"] is False
     assert payload["extras"]["delivery_max_bytes"] == limit
     assert payload["extras"]["delivered_bytes"] > limit
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+async def test_finished_run_over_the_ceiling_keeps_its_readable_handle(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+) -> None:
+    """A stored list with a readable handle: the check says ``partial`` and sends the handle."""
+    client, _op = client_with_operator
+    limit = answer_limits.COMPLETE_ANSWER_WIRE_BYTES
+    handle = ResultHandle(
+        handle_id=uuid.uuid4(),
+        summary_md="500 rows",
+        schema_={"type": "array"},
+        total_rows=500,
+        sample_rows=[{"name": "node-1"}],
+        ttl_seconds=900,
+        fetch_more=FetchMore(
+            drill_in=FetchMoreDrillIn(
+                available=True,
+                rationale="Call result_query with the handle id.",
+                mcp_tool="result_query",
+                example_call={"tool": "result_query", "args": {"offset": 0, "limit": 50}},
+            ),
+            native_pagination=FetchMoreNativePagination(
+                available=False, rationale="op has no pagination hint"
+            ),
+        ),
+    )
+    stored = OperationResult(
+        status="ok",
+        op_id=_OP,
+        result={"blob": "x" * limit},
+        duration_ms=12.5,
+        handle=handle,
+        audit_id=uuid.uuid4(),
+    ).model_dump(mode="json")
+    run_id = await _insert_run(status=OperationRunStatus.SUCCEEDED, result=stored)
+
+    payload = _structured(_check(client, run_id))
+
+    assert payload["status"] == "ok"
+    assert payload["delivery"] == "partial"
+    assert payload["handle"]["handle_id"] == str(handle.handle_id)
+    assert payload["handle"]["total_rows"] == 500
+    assert payload["audit_id"] == stored["audit_id"]
+    assert payload["result"] is None
+    assert payload["extras"]["retry"] is False
+    assert "result_query" in payload["extras"]["remediation"]
+    assert measure_delivered_wire_bytes(payload) <= limit
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
@@ -509,7 +567,8 @@ def test_one_waiting_check_gets_the_result_of_a_run_that_ends_during_the_wait(
     started = _structured(
         _call(
             client, {**base, "params": {"kind": "vault-role", "name": "wait-node"}, "async": True}
-        )
+        ),
+        tool="call_operation",
     )
     run_id = started["extras"]["run_id"]
 

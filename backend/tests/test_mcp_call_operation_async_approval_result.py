@@ -79,7 +79,9 @@ def _check(client: TestClient, run_id: object, *, req_id: int = 1) -> Any:
     )
 
 
-def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
+def _structured(
+    response: Any, *, is_error: bool = False, tool: str = "check_operation_run"
+) -> dict[str, Any]:
     assert response.status_code == 200
     body = response.json()
     assert "error" not in body, body
@@ -87,7 +89,7 @@ def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
     assert result["isError"] is is_error, result
     structured: dict[str, Any] = json.loads(result["content"][0]["text"])
     assert structured == json.loads(result["content"][0]["text"])
-    entry = mcp_registry.get_tool("call_operation")
+    entry = mcp_registry.get_tool(tool)
     assert entry is not None
     jsonschema.validate(
         instance=structured,
@@ -205,7 +207,8 @@ async def test_async_parked_run_reads_approved_result_and_never_says_succeeded_w
                 },
             },
             req_id=1,
-        )
+        ),
+        tool="call_operation",
     )
     assert start["status"] == "pending"
     run_id = start["extras"]["run_id"]

@@ -40,7 +40,13 @@ from meho_backplane import answer_limits
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import GraphNode, Tenant
+from meho_backplane.db.models import (
+    GraphNode,
+    OperationRun,
+    OperationRunOrigin,
+    OperationRunStatus,
+    Tenant,
+)
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app
 from meho_backplane.mcp import registry as mcp_registry
@@ -815,6 +821,66 @@ def test_call_operation_rate_limited_envelope_conforms(
     assert payload["extras"]["error_code"] == "rate_limited"
     assert payload["extras"]["retry_after_seconds"] == 7
     dispatch_mock.assert_awaited_once()
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+@pytest.mark.parametrize(
+    ("run_status", "status", "is_error"),
+    [
+        (OperationRunStatus.PENDING, "pending", False),
+        (OperationRunStatus.RUNNING, "running", False),
+        (OperationRunStatus.SUCCEEDED, "ok", False),
+        (OperationRunStatus.FAILED, "error", True),
+        (OperationRunStatus.CANCELLED, "error", True),
+        (OperationRunStatus.UNCERTAIN, "error", True),
+    ],
+)
+async def test_check_operation_run_conforms(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    run_status: OperationRunStatus,
+    status: str,
+    is_error: bool,
+) -> None:
+    """The answer for every state of a stored run, through the real handler."""
+    client, op = client_with_operator
+    done = run_status is OperationRunStatus.SUCCEEDED
+    stored = OperationResult(
+        status="ok",
+        op_id="topology.create_node",
+        result={"node": "conf-run"},
+        duration_ms=1.0,
+        audit_id=uuid.uuid4(),
+    ).model_dump(mode="json")
+    now = datetime.now(UTC)
+    run_id = uuid.uuid4()
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            OperationRun(
+                id=run_id,
+                tenant_id=op.tenant_id,
+                identity_sub=op.sub,
+                origin=OperationRunOrigin.DIRECT.value,
+                connector_id="topology-graph-1.x",
+                op_id="topology.create_node",
+                status=run_status.value,
+                error="worker stopped" if is_error else None,
+                result=stored if done else None,
+                started_at=None if run_status is OperationRunStatus.PENDING else now,
+                ended_at=now if done or is_error else None,
+            )
+        )
+
+    payload = _assert_conforms(
+        "check_operation_run",
+        _call(client, "check_operation_run", {"run_id": str(run_id)}),
+        is_error=is_error,
+    )
+
+    assert payload["status"] == status, payload
+    assert payload["op_id"] == "topology.create_node"
+    assert payload["extras"]["run_id"] == str(run_id)
+    assert payload["extras"]["run_status"] == run_status.value
+    assert payload["result"] == ({"node": "conf-run"} if done else None)
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)

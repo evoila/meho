@@ -304,13 +304,21 @@ def _unknown_run(raw: str) -> McpInvalidParamsError:
 
 
 async def _owns_approval_request(operator: Operator, request_id: uuid.UUID) -> bool:
-    """Whether *request_id* is an approval request of the caller, in its tenant and profile."""
+    """Whether *request_id* is an approval request of the caller, in its tenant and profile.
+
+    Like a run, a request on a connector that is no longer on the profile's
+    list is unknown to the session.
+    """
     try:
         async with get_sessionmaker()() as session:
             row = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
     except ApprovalNotFoundError:
         return False
-    return row.principal_sub == operator.sub and request_visible_to_profile(operator, row)
+    return (
+        row.principal_sub == operator.sub
+        and request_visible_to_profile(operator, row)
+        and profile_admits_connector(operator.mcp_tool_profile, row.connector_id)
+    )
 
 
 async def _unknown_run_for(operator: Operator, run_id: uuid.UUID) -> McpInvalidParamsError:
@@ -319,8 +327,9 @@ async def _unknown_run_for(operator: Operator, run_id: uuid.UUID) -> McpInvalidP
     An agent can send the ``approval_request_id`` of a call that waited as a
     ``run_id`` (#7623). The answer then says how to read that request and
     the outcome of its approved run. A request of another person, another
-    tenant or another MCP tool profile gets the plain ``unknown_run``
-    answer, so it tells nothing.
+    tenant or another MCP tool profile, or on a connector that is no longer
+    on the profile's list, gets the plain ``unknown_run`` answer, so it
+    tells nothing.
     """
     raw = str(run_id)
     if not await _owns_approval_request(operator, run_id):

@@ -33,7 +33,7 @@
 <tbody id="topology-table-body">
   {% if selected_missing %}
     <tr>
-      <td colspan="9" class="text-sm text-warning" data-test="selected-not-found">
+      <td colspan="7" class="text-sm text-warning" data-test="selected-not-found">
         The selected node was not found. It may be gone, or you may not see it.
       </td>
     </tr>
@@ -50,31 +50,21 @@
       <tr
         data-node-id="{{ node.id }}"
         data-node-kind="{{ node.kind }}"
-        {% if is_selected %}data-selected="true" class="bg-base-300/40"{% endif %}
+        {% if is_selected %}data-selected="true"{% endif %}
+        class="cursor-pointer hover:bg-base-300/25{% if is_selected %} bg-base-300/40{% endif %}"
       >
-        <td>
-          <input
-            type="checkbox"
-            class="checkbox checkbox-sm"
-            data-node-id="{{ node.id }}"
-            aria-label="Select node {{ node.name }}"
-            x-on:change="
-              if ($el.checked) selected.add($el.dataset.nodeId);
-              else selected.delete($el.dataset.nodeId);
-              selected = new Set(selected);
-            "
-          />
-        </td>
-        <td>
+        {#- Long names and kinds wrap, so that the row never gets wider than
+            the table. Only the times and the buttons stay on one line. -#}
+        <td class="min-w-40 [overflow-wrap:anywhere]">
           <span class="font-mono text-sm">{{ node.name }}</span>
           {% if pinned and loop.first %}
             <span class="block text-xs text-muted" data-test="selected-pinned">Selected. It is not in the list below.</span>
           {% endif %}
         </td>
-        <td>
-          {{ badge(node.kind, variant="quiet") }}
+        <td class="min-w-28 [overflow-wrap:anywhere]">
+          {{ badge(node.kind, variant="quiet", class="h-auto whitespace-normal") }}
         </td>
-        <td>
+        <td class="whitespace-nowrap">
           {% if node.last_seen %}
             {#- Stacked date-over-time (#164 width / #165 raw-ISO fix): the
                 machine-readable ISO stays in the ``datetime`` attribute for
@@ -89,28 +79,21 @@
             <span class="text-subtle">—</span>
           {% endif %}
         </td>
-        <td>
+        <td class="hidden whitespace-nowrap @min-[52rem]:table-cell">
           <time datetime="{{ node.first_seen.isoformat() }}" class="block leading-tight">
             <span class="block tabular-nums">{{ node.first_seen.strftime("%Y-%m-%d") }}</span>
             <span class="block text-xs tabular-nums text-subtle">{{ node.first_seen.strftime("%H:%M UTC") }}</span>
           </time>
         </td>
-        <td>
+        <td class="hidden min-w-24 [overflow-wrap:anywhere] @min-[52rem]:table-cell">
           {# ``discovered_by`` doubles as the product / connector slug --
              the same column the table column header labels "Product". #}
           <span class="text-xs text-muted">{{ node.discovered_by }}</span>
         </td>
-        <td>
-          {# Parent badges -- T1 emits the immediate parent inferred
-             from the node's own ``parents`` projection on the listing
-             helper. For T1 ``parents`` is not yet projected (the
-             traversal is deferred to T3); render the placeholder so the
-             column reserves space and a future projection can fill it
-             without a template rewrite. #}
-          <span class="text-xs text-subtle">—</span>
-        </td>
-        <td class="text-right tabular-nums">{{ node.children_count }}</td>
-        <td class="flex items-center gap-1">
+        <td class="hidden text-right @min-[52rem]:table-cell tabular-nums">{{ node.children_count }}</td>
+        <td class="text-right whitespace-nowrap">
+          {#- A click anywhere in the row does the same as this button
+              (topology-table.js). The keyboard uses the button. -#}
           <button
             type="button"
             class="btn btn-ghost btn-xs"
@@ -128,7 +111,7 @@
             href="/ui/topology/estate?selected={{ node.id }}{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}"
             aria-label="Show {{ node.name }} on the estate map"
           >
-            Map
+            Estate
           </a>
         </td>
       </tr>
@@ -136,7 +119,7 @@
   {% endif %}
   {% if not nodes %}
     <tr>
-      <td colspan="9" class="text-center text-sm text-muted">
+      <td colspan="7" class="text-center text-sm text-muted">
         No nodes match the current filter.
       </td>
     </tr>

@@ -813,6 +813,44 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   width: 14rem;
 }
 
+/* The targets without nodes. Their cards stand here in place of the map, and
+   leave out what is the same on all of them. */
+#estate-tray-toggle[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+
+.estate-tray {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+  border: 1px solid var(--color-base-300);
+  border-radius: var(--radius-box);
+  padding: 0.75rem;
+  background: var(--color-base-200);
+}
+
+.estate-tray ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(14rem, 100%), 1fr));
+  gap: 0.5rem;
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 0.25rem; /* room for the outline of the picked card */
+}
+
+.estate-tray .estate-card {
+  width: auto;
+}
+
+.estate-tray .estate-head {
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.estate-tray :is([data-test="count"], .estate-day[data-state="unmonitored"]) {
+  display: none;
+}
+
 /* The first line in the details of a removed node. */
 .estate-history-label {
   align-self: flex-start;
@@ -825,10 +863,11 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
 }
 
 /* MEHO cannot say how things are now. So no card has the colour of a health
-   that may be over; the words and the message above the map stay. */
+   that may be over; the words and the message above the map stay. The same in
+   the tray. */
 .estate-canvas[data-health="old"] .estate-card { border-inline-start-color: var(--meho-text-subtle); }
 
-.estate-split:has(#estate-canvas[data-health="old"]) :is(.estate-pill, .estate-live p) {
+.estate-page:has(#estate-canvas[data-health="old"]) :is(.estate-pill, .estate-live p) {
   color: var(--meho-text-muted);
 }
 
@@ -1216,7 +1255,7 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
 .estate-canvas--map .estate-node > .estate-head { width: 11rem; }
 
 /* Just added: it has no place yet. */
-.estate-canvas--map .estate-node:not([style]) {
+.estate-canvas--map :is(.estate-card, .estate-node):not([style]) {
   opacity: 0;
 }
 
@@ -1465,7 +1504,8 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
    that move. A rule for every element made each change of a large map a quarter
    slower; a browser test finds a part that is missing here. */
 @media (prefers-reduced-motion: reduce) {
-  .estate-page :is(.btn, .card, .input, .select, option) {
+  .estate-page :is(.btn, .card, .input, .select, .checkbox, option),
+  .estate-page .checkbox::before {
     animation: none;
     transition: none;
   }

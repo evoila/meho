@@ -80,8 +80,10 @@ def base_url(
             for estate in estates.values():
                 await fixture.seed_estate(session, estate)
 
-    # Seeding takes seconds. The first test keeps a copy for the next ones.
-    own, kept = tmp_path / "default.db", tmp_path_factory.getbasetemp() / "estates.db"
+    # Seeding takes seconds. The first test keeps a copy for the next ones. Another
+    # test file can have other ``estates``, so the name of the copy says which.
+    size = "-".join(str(len(estate.nodes)) for estate in estates.values())
+    own, kept = tmp_path / "default.db", tmp_path_factory.getbasetemp() / f"estates-{size}.db"
     if kept.exists():
         shutil.copyfile(kept, own)
     else:

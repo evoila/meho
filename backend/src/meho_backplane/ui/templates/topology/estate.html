@@ -17,6 +17,7 @@
   time the person picks, and adds a card for each removed node.
   topology-estate-keys.js has the keys, and topology-estate-minimap.js fills
   #estate-minimap. topology-estate-export.js saves the map as a picture.
+  topology-estate-tray.js moves the cards of targets without nodes to #estate-tray.
 
   Nothing here changes data: no form, no drag, no delete.
 -#}
@@ -216,6 +217,37 @@
       <ul></ul>
     </section>
 
+    {# The targets without nodes. A link needs a node at both ends, so they have no
+       links either. The script moves their cards here and back to the map. #}
+    <section id="estate-tray" aria-label="Targets without nodes" hidden>
+      <div class="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-2">
+        <button type="button" id="estate-tray-toggle" class="btn btn-sm" aria-expanded="false" aria-controls="estate-tray-body">
+          {{ icon("chevron-down", class="size-4 shrink-0") }}
+          <span></span>
+        </button>
+        <label class="flex cursor-pointer items-center gap-2 text-sm">
+          <input type="checkbox" id="estate-tray-all" class="checkbox checkbox-sm" autocomplete="off" />
+          Show targets without nodes on the map
+        </label>
+      </div>
+      <div id="estate-tray-body" class="estate-tray" hidden>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="text-sm font-medium" for="estate-tray-text">Search these targets</label>
+          <input
+            type="search"
+            id="estate-tray-text"
+            class="input input-sm w-full max-w-xs"
+            placeholder="Name or product"
+            maxlength="255"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <p id="estate-tray-status" class="text-sm text-muted" role="status"></p>
+        </div>
+        <ul aria-label="Targets without nodes"></ul>
+      </div>
+    </section>
+
     <div class="estate-bar">
       <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
         {# How old the health on the map is. The script shows one of these two.
@@ -253,13 +285,13 @@
         <div id="estate-canvas" class="estate-canvas" data-structure="{{ page.structure }}" data-check-seconds="{{ check_seconds }}"{% if page.paged %} data-paged{% endif %}>
           <ul class="estate-cards" aria-label="Targets">
             {% for card in page.cards %}
-              <li class="estate-card" data-group="{{ card.id }}"{% if card.node_id %} data-node="{{ card.node_id }}"{% endif %} data-state="{{ card.worst }}">
+              <li class="estate-card" data-group="{{ card.id }}"{% if card.node_id %} data-node="{{ card.node_id }}"{% endif %} data-state="{{ card.worst }}"{% if not card.node_count %} data-unmapped{% endif %}>
                 <div class="estate-head">
                   <div class="flex items-start gap-3">
                     <span class="estate-card__icon">{{ icon(card.icon, class="size-5") }}</span>
                     <div class="min-w-0 flex-1">
                       <h2 class="estate-card__name">{{ card.name }}</h2>
-                      <p class="text-xs text-muted">{{ card.product }}{% if card.removed %} &middot; target deleted{% endif %}</p>
+                      <p class="estate-card__product text-xs text-muted">{{ card.product }}{% if card.removed %} &middot; target deleted{% endif %}</p>
                     </div>
                   </div>
                   <p class="text-sm" data-test="count">

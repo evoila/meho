@@ -226,6 +226,39 @@ def test_a_target_without_nodes_has_a_card_and_nothing_to_open(two_tenants: None
     assert "Show what is inside" not in card
 
 
+def _unmapped(html: str) -> list[str]:
+    """The names of the cards that the script may move to the tray."""
+    cards = re.findall(r'<li class="estate-card"([^>]*)>(.*?)</h2>', html, re.S)
+    return [body.rsplit(">", 1)[1] for tag, body in cards if "data-unmapped" in tag]
+
+
+def test_only_a_target_without_nodes_can_go_to_the_tray(two_tenants: None) -> None:
+    assert _unmapped(_get(_TENANT_A).text) == []
+    beta = sa.select(Target.id).where(Target.name == "beta").scalar_subquery()
+    asyncio.run(
+        _write(sa.update(GraphNode).where(GraphNode.target_id == beta).values(last_seen=None))
+    )
+    html = _get(_TENANT_A).text
+    assert _unmapped(html) == ["beta"]
+    # It is still on the page and in the total, and it has no link.
+    assert _names(html) == ["alpha", "beta"]
+    assert "2 targets, 1 node (1 asset)." in " ".join(re.sub(r"<[^>]+>", " ", html).split())
+    assert 'class="estate-link"' not in html
+    # Without the script the tray is empty and hidden, and all cards stand in the grid.
+    tray = html.split('<section id="estate-tray"')[1].split("</section>")[0]
+    assert tray.split(">")[0].endswith(" hidden")
+    assert "estate-card" not in tray and "beta" not in tray
+
+
+def test_nodes_of_another_tenant_do_not_change_what_can_go_to_the_tray(two_tenants: None) -> None:
+    gone = sa.update(GraphNode).where(GraphNode.tenant_id == _TENANT_A).values(last_seen=None)
+    asyncio.run(_write(gone))
+    assert _unmapped(_get(_TENANT_A).text) == ["alpha", "beta"]
+    second = _get(_TENANT_B).text
+    assert _names(second) == ["gamma"]
+    assert "alpha" not in second and "beta" not in second
+
+
 def test_every_page_says_what_is_missing(
     two_tenants: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

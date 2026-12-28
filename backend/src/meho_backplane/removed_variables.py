@@ -120,6 +120,9 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
         "the profiles in MCP_CONNECTOR_PROFILES always count; leave that one empty for none"
     ),
     "MCP_RUN_APPROVED_REQUEST": "call_operation always has the input run_approved_request",
+    "OPERATION_CONTRACT_GUIDANCE": (
+        "a search for one exact operation always shows the operation's written guidance"
+    ),
     "AUDIT_WRAPPER_ROWS_RETIRED": (
         "with REQUEST_USAGE_RETENTION_DAYS set, routine requests write only a request "
         "counting record; without it, every request still writes its audit row"

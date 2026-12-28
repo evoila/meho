@@ -333,6 +333,8 @@ export function setUpDrift({ canvas, targets, boxes, openWith, go, pick, layOut,
       showRemoved(parent);
       return layOut(parent.element);
     },
+    // Says that something changed in this target, as far as MEHO knows.
+    has: (id) => groups.get(id)?.state === "drift",
     open: () => [...open],
     // Where the window of the marks starts.
     get since() {

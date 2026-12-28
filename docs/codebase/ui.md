@@ -3167,7 +3167,8 @@ has what both maps need: buttons, sizes, lines and zoom. The focused views are i
 `topology-estate-drift.js` marks what changed since a time.
 `topology-estate-keys.js` has the keys and `topology-estate-minimap.js` the
 minimap. `topology-estate-export.js` saves the map as a picture that
-`topology-estate-picture.js` draws. All are JavaScript modules.
+`topology-estate-picture.js` draws. `topology-estate-tray.js` keeps the targets
+without nodes off the map. All are JavaScript modules.
 
 **What a card shows.**
 
@@ -3181,6 +3182,26 @@ minimap. `topology-estate-export.js` saves the map as a picture that
   complete, the card says "At least" or "not known", never "No change".
 - A button that shows what is directly inside, 20 nodes at a time
   (`/ui/topology/api/expand`).
+
+**Targets without nodes.** A target that MEHO knows no node of has nothing to open
+and no link, because a link needs a node at both ends. Many of them make the map so
+large that its cards get too small to read. So the server marks their cards
+(`data-unmapped`), and `topology-estate-tray.js` moves them from the map to a tray
+above it (`#estate-tray`).
+
+- The tray starts closed. Its button says how many targets are not on the map. The
+  totals at the top of the page count them all.
+- The open tray lists every one of them, with a search by name and product. A click
+  on a card shows its details. The address of such a target (`?selected=`) opens the
+  tray.
+- **Show targets without nodes on the map** puts all of them on the map, and back.
+  **Apply changes** keeps the choice; a new visit starts without them.
+- It is the same card in both places, so its health and its mark stay up to date.
+- While **Changes** is on, a target with changes is on the map, also when all of its
+  nodes are gone. The tray never hides what changed.
+- When no target has nodes, all of them stay on the map and there is no tray. Without
+  the script all cards stand in the grid.
+- **Export PNG** says how many targets are not in the picture.
 
 **An open card** holds a smaller card for each node inside it.
 
@@ -3441,7 +3462,8 @@ wrap text differently at each step.
 `tests/test_ui_topology_links.py` the links of a line,
 `tests/test_ui_topology_estate_drift.py` the changes and the removed nodes,
 `tests/test_ui_topology_structure.py` the structure mark, and
-`tests/browser/estate_browser.py` the map in a real browser.
+`tests/browser/estate_browser.py` the map in a real browser, and
+`tests/browser/estate_tray_browser.py` the tray, with 106 targets of which 80 have no nodes.
 
 ## Table and estate map
 

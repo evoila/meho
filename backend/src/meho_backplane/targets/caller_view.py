@@ -243,13 +243,11 @@ async def rows_in_view[T](rows: Iterable[T]) -> list[T]:
     """
     # Imported here: the operations package imports the target resolver,
     # and the ``mcp`` package imports the dispatcher.
-    from meho_backplane.mcp.profiles import profile_target_denial
+    from meho_backplane.mcp.profiles import targets_within_profile
     from meho_backplane.operations._target_connector_limit import targets_within_limit
 
     view = current_view()
     if view.sees_nothing:
         return []
     kept = await targets_within_limit(rows)
-    if view.profile is None:
-        return kept
-    return [row for row in kept if await profile_target_denial(view.profile, row) is None]
+    return await targets_within_profile(view.profile, kept)

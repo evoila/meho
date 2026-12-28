@@ -133,5 +133,8 @@
    status 409 and the ``Meho-Review-Pick-Copy`` header. This listener swaps
    that answer in, so the person can pick the copy. #}
 <script src="/ui/static/src/app/review-pick-copy.js" defer></script>
+{# The copy buttons of the shared page pieces (``_ui_kit.html``). One
+   listener on the document, so it also serves buttons that htmx swaps in. #}
+<script src="/ui/static/src/app/ui-kit.js" defer></script>
 <script src="/ui/static/src/vendor/sse.min.js" defer></script>
 <script src="/ui/static/src/vendor/alpine.min.js" defer></script>

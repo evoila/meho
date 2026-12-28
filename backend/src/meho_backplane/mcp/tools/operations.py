@@ -109,6 +109,7 @@ from meho_backplane.mcp.tools._short_tool_texts import (
     CALL_OPERATION_SHORT,
     LIST_OPERATION_GROUPS_SHORT,
     SEARCH_OPERATIONS_SHORT,
+    TARGET_INPUT_TEXT,
 )
 from meho_backplane.operation_picks.recorder import (
     recorded_background_call,
@@ -822,20 +823,7 @@ register_mcp_tool(
                 },
                 "target": {
                     "type": ["string", "object", "null"],
-                    "description": (
-                        'Target `name` from `list_targets`: `"<target-name>"` or '
-                        '`{"name": "<target-name>"}` '
-                        "(add `fqdn` to override host for this call). Null if targetless."
-                    ),
-                    "minLength": 1,
-                    "properties": {
-                        "name": {"type": "string", "minLength": 1},
-                        "fqdn": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "Host name for this call only.",
-                        },
-                    },
+                    "description": TARGET_INPUT_TEXT,
                 },
                 "params": {
                     "type": "object",
@@ -1066,20 +1054,7 @@ register_mcp_tool(
                 },
                 "target": {
                     "type": ["string", "object", "null"],
-                    "description": (
-                        'Target `name` from `list_targets`: `"<target-name>"` or '
-                        '`{"name": "<target-name>"}` (optional `fqdn` override). '
-                        "Null for targetless ops."
-                    ),
-                    "minLength": 1,
-                    "properties": {
-                        "name": {"type": "string", "minLength": 1},
-                        "fqdn": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "Host name override for this call only.",
-                        },
-                    },
+                    "description": TARGET_INPUT_TEXT,
                 },
                 "params": {
                     "type": "object",

@@ -93,7 +93,7 @@ def _list_targets_call(client: TestClient, call_id: int) -> Any:
             "jsonrpc": "2.0",
             "id": call_id,
             "method": "tools/call",
-            "params": {"name": "list_targets", "arguments": {}},
+            "params": {"name": "list_targets", "arguments": {"include_id": True}},
         },
     )
 

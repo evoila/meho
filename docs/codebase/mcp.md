@@ -844,8 +844,8 @@ fix its call at once. It does not have to read the whole
 - **The `target` input.** `call_operation` and `preview_operation` take a
   name, or `{"name": ..., "fqdn": ...}` to use another host for one call.
   The schema only says `string`, `object` or `null`; the server checks the
-  content and answers `target_required`, `target_host_invalid` or
-  `no_target`. A `target_required` answer names the targets the caller can
+  content and answers `target_required`, `target_invalid_type` (also for a
+  `name` that is not text), `target_host_invalid` or `no_target`. A `target_required` answer names the targets the caller can
   use (see `error-message-shape.md`).
 - **`list_targets`.** When the `connector_id` filter finds no target and
   no connector the caller can see has that product

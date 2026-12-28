@@ -385,7 +385,6 @@ async def _target_refusal(
         missing = await with_available_targets(
             result_target_required(op_id, _elapsed_ms(started)),
             operator=operator,
-            product=descriptor.product,
             descriptor=descriptor,
         )
         return await audit_pre_policy_refusal(

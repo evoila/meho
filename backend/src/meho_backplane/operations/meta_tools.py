@@ -96,7 +96,7 @@ from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict, Target
 from meho_backplane.operations._audit import work_ref_var
-from meho_backplane.operations._available_targets import with_available_targets
+from meho_backplane.operations._available_targets import with_available_targets_of_call
 from meho_backplane.operations._code_presence import connector_code_missing
 from meho_backplane.operations._contract import UnknownOperationError, build_operation_contract
 from meho_backplane.operations._errors import (
@@ -1779,6 +1779,8 @@ def _json_type_name(value: Any) -> str:
         return "number"
     if isinstance(value, list):
         return "array"
+    if isinstance(value, dict):
+        return "object"
     return type(value).__name__
 
 
@@ -1793,7 +1795,7 @@ class _InvalidTargetTypeError(Exception):
 
     def __init__(self, received_type: str) -> None:
         super().__init__(
-            f"target must be a string name, an object with a 'name' field, "
+            f"target must be a string name, an object with a text 'name' field, "
             f"or null; got {received_type}"
         )
         self.received_type = received_type
@@ -1819,7 +1821,8 @@ def _normalize_target_arg(
     * ``dict`` with a non-empty ``name`` key → returned as-is.
     * Empty string / dict without ``name`` / dict with empty ``name`` →
       ``ValueError`` (the ``target_required`` envelope upstream).
-    * Any other JSON type (``12345``, ``true``, ``[...]``) →
+    * Any other JSON type (``12345``, ``true``, ``[...]``), also as the
+      ``name`` of a dict →
       :class:`_InvalidTargetTypeError` (the ``target_invalid_type``
       envelope upstream, #2110). The REST body models pass such values
       through deliberately (see :data:`_TargetArg`); the raw MCP
@@ -1836,8 +1839,10 @@ def _normalize_target_arg(
     if not isinstance(target_arg, dict):
         raise _InvalidTargetTypeError(_json_type_name(target_arg))
     name = target_arg.get("name")
-    if not name:
+    if name is None or name == "":
         raise ValueError("target must include a 'name' field when supplied")
+    if not isinstance(name, str):
+        raise _InvalidTargetTypeError(_json_type_name(name))
     return target_arg
 
 
@@ -1919,16 +1924,6 @@ async def _resolve_target_or_error(
 
     apply_target_fqdn_override(resolved_target, target_arg)
     return resolved_target, None
-
-
-async def _named_target_error(
-    operator: Operator, connector_id: str, target_error: dict[str, Any]
-) -> OperationResult:
-    """*target_error* as a result; a ``target_required`` one names the usable targets."""
-    product, _version, _impl_id = parse_connector_id(connector_id)
-    return await with_available_targets(
-        OperationResult.model_validate(target_error), operator=operator, product=product
-    )
 
 
 def apply_target_fqdn_override(resolved_target: Any, target_arg: Any) -> None:
@@ -2024,7 +2019,12 @@ async def _call_operation_impl(
             )
             if target_error is not None:
                 audited = await audit_pre_policy_refusal(
-                    await _named_target_error(operator, connector_id, target_error),
+                    await with_available_targets_of_call(
+                        OperationResult.model_validate(target_error),
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                    ),
                     operator=operator,
                     connector_id=connector_id,
                     op_id=op_id,
@@ -2272,7 +2272,12 @@ async def preview_operation(
         operator, op_id, arguments.get("target"), bind_audit_target=False
     )
     if target_error is not None:
-        named = await _named_target_error(operator, connector_id, target_error)
+        named = await with_available_targets_of_call(
+            OperationResult.model_validate(target_error),
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+        )
         return named.model_dump(mode="json")
 
     try:

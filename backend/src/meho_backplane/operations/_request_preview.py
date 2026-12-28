@@ -477,7 +477,6 @@ async def _resolve_descriptor(
         missing = await with_available_targets(
             result_target_required(op_id, 0.0),
             operator=operator,
-            product=descriptor.product,
             descriptor=descriptor,
         )
         return _refused_envelope(

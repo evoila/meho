@@ -68,13 +68,24 @@
               {% endif %}
               {#- An earlier step of this change ticket did not run OK. The
                   panel is the surface an approver reaches first, so it says
-                  so here and not only in the modal. -#}
-              {% for blocked in req.chain_blocked %}
+                  so here and not only in the modal, summarized when repeated. -#}
+              {% set panel_groups = req.get("chain_blocked_groups") or req.chain_blocked %}
+              {% if req.chain_blocked | length == 1 %}
+                {% set blocked = req.chain_blocked[0] %}
                 <p class="text-xs [overflow-wrap:anywhere]" data-approval-chain-blocked="{{ blocked.reason }}">
                   {{ badge(req.chain_blocked_headline, variant="warning") }}
                   <span class="text-subtle">{{ blocked.message }}</span>
                 </p>
-              {% endfor %}
+              {% elif req.chain_blocked | length > 1 %}
+                <p class="text-xs [overflow-wrap:anywhere]" data-approval-chain-blocked="{{ panel_groups[0].reason }}">
+                  {{ badge(req.chain_blocked_headline, variant="warning") }}
+                  <span class="text-subtle">
+                    {{ req.chain_blocked | length }} earlier steps across
+                    {{ panel_groups | length }} operation{{ "s" if panel_groups | length != 1 else "" }}
+                    in this change ticket
+                  </span>
+                </p>
+              {% endif %}
               <p class="text-xs text-subtle [overflow-wrap:anywhere] sm:truncate">
                 <span>{{ req.connector_id }}</span>
                 <span aria-hidden="true">&middot;</span>

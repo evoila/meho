@@ -68,6 +68,11 @@ from meho_backplane.ui.references import (
     subject_ref,
     work_ref_of,
 )
+from meho_backplane.ui.routes.approvals.display import (
+    format_release_label,
+    format_utc_timestamp,
+    group_chain_blocks,
+)
 from meho_backplane.ui.routes.approvals.raised_level import raised_line, read_recorded_reasons
 
 if TYPE_CHECKING:
@@ -410,6 +415,7 @@ def _project_expiry(row: ApprovalRequest) -> dict[str, Any]:
         "expired_reason": expired_reason.value if expired_reason else None,
         "expired_message": EXPIRED_REASON_MESSAGES[expired_reason] if expired_reason else None,
         "release_id": row.release_id,
+        "release_label": format_release_label(row.release_id),
     }
 
 
@@ -531,14 +537,16 @@ def _project_outcome_check(row: ApprovalRequest) -> dict[str, Any]:
 
 
 def _project_times(row: ApprovalRequest) -> dict[str, str | None]:
-    """The four times of *row* as ISO strings, ``None`` when unset."""
+    """The four times of *row* as ISO strings, plus a readable UTC display string."""
     times = {
         "created_at": row.created_at,
         "decided_at": row.decided_at,
         "expires_at": row.expires_at,
         "withdrawn_at": row.withdrawn_at,
     }
-    return {key: value.isoformat() if value else None for key, value in times.items()}
+    projected = {key: value.isoformat() if value else None for key, value in times.items()}
+    projected["created_at_display"] = format_utc_timestamp(row.created_at)
+    return projected
 
 
 def _project_run(row: ApprovalRequest) -> dict[str, Any]:
@@ -659,7 +667,9 @@ def _project_chain_keys(
     return {
         "chain": _chain_position(chain),
         # One badge for the whole row: the strongest thing true of every
-        # blocked step. ``chain_blocked`` carries the sentences.
+        # blocked step. ``chain_blocked`` carries each raw step;
+        # ``chain_blocked_groups`` collapses repeated (op_id, reason) steps
+        # so noisy change tickets stay readable in the modal and panel.
         "chain_blocked_headline": chain_block_headline(blocks) if blocks else None,
         "chain_blocked": [
             {
@@ -670,6 +680,7 @@ def _project_chain_keys(
             }
             for block in blocks
         ],
+        "chain_blocked_groups": group_chain_blocks(blocks),
     }
 
 

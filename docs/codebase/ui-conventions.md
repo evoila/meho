@@ -178,9 +178,69 @@ One trap for whoever clears the remainder:
 classes are *present*. That test changes in the same pull request, or CI
 fails.
 
+## Layout, data hygiene and the visual feedback loop
+
+DOM assertions alone (`expect(locator).to_contain_text(...)`) cannot catch
+clipped buttons, text overflowing a card border, an unbounded drawer
+pushing the page down, a raw microsecond timestamp, or a dense map
+crushed into unreadable tiles. Every console page must hold these six
+layout and data rules:
+
+1. **No clipped controls or container overflow.** Every table action
+   column, drawer row, card and modal must fit cleanly at both laptop
+   (`1280×800`) and desktop (`1440×900`) viewports. Put `min-w-0` and
+   `truncate` (or `break-words`, with the full value in `title`) on
+   dynamic strings such as paths, edge names, UUIDs and SHAs. Never put
+   `min-w-max` on a wide table beside a fixed sidebar.
+2. **Bounded drawers and clean headers.** Side drawers must never
+   stretch the page into empty whitespace. Cap height and scroll
+   internally (`lg:sticky lg:top-4 lg:max-h-[calc(100vh-8rem)]
+   lg:overflow-y-auto`), keep the drawer title on its own line above
+   action buttons, and do not reserve an empty sidebar column before a
+   row is selected.
+3. **Avoid DaisyUI flex-column text splits.** `.card-body` uses
+   `display: flex; flex-direction: column;`. Wrap any inline prose that
+   mixes text with `<strong>`, `<a>` or `<code>` inside a `<p>` so one
+   sentence does not break into stacked lines.
+4. **Formatted values everywhere.** Never render raw microsecond ISO
+   timestamps (`2026-12-22T14:45:26.844448+00:00`), raw Python
+   `None`/`True`/`False` literals in table cells, or raw 40-character
+   commit SHAs without truncation. Pass database times through `as_utc`
+   and print `YYYY-MM-DD HH:MM UTC` inside `<time datetime title>`, use
+   `—` for empty cells, lowercase `true`/`false` for booleans, and
+   12-character prefixes with a full `title` for SHAs.
+5. **Readable dark-mode alerts and collapsed repeats.** Use `alert-soft`
+   with a subtle border (`alert alert-soft alert-error border
+   border-error/40`) instead of a solid red block in dark mode.
+   Deduplicate repeated warnings and collapse lists longer than two
+   items cleanly.
+6. **Keep dense views legible.** In graph and map surfaces, separate
+   unmapped or empty items from mapped, connected entities by default so
+   empty inventory does not force the layout into unreadable zoom.
+
+### Mandatory Render → Screenshot → Critique → Iterate loop
+
+Every pull request that changes `backend/src/meho_backplane/ui/` must:
+
+1. Run `./scripts/ui-visual-check.sh` against realistic dense data (not
+   2-row toy fixtures) at `1280×800` and `1440×900` in **both light and
+   dark themes**, covering default, drawer-open and modal-open states.
+2. Inspect every rendered PNG screenshot written to `.ui-snapshots/`
+   (both human authors and vision-capable coding/reviewing agents).
+3. Iterate until there is zero clipping, zero border overflow, clean
+   alignment and hierarchy, readable contrast, and zero raw data leaks.
+4. Add or update realistic stress fixtures in
+   `backend/tests/browser/visual_hygiene_browser.py` whenever adding a
+   new page, drawer, table or modal.
+
+Reviewers must verify rendered screenshots (not just green unit tests)
+before approving any UI pull request.
+
 ## Before opening a pull request
 
-- A visible change carries before/after screenshots.
+- Run `./scripts/ui-visual-check.sh` and inspect the dark and light
+  screenshots at `1280×800` and `1440×900`; attach before/after
+  screenshots for any visible change.
 - A pull request that only moves code must not change how a page looks.
   One that does change the look says so in its title.
 - A bug fix ships with a test that fails before and passes after.

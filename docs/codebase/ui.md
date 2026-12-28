@@ -270,6 +270,12 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   `scripts/acceptance/web-smoke.sh`, which opens every menu page of a deployed
   console ([web-smoke.md](../acceptance/web-smoke.md)). It must pass on the
   production app, and fail on a stand-in console on which one thing is broken.
+- **Visual layout, data hygiene and screenshots.** `visual_hygiene_browser.py`
+  (also run via `./scripts/ui-visual-check.sh`) tests the layout and data
+  hygiene detectors in `_layout_audit.py` on failing markup, opens core console
+  pages plus dense approval modals and topology drawers at `1280×800` and
+  `1440×900` in both light and dark themes, and writes PNG snapshots to
+  `.ui-snapshots/` for visual review.
 
 To test another page, add a file next to `topology_browser.py`, name it in
 `scripts/browser-tests.sh`, and add its paths to the workflow.

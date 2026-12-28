@@ -234,7 +234,8 @@ _READERS: Final[
 
 def build_pickers_router() -> APIRouter:
     """Construct the router with the one picker route."""
-    router = APIRouter(tags=["ui-pickers"])
+    # Only the console's own script calls it; it stays out of the API file and the Go client.
+    router = APIRouter(tags=["ui-pickers"], include_in_schema=False)
 
     async def _pick(
         response: Response,

@@ -475,7 +475,7 @@ def test_a_refusal_without_a_field_shows_above_the_form(monkeypatch: pytest.Monk
     answer = _add()
     assert answer.status_code == 422, answer.text
     assert _problems(answer.text) == {"_form"}
-    assert "extras may hold at most" in answer.text
+    assert "Extras may hold at most" in answer.text
     assert _open_step(answer.text) == ["1"]
     assert _targets() == []
 

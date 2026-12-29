@@ -1312,9 +1312,14 @@ These guides ship today:
 a built-in connector against the operations that MEHO registers at
 start-up. When you rename or remove an operation that a guide names, the
 test fails and says which guide to change. In `applies_to`, `connector` is
-the product name of the connector, such as `k8s`, and `versions` should be
-the range the connector supports. The secret check also reads prose: write
-"the rules for it" and not "password" directly before a colon.
+the product name of the connector, such as `k8s`. The secret check also reads
+prose: write "the rules for it" and not "password" directly before a colon.
+
+Use `versions: "*"` when the steps are the same on every version. Give a range
+only when they are not. A connector ID such as `vault-1.x` holds no version
+number, so a guide with a range stays hidden until a probe finds the version of
+a target. The Vault guide uses `"*"` for this reason: an agent gets it for a
+Vault or OpenBao target with no known version too.
 
 ## Known limits
 

@@ -132,10 +132,6 @@ from meho_backplane.api.v1._wait_for_approval import (
 from meho_backplane.audit_cutover import note_preview
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
-from meho_backplane.connectors import (
-    AmbiguousConnectorResolution,
-    NoMatchingConnector,
-)
 from meho_backplane.connectors.topology.ops import (
     TOPOLOGY_ANNOTATE_OP_ID,
     TOPOLOGY_BULK_IMPORT_OP_ID,
@@ -152,7 +148,6 @@ from meho_backplane.db.models import (
     GraphEdgeKind,
     GraphNode,
 )
-from meho_backplane.operations.live_read_gate import LiveReadDeniedError
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.topology.annotate import (
     AutoEdgeDeletionError,
@@ -185,6 +180,7 @@ from meho_backplane.topology.query import (
     released_edge_properties,
 )
 from meho_backplane.topology.refresh import RefreshResult, refresh_target_topology
+from meho_backplane.topology.refresh_errors import refresh_failure
 from meho_backplane.topology.resolvers import NodeNotFoundError, resolve_node
 from meho_backplane.topology.schemas import (
     TopologyDiffResult,
@@ -439,12 +435,24 @@ _CLOSURE_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
 }
 
 
-#: OpenAPI 409 + 422 declarations for the ``refresh`` route (#2092).
-#: The refresh service resolves the target's connector via the *raising*
-#: :func:`~meho_backplane.connectors.resolve_connector`; both resolver
-#: outcomes are mapped to structured JSON here (instead of leaking as a
-#: bare ``text/plain`` 500 through FastAPI's default handler) so the
-#: generated CLI / SDK pick up the error envelopes.
+#: The body of a refresh that could not read its target.
+_REFRESH_FAILED_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {
+        "detail": {
+            "type": "object",
+            "properties": {"error": {"type": "string"}, "message": {"type": "string"}},
+            "required": ["error", "message"],
+        },
+    },
+    "required": ["detail"],
+}
+
+
+#: OpenAPI 409, 422, 424 and 502 declarations for the ``refresh`` route (#2092).
+#: :func:`~meho_backplane.topology.refresh_errors.refresh_failure` builds the
+#: answers; they are declared here so the generated CLI / SDK pick up the
+#: error envelopes.
 _REFRESH_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     409: {
         "description": (
@@ -521,6 +529,22 @@ _REFRESH_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
                 },
             },
         },
+    },
+    424: {
+        "description": (
+            "A setting of the target, its secret, or the login of the caller "
+            "stops the read of the target. ``message`` says what to fix. The "
+            "graph stays as it was."
+        ),
+        "content": {"application/json": {"schema": _REFRESH_FAILED_SCHEMA}},
+    },
+    502: {
+        "description": (
+            "The target or the secret store refused MEHO, did not answer, "
+            "showed a certificate MEHO does not trust, or gave an answer MEHO "
+            "cannot use. The graph stays as it was."
+        ),
+        "content": {"application/json": {"schema": _REFRESH_FAILED_SCHEMA}},
     },
 }
 
@@ -735,11 +759,15 @@ async def refresh(
     same op identity for the chassis HTTP-level audit row so both rows
     classify consistently.
 
-    Connector-resolution failures inside the service surface as
-    structured JSON rather than a bare 500 (#2092): a ``product`` no
-    registered connector supports returns 422 ``no_matching_connector``;
-    a resolution tie returns 409 ``ambiguous_connector`` with the
-    candidate ``(product, version, impl_id)`` triples.
+    A refresh that cannot read the target answers with ``detail.error`` (a
+    stable code) and ``detail.message`` (what to fix), never with a bare 500
+    (#2092). 422 ``no_matching_connector``: no connector supports its
+    ``product``. 409 ``ambiguous_connector``: more than one connector fits;
+    ``candidates`` lists them. 424: a setting of the target, its secret or the
+    login of the caller stops the read. 502: the target or the
+    secret store refused MEHO, did not answer, showed a certificate MEHO does
+    not trust, or gave an answer MEHO cannot use. In each case the graph stays
+    as it was. The text never holds a secret or an answer of the target.
 
     A target whose connector resolves but ships **no topology
     populator** (the base ``discover_topology`` no-op) still returns
@@ -765,15 +793,11 @@ async def refresh(
     target = await resolve_target(session, operator.tenant_id, target_name)
     try:
         result = await refresh_target_topology(target, operator)
-    except NoMatchingConnector as exc:
-        raise _no_matching_connector_http(target.product, exc) from exc
-    except AmbiguousConnectorResolution as exc:
-        raise _ambiguous_connector_http(target.product, exc) from exc
-    except LiveReadDeniedError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"error": exc.code, "message": exc.reason},
-        ) from exc
+    except Exception as exc:
+        failure = await refresh_failure(exc, target=target, operator=operator)
+        if failure is None:
+            raise
+        raise HTTPException(status_code=failure.status_code, detail=failure.detail()) from exc
     _log.info(
         "topology_refresh_route_completed",
         target_id=str(result.target_id),
@@ -807,52 +831,6 @@ def _ambiguous_node_http(exc: AmbiguousNodeError) -> HTTPException:
     if exc.scopes:
         detail["scopes"] = exc.scopes
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
-
-
-def _no_matching_connector_http(product: str, exc: NoMatchingConnector) -> HTTPException:
-    """Map :class:`NoMatchingConnector` out of the refresh service to a 422.
-
-    ``refresh_target_topology`` resolves the target's connector via the
-    *raising* :func:`~meho_backplane.connectors.resolve_connector`; a
-    target whose ``product`` no registered connector advertises (e.g.
-    the legacy ``kubernetes`` slug where the connector self-registers
-    as ``k8s``) used to leak the ``LookupError`` into FastAPI's default
-    handler as a bare ``text/plain`` 500 (#2092). 422 mirrors the
-    dispatcher's treatment of the same resolver outcome
-    (``connector_unsupported``): the request is well-formed but this
-    target cannot be processed. The resolver message is echoed because
-    it carries the ``(product, version)`` pair the lookup ran with.
-    """
-    return HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        detail={
-            "error": "no_matching_connector",
-            "product": product,
-            "message": str(exc),
-        },
-    )
-
-
-def _ambiguous_connector_http(product: str, exc: AmbiguousConnectorResolution) -> HTTPException:
-    """Map :class:`AmbiguousConnectorResolution` to a 409 with candidates.
-
-    The 409-with-candidates shape mirrors :func:`_ambiguous_node_http`:
-    the caller can recover without a second round trip by setting
-    ``target.preferred_impl_id`` to one of the echoed candidates. The
-    ``(product, version, impl_id)`` tuples carried on
-    :attr:`AmbiguousConnectorResolution.candidates` are rendered as
-    objects so the envelope stays self-describing over the wire.
-    """
-    return HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail={
-            "error": "ambiguous_connector",
-            "product": product,
-            "candidates": [
-                {"product": p, "version": v, "impl_id": i} for p, v, i in exc.candidates
-            ],
-        },
-    )
 
 
 # ---------------------------------------------------------------------------

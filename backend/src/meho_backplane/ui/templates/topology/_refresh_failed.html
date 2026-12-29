@@ -1,0 +1,23 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Topology **refresh failed** fragment. Swapped into the refresh-result slot
+  when MEHO refused the refresh or could not read the target (4xx / 502).
+  ``failure`` is a ``RefreshFailure``: its text is written by MEHO and holds
+  no secret and no answer of the target.
+-#}
+<div
+  data-test="refresh-failed"
+  data-target-name="{{ target_name }}"
+  data-error-code="{{ failure.error }}"
+  role="alert"
+  class="alert alert-warning text-sm"
+>
+  {# One child: an alert lays its children out side by side. #}
+  <div class="min-w-0 space-y-1 break-words">
+    <p class="font-semibold">Could not refresh <span class="font-mono">{{ target_name }}</span></p>
+    <p data-test="refresh-failed-message">{{ failure.message }}</p>
+    <p class="text-xs text-muted">Code: <span class="font-mono">{{ failure.error }}</span></p>
+  </div>
+</div>

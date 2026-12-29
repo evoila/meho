@@ -580,8 +580,8 @@ def test_tools_call_call_operation_async_answer_keeps_meho_next_step_beside_the_
     """A background call answers with MEHO's own `next_step`; the notice leaves it in force."""
     client, _op = client_with_operator
     next_step = (
-        "The operation runs in the background. To check it, call `call_operation` "
-        "again with the same `connector_id` and `op_id` and this `run_id`."
+        "The operation runs in the background. To check it, call "
+        "`check_operation_run` with this `run_id`."
     )
     answer = {
         "status": "pending",

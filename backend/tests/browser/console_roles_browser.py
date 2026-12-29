@@ -112,11 +112,12 @@ _FRAGMENT = "a part of a page; its button is checked on the page"
 #: ``{word}`` is the word of the tenant, ``{trigger}`` the id of its trigger.
 PAGES: dict[str, tuple[PageRule, ...]] = {
     "console": (
-        PageRule("/ui/", "Operator Console", READER),
+        PageRule("/ui/", "Overview", READER),
         PageRule("/ui/get-started", "Get started", OPERATOR),
         PageRule("/ui/first-start", "First-start checks", ADMIN),
         PageRule("/ui/broadcast", "Broadcast", OPERATOR),
-        PageRule("/ui/approvals", "Approvals", OPERATOR, {"Chat channels": ADMIN}),
+        PageRule("/ui/approvals", "Pending approvals", OPERATOR),
+        PageRule("/ui/approvals/history", "Approval history", OPERATOR),
         PageRule("/ui/approvals/notifications", "Chat channels", ADMIN),
         PageRule("/ui/run-approvals", "Run approvals", OPERATOR),
         PageRule("/ui/audit", "Audit", OPERATOR),
@@ -694,7 +695,7 @@ def test_every_role_reaches_its_pages_from_the_menu(
     """By clicking: the link of each workspace, then what its tabs offer."""
     with _signed_in(browser, base_url, people, role) as person:
         page = person.console.page
-        person.opens("/ui/", "Operator Console")
+        person.opens("/ui/", "Overview")
         menu, tabs = page.locator("nav.meho-nav li a"), page.locator("nav.meho-tabs a")
         # The tenant box is a link only for a person who can switch.
         switch = page.locator("nav.meho-nav").get_by_test_id("tenant-switch")
@@ -783,7 +784,7 @@ def test_only_a_platform_admin_changes_the_limits_of_the_install(
     """A form that the person made up is refused too, not only hidden."""
     with _signed_in(browser, base_url, people, role) as person:
         for path in ("/ui/policy/limits/preview", "/ui/policy/limits/request"):
-            person.opens("/ui/", "Operator Console")
+            person.opens("/ui/", "Overview")
             person.assert_form_refused(path, {}, sentence)
 
 
@@ -850,7 +851,7 @@ def test_an_approval_request_does_not_show_its_secret(
     browser: Browser, base_url: str, people: People, role: str
 ) -> None:
     with _signed_in(browser, base_url, people, role) as person:
-        person.opens("/ui/approvals", "Approvals")
+        person.opens("/ui/approvals", "Pending approvals")
         page = person.console.page
         page.get_by_role("button", name=f"for {_WORD[_TENANT]}.item.change").click()
         modal = page.locator("#meho-approvals-modal-container")
@@ -886,7 +887,7 @@ def test_the_checks_can_fail(browser: Browser, base_url: str, people: People) ->
     for seen, plant in plants.items():
         with _signed_in(browser, base_url, people, READER) as person:
             person.console.page.route("**/planted-error", lambda route: route.fulfill(status=500))
-            person.opens("/ui/", "Operator Console")
+            person.opens("/ui/", "Overview")
             person.console.page.evaluate(plant)
             person.settle()
             with pytest.raises(AssertionError, match=seen):

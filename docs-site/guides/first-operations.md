@@ -279,8 +279,7 @@ response.
 
 An agent on MCP gets the same mode from the `call_operation` tool. Pass
 `async: true` and you get `status="pending"` and a `run_id` at once. Then
-call `call_operation` again with the same `connector_id`, `op_id` and that
-`run_id` to check it. While it runs you see `running` and the start time;
+call the `check_operation_run` tool with that `run_id` to check it. While it runs you see `running` and the start time;
 when it is done you get the normal result.
 
 A check can also wait. Add `wait_seconds` (up to 50) to the check, or

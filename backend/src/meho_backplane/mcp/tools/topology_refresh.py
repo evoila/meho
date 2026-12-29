@@ -17,14 +17,17 @@ import structlog
 from fastapi import HTTPException
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors.resolver import AmbiguousConnectorResolution, NoMatchingConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
-from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
-from meho_backplane.operations.live_read_gate import LiveReadDeniedError
+from meho_backplane.mcp.server import (
+    McpInternalError,
+    McpInvalidParamsError,
+    McpPermissionDeniedError,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.topology.refresh import refresh_target_topology
+from meho_backplane.topology.refresh_errors import refresh_failure
 
 __all__ = ["_refresh_handler"]
 
@@ -61,16 +64,16 @@ async def _refresh_handler(
 
     try:
         result = await refresh_target_topology(target, operator)
-    except LiveReadDeniedError as exc:
-        raise McpPermissionDeniedError(exc.reason) from exc
-    except NoMatchingConnector as exc:
-        raise McpInvalidParamsError(
-            f"no_matching_connector for product {target.product!r}: {exc}"
-        ) from exc
-    except AmbiguousConnectorResolution as exc:
-        raise McpInvalidParamsError(
-            f"ambiguous_connector for product {target.product!r}: {exc}"
-        ) from exc
+    except Exception as exc:
+        failure = await refresh_failure(exc, target=target, operator=operator)
+        if failure is None:
+            raise
+        text = f"{failure.error}: {failure.message}"
+        if failure.status_code == 403:
+            raise McpPermissionDeniedError(text, data=failure.detail()) from exc
+        if failure.status_code >= 500:
+            raise McpInternalError(text, data=failure.detail()) from exc
+        raise McpInvalidParamsError(text, data=failure.detail()) from exc
 
     return {
         "target": target.name,

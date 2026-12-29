@@ -55,6 +55,50 @@ type GroupsResponse struct {
 	NextCursor    *string        `json:"next_cursor"`
 	RawOperations *RawOperations `json:"raw_operations,omitempty"`
 	Note          string         `json:"note,omitempty"`
+	AgentGuide    *AgentGuide    `json:"agent_guide,omitempty"`
+}
+
+// AgentGuide holds the how-to guides that ship with the connector. The
+// backplane sends it on the first page only.
+type AgentGuide struct {
+	URI string `json:"uri"`
+	// Guides is a pointer so --json keeps the difference between "no
+	// field" (the guides could not be read) and a list.
+	Guides     *[]ConnectorGuide `json:"guides,omitempty"`
+	GuidesMore int               `json:"guides_more,omitempty"`
+	Error      string            `json:"error,omitempty"`
+}
+
+// ConnectorGuide is one guide. Body is null when it is too long for the
+// listing.
+type ConnectorGuide struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	WhenToUse string `json:"when_to_use"`
+	AppliesTo []struct {
+		Connector string `json:"connector"`
+		Versions  string `json:"versions"`
+	} `json:"applies_to"`
+	Body *string `json:"body"`
+}
+
+// printAgentGuide prints one line per guide; the text is in --json.
+func printAgentGuide(w io.Writer, guide *AgentGuide) {
+	if guide == nil {
+		return
+	}
+	if guide.Error != "" {
+		fmt.Fprintf(w, "note: %s\n", output.SafeText(guide.Error))
+	}
+	if guide.Guides == nil {
+		return
+	}
+	for _, g := range *guide.Guides {
+		fmt.Fprintf(w, "guide: %s — %s (text: --json)\n", output.SafeText(g.Title), output.SafeText(g.WhenToUse))
+	}
+	if guide.GuidesMore > 0 {
+		fmt.Fprintf(w, "guides not shown: %d\n", guide.GuidesMore)
+	}
 }
 
 // groupsQuery holds the optional query parameters of the groups call.
@@ -199,6 +243,7 @@ func getGroups(ctx context.Context, client operationsAPI, connectorID string, qu
 // when_to_use is truncated to 80 chars; full text comes back via
 // --json.
 func printGroupsTable(w io.Writer, r *GroupsResponse) {
+	defer printAgentGuide(w, r.AgentGuide)
 	defer printRawNote(w, r.RawOperations)
 	if r.Note != "" {
 		defer fmt.Fprintf(w, "note: %s\n", output.SafeText(r.Note))

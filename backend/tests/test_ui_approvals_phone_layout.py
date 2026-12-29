@@ -339,8 +339,9 @@ def test_history_rows_stack_and_wrap_on_a_phone() -> None:
     assert "[overflow-wrap:anywhere] sm:truncate" in body
     # The Review button fills the row on a phone and is large.
     assert "btn btn-md w-full shrink-0 sm:btn-sm sm:w-auto" in body
-    # The six status tabs may wrap to a second line instead of pushing the page sideways.
-    assert 'class="tabs tabs-boxed w-fit max-w-full"' in body
+    # The status filters of the history may wrap instead of pushing the page sideways.
+    history = _get_list("/ui/approvals/list?tab=all", AsyncMock(return_value=operator))
+    assert 'role="tablist" class="flex flex-wrap gap-1"' in history
 
 
 def _modal_body(rid: uuid.UUID) -> str:

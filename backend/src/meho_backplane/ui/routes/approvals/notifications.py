@@ -65,7 +65,7 @@ async def _page(
         request,
         "approvals/notifications.html",
         {
-            "active_surface": "approvals",
+            "active_surface": "approval-channels",
             "csrf_token": csrf_token,
             "channels": [
                 {"id": item.id, "label": item.label, "provider": _PROVIDER_NAMES[item.provider]}

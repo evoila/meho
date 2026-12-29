@@ -3953,8 +3953,7 @@ completed result is persisted on the run so it survives a dropped
 response.</p>
 <p>An agent on MCP gets the same mode from the <code>call_operation</code> tool. Pass
 <code>async: true</code> and you get <code>status="pending"</code> and a <code>run_id</code> at once. Then
-call <code>call_operation</code> again with the same <code>connector_id</code>, <code>op_id</code> and that
-<code>run_id</code> to check it. While it runs you see <code>running</code> and the start time;
+call the <code>check_operation_run</code> tool with that <code>run_id</code> to check it. While it runs you see <code>running</code> and the start time;
 when it is done you get the normal result.</p>
 <p>A check can also wait. Add <code>wait_seconds</code> (up to 50) to the check, or
 <code>?wait_seconds=N</code> to <code>GET /api/v1/operations/runs/{handle}</code>. MEHO then

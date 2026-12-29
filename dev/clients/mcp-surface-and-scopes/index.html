@@ -1907,15 +1907,15 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#the-default-working-surface-26-tools" class="md-nav__link">
+  <a href="#the-default-working-surface-27-tools" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The default working surface (26 tools)
+        The default working surface (27 tools)
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="The default working surface (26 tools)">
+    <nav class="md-nav" aria-label="The default working surface (27 tools)">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -3563,15 +3563,15 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#the-default-working-surface-26-tools" class="md-nav__link">
+  <a href="#the-default-working-surface-27-tools" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The default working surface (26 tools)
+        The default working surface (27 tools)
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="The default working surface (26 tools)">
+    <nav class="md-nav" aria-label="The default working surface (27 tools)">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -3726,8 +3726,8 @@ path at all.</p>
 <p>This page explains the three tiers, how a client opts into the operator
 planes, and why an agent can never approve its own work. It is the same
 model whichever client you wired in <a href="../">Connect clients</a>.</p>
-<h2 id="the-default-working-surface-26-tools">The default working surface (26 tools)<a class="headerlink" href="#the-default-working-surface-26-tools" title="Permanent link">&para;</a></h2>
-<p>Every session lists the <strong>26-tool working surface</strong> with no elevation —
+<h2 id="the-default-working-surface-27-tools">The default working surface (27 tools)<a class="headerlink" href="#the-default-working-surface-27-tools" title="Permanent link">&para;</a></h2>
+<p>Every session lists the <strong>27-tool working surface</strong> with no elevation —
 enough to discover connectors, run governed operations, page large
 results, and coordinate with other operators. The tools group into ten
 families:</p>
@@ -3753,7 +3753,7 @@ families:</p>
 </tr>
 <tr>
 <td><strong>Execution</strong></td>
-<td><code>call_operation</code>, <code>preview_operation</code></td>
+<td><code>call_operation</code>, <code>check_operation_run</code>, <code>preview_operation</code></td>
 </tr>
 <tr>
 <td><strong>Result handles</strong></td>
@@ -3781,13 +3781,13 @@ families:</p>
 </tr>
 </tbody>
 </table>
-<p>Four of the 26 — the grounded-documentation add-on tools <code>ask_docs</code>,
+<p>Four of the 27 — the grounded-documentation add-on tools <code>ask_docs</code>,
 <code>search_docs</code>, <code>read_docs</code>, and <code>list_doc_collections</code> — appear only when the tenant
 has provisioned the <code>meho-docs</code> capability. A session without that
-capability lists the other 22.</p>
+capability lists the other 23.</p>
 <p>One more working-surface tool, <code>meho_automation_list</code>, is listed only
 while an automation add-on is paired with MEHO and healthy. It is not
-one of the 26.</p>
+one of the 27.</p>
 <p>The working surface is the same across every connector. An agent picks a
 connector, lists its operation groups, searches for the operation it
 needs, previews it, and calls it — the vendor's own identifiers stay in
@@ -3801,12 +3801,13 @@ the operation id, never in a tool name.</p>
 <li><code>search_operations</code> — find the operation, optionally scoped to a
    group.</li>
 <li><code>preview_operation</code> / <code>call_operation</code> — preview, then run against a
-   target.</li>
+   target. For a long call, send <code>async: true</code> and read the run with
+   <code>check_operation_run</code>.</li>
 <li><code>result_query</code> — page a large, set-shaped result back from its
    handle.</li>
 </ol>
 <h2 id="a-smaller-tool-list-for-small-models-tool-profiles">A smaller tool list for small models (tool profiles)<a class="headerlink" href="#a-smaller-tool-list-for-small-models-tool-profiles" title="Permanent link">&para;</a></h2>
-<p>A small model has a small context window. The 26 tools use a large part
+<p>A small model has a small context window. The 27 tools use a large part
 of it before the user asks anything. So a client can ask for a
 <strong>tool profile</strong>: add <code>?profile=&lt;name&gt;</code> to the MEHO MCP URL.</p>
 <table>
@@ -3821,12 +3822,12 @@ of it before the user asks anything. So a client can ask for a
 <tr>
 <td><code>investigate</code></td>
 <td>Find and read: connectors, targets, operations, results, knowledge and memory.</td>
-<td><code>meho_status</code>, <code>meho_connector_list</code>, <code>list_targets</code>, <code>list_operation_groups</code>, <code>search_operations</code>, <code>call_operation</code>, <code>result_query</code>, <code>search_knowledge</code>, <code>search_memory</code></td>
+<td><code>meho_status</code>, <code>meho_connector_list</code>, <code>list_targets</code>, <code>list_operation_groups</code>, <code>search_operations</code>, <code>call_operation</code>, <code>check_operation_run</code>, <code>result_query</code>, <code>search_knowledge</code>, <code>search_memory</code></td>
 </tr>
 <tr>
 <td><code>operate</code></td>
 <td>Everything in <code>investigate</code>, plus preview a change and tell other agents about it.</td>
-<td>the 9 above, plus <code>preview_operation</code>, <code>meho_broadcast_recent</code>, <code>meho_broadcast_announce</code>, <code>meho_broadcast_watch</code></td>
+<td>the 10 above, plus <code>preview_operation</code>, <code>meho_broadcast_recent</code>, <code>meho_broadcast_announce</code>, <code>meho_broadcast_watch</code></td>
 </tr>
 </tbody>
 </table>
@@ -3932,7 +3933,7 @@ in it, so the login still lasts between uses.</p>
 <strong>optional</strong> client scope first. If it does not, Keycloak refuses the
 whole login with <code>invalid_scope</code> and issues no token — it does not drop
 the scope silently. Leave the scope off entirely and the session stays on
-the 26-tool working surface, which is the right default for almost every
+the 27-tool working surface, which is the right default for almost every
 agent.</p>
 <h2 id="which-tenant-a-session-works-in">Which tenant a session works in<a class="headerlink" href="#which-tenant-a-session-works-in" title="Permanent link">&para;</a></h2>
 <p>One login can belong to several tenants. MEHO works in one tenant per

@@ -57,7 +57,7 @@ from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
-from meho_backplane.ui.routes.sensors.views import project_sensor_to_row
+from meho_backplane.ui.routes.checks.views import project_sensor_to_row
 from meho_backplane.ui.templating import get_templates
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -825,8 +825,16 @@ async def test_sensors_page_row_shows_target_version_and_warning() -> None:
 
     html = (
         get_templates()
-        .env.get_template("sensors/_table_rows.html")
-        .render(rows=[rows["bad"], rows["good"]], now_utc=datetime.now(UTC))
+        .env.get_template("checks/_sensors.html")
+        .render(
+            rows=[r | {"state": "ok", "state_badge": "", "dashboards": []} for r in rows.values()],
+            first=1,
+            found=2,
+            total=2,
+            pages=1,
+            sensors_truncated=False,
+            refresh_url="/ui/checks",
+        )
     )
     assert "old-appliance" in html
     assert f"{_PRODUCT} 9.0.2" in html

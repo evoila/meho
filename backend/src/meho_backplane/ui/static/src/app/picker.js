@@ -5,7 +5,8 @@
 // the records of that kind (GET /ui/pickers/<kind>). templates/_picker.html writes
 // the attributes:
 //
-//   data-picker            targets, operations, connectors, agents or principals
+//   data-picker            targets, operations, connectors, agents, principals,
+//                          sensors, dashboards or timezones
 //   data-picker-writes     "name", or "id": the form sends the id, the field shows the name
 //   data-picker-connector  the form field with the connector whose operations are offered
 //   data-picker-off        "true" while the field offers nothing

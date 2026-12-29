@@ -4604,14 +4604,23 @@ type BodyUiPolicyClassifyRequestUiPolicyClassifyRequestPost struct {
 // BodyUiSchedulerCreateSubmitUiSchedulerCreatePost defines model for Body_ui_scheduler_create_submit_ui_scheduler_create_post.
 type BodyUiSchedulerCreateSubmitUiSchedulerCreatePost struct {
 	AgentDefinitionId *string `json:"agent_definition_id,omitempty"`
-	CheckSourceRef    *string `json:"check_source_ref"`
-	CronExpr          *string `json:"cron_expr"`
-	EventFilter       *string `json:"event_filter"`
-	FireAt            *string `json:"fire_at"`
+	At                *string `json:"at,omitempty"`
+	CronExpr          *string `json:"cron_expr,omitempty"`
+	DashboardRef      *string `json:"dashboard_ref,omitempty"`
+	EventFilter       *string `json:"event_filter,omitempty"`
+	EveryHours        *string `json:"every_hours,omitempty"`
+	EveryMinutes      *string `json:"every_minutes,omitempty"`
+	FireAt            *string `json:"fire_at,omitempty"`
+	FireAtLocal       *string `json:"fire_at_local,omitempty"`
 	InFlightPolicy    *string `json:"in_flight_policy,omitempty"`
-	Inputs            *string `json:"inputs"`
+	Inputs            *string `json:"inputs,omitempty"`
 	Kind              *string `json:"kind,omitempty"`
+	Minute            *string `json:"minute,omitempty"`
+	MonthDay          *string `json:"month_day,omitempty"`
 	OnlyWorsening     *bool   `json:"only_worsening,omitempty"`
+	Prompt            *string `json:"prompt,omitempty"`
+	Repeat            *string `json:"repeat,omitempty"`
+	SensorRef         *string `json:"sensor_ref,omitempty"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
 	//
@@ -4641,12 +4650,19 @@ type BodyUiSchedulerCreateSubmitUiSchedulerCreatePost struct {
 	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
 	StartOn    *string           `json:"start_on,omitempty"`
 	Timezone   *string           `json:"timezone,omitempty"`
-	WorkRef    *string           `json:"work_ref"`
+	Weekday    *[]string         `json:"weekday"`
+	WorkRef    *string           `json:"work_ref,omitempty"`
 }
 
 // BodyUiSchedulerValidateCronUiSchedulerValidateCronPost defines model for Body_ui_scheduler_validate_cron_ui_scheduler_validate_cron_post.
 type BodyUiSchedulerValidateCronUiSchedulerValidateCronPost struct {
-	CronExpr *string `json:"cron_expr,omitempty"`
+	At           *string `json:"at,omitempty"`
+	CronExpr     *string `json:"cron_expr,omitempty"`
+	EveryHours   *string `json:"every_hours,omitempty"`
+	EveryMinutes *string `json:"every_minutes,omitempty"`
+	Minute       *string `json:"minute,omitempty"`
+	MonthDay     *string `json:"month_day,omitempty"`
+	Repeat       *string `json:"repeat,omitempty"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
 	//
@@ -4675,6 +4691,7 @@ type BodyUiSchedulerValidateCronUiSchedulerValidateCronPost struct {
 	// a switch.
 	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
 	Timezone   *string           `json:"timezone,omitempty"`
+	Weekday    *[]string         `json:"weekday"`
 }
 
 // BodyUnblockPersonUiBlockedPeopleUnblockPost defines model for Body_unblock_person_ui_blocked_people_unblock_post.
@@ -17331,6 +17348,17 @@ type UiBroadcastStreamUiBroadcastStreamGetParams struct {
 	Since *string `form:"since,omitempty" json:"since,omitempty"`
 }
 
+// UiChecksListUiChecksGetParams defines parameters for UiChecksListUiChecksGet.
+type UiChecksListUiChecksGetParams struct {
+	Q           *string `form:"q,omitempty" json:"q,omitempty"`
+	State       *string `form:"state,omitempty" json:"state,omitempty"`
+	Status      *string `form:"status,omitempty" json:"status,omitempty"`
+	CadenceKind *string `form:"cadence_kind,omitempty" json:"cadence_kind,omitempty"`
+	Composed    *string `form:"composed,omitempty" json:"composed,omitempty"`
+	Dashboards  *string `form:"dashboards,omitempty" json:"dashboards,omitempty"`
+	Page        *int    `form:"page,omitempty" json:"page,omitempty"`
+}
+
 // UiConnectorsListUiConnectorsGetParams defines parameters for UiConnectorsListUiConnectorsGet.
 type UiConnectorsListUiConnectorsGetParams struct {
 	Sort    *MehoBackplaneUiRoutesConnectorsListViewSortColumn `form:"sort,omitempty" json:"sort,omitempty"`
@@ -17603,6 +17631,7 @@ type UiSchedulerListUiSchedulerGetParams struct {
 	Kind    *KindFilterValue   `form:"kind,omitempty" json:"kind,omitempty"`
 	Status  *StatusFilterValue `form:"status,omitempty" json:"status,omitempty"`
 	WorkRef *string            `form:"work_ref,omitempty" json:"work_ref,omitempty"`
+	Offset  *int               `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // UiSensorsListUiSensorsGetParams defines parameters for UiSensorsListUiSensorsGet.
@@ -22760,7 +22789,7 @@ type ClientInterface interface {
 	UiBroadcastStreamUiBroadcastStreamGet(ctx context.Context, params *UiBroadcastStreamUiBroadcastStreamGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiChecksListUiChecksGet request
-	UiChecksListUiChecksGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiChecksListUiChecksGet(ctx context.Context, params *UiChecksListUiChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ChecksDetailUiChecksDashboardIdGet request
 	ChecksDetailUiChecksDashboardIdGet(ctx context.Context, dashboardId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -29199,8 +29228,8 @@ func (c *Client) UiBroadcastStreamUiBroadcastStreamGet(ctx context.Context, para
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiChecksListUiChecksGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiChecksListUiChecksGetRequest(c.Server)
+func (c *Client) UiChecksListUiChecksGet(ctx context.Context, params *UiChecksListUiChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiChecksListUiChecksGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -54185,7 +54214,7 @@ func NewUiBroadcastStreamUiBroadcastStreamGetRequest(server string, params *UiBr
 }
 
 // NewUiChecksListUiChecksGetRequest generates requests for UiChecksListUiChecksGet
-func NewUiChecksListUiChecksGetRequest(server string) (*http.Request, error) {
+func NewUiChecksListUiChecksGetRequest(server string, params *UiChecksListUiChecksGetParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -54201,6 +54230,124 @@ func NewUiChecksListUiChecksGetRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "q", runtime.ParamLocationQuery, *params.Q); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.State != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "state", runtime.ParamLocationQuery, *params.State); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "status", runtime.ParamLocationQuery, *params.Status); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.CadenceKind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cadence_kind", runtime.ParamLocationQuery, *params.CadenceKind); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Composed != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "composed", runtime.ParamLocationQuery, *params.Composed); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Dashboards != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "dashboards", runtime.ParamLocationQuery, *params.Dashboards); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Page != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "page", runtime.ParamLocationQuery, *params.Page); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -61471,6 +61618,22 @@ func NewUiSchedulerListUiSchedulerGetRequestWithBody(server string, params *UiSc
 
 		}
 
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -65667,7 +65830,7 @@ type ClientWithResponsesInterface interface {
 	UiBroadcastStreamUiBroadcastStreamGetWithResponse(ctx context.Context, params *UiBroadcastStreamUiBroadcastStreamGetParams, reqEditors ...RequestEditorFn) (*UiBroadcastStreamUiBroadcastStreamGetResponse, error)
 
 	// UiChecksListUiChecksGetWithResponse request
-	UiChecksListUiChecksGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiChecksListUiChecksGetResponse, error)
+	UiChecksListUiChecksGetWithResponse(ctx context.Context, params *UiChecksListUiChecksGetParams, reqEditors ...RequestEditorFn) (*UiChecksListUiChecksGetResponse, error)
 
 	// ChecksDetailUiChecksDashboardIdGetWithResponse request
 	ChecksDetailUiChecksDashboardIdGetWithResponse(ctx context.Context, dashboardId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ChecksDetailUiChecksDashboardIdGetResponse, error)
@@ -74254,6 +74417,7 @@ func (r UiBroadcastStreamUiBroadcastStreamGetResponse) StatusCode() int {
 type UiChecksListUiChecksGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -82761,8 +82925,8 @@ func (c *ClientWithResponses) UiBroadcastStreamUiBroadcastStreamGetWithResponse(
 }
 
 // UiChecksListUiChecksGetWithResponse request returning *UiChecksListUiChecksGetResponse
-func (c *ClientWithResponses) UiChecksListUiChecksGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiChecksListUiChecksGetResponse, error) {
-	rsp, err := c.UiChecksListUiChecksGet(ctx, reqEditors...)
+func (c *ClientWithResponses) UiChecksListUiChecksGetWithResponse(ctx context.Context, params *UiChecksListUiChecksGetParams, reqEditors ...RequestEditorFn) (*UiChecksListUiChecksGetResponse, error) {
+	rsp, err := c.UiChecksListUiChecksGet(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -95925,6 +96089,16 @@ func ParseUiChecksListUiChecksGetResponse(rsp *http.Response) (*UiChecksListUiCh
 	response := &UiChecksListUiChecksGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
 	}
 
 	return response, nil

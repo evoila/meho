@@ -220,10 +220,10 @@ def test_every_menu_page_of_the_real_console_passes(
     assert _failed(out) == []
     opened = re.findall(r"^\[ok\] (/ui/\S*)$", out, re.MULTILINE)
     assert set(opened) >= smoke.CORE
-    # Every page: the ones in the menu, the ones in the tabs, the one for an Admin only.
+    # Every page: the ones in the menu, the tabs, the views, the one for an Admin only.
     # Not the guide: this install is empty, so ``/ui/`` leads to the settings file and
     # no page shows the tabs of Home.
-    every = {page.href for workspace in WORKSPACES for page in workspace.pages}
+    every = {page.href for workspace in WORKSPACES for page in workspace.all_pages}
     assert sorted(opened) == sorted(every - {"/ui/get-started"})
 
 

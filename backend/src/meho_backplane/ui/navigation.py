@@ -50,6 +50,15 @@ class NavPage:
     lowest: MenuRole = MenuRole.OPERATOR
     #: Do not show the tab to a person below *lowest*.
     hidden_below: bool = False
+    #: More pages under the same tab. ``_page_views.html`` links them on the page.
+    views: tuple[NavPage, ...] = ()
+    #: What the page is called in that row, when the tab has a wider name.
+    view_label: str = ""
+
+    @property
+    def all_views(self) -> tuple[NavPage, ...]:
+        """The page itself, then its other views."""
+        return (self, *self.views)
 
 
 @dataclass(frozen=True)
@@ -67,12 +76,23 @@ class Workspace:
         """The tabs that a person with *role* sees."""
         return tuple(p for p in self.pages if role >= p.lowest or not p.hidden_below)
 
+    @property
+    def all_pages(self) -> tuple[NavPage, ...]:
+        """Every page of the workspace, with the views that share a tab."""
+        return tuple(view for page in self.pages for view in page.all_views)
+
+    def tab_of(self, active_surface: str) -> NavPage | None:
+        """The tab that holds the page with this key."""
+        return next(
+            (p for p in self.pages if any(v.key == active_surface for v in p.all_views)), None
+        )
+
     def landing(self, role: MenuRole) -> NavPage:
         """The page the menu link opens: the first one that *role* may open.
 
         With none, the first page. It says which role it needs.
         """
-        return next((p for p in self.pages if role >= p.lowest), self.pages[0])
+        return next((p for p in self.all_pages if role >= p.lowest), self.pages[0])
 
 
 _READER, _ADMIN = MenuRole.READER, MenuRole.ADMIN
@@ -95,7 +115,6 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
             NavPage("audit", "/ui/audit", "Audit timeline"),
             NavPage("broadcast", "/ui/broadcast", "Live broadcast"),
             NavPage("operations", "/ui/operations", "Run operation"),
-            NavPage("runbooks", "/ui/runbooks", "Runbooks"),
         ),
     ),
     Workspace(
@@ -120,29 +139,29 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
             NavPage("connectors", "/ui/connectors", "Targets"),
             NavPage("topology", "/ui/topology/estate", "Topology"),
             NavPage("connectors-registry", "/ui/connectors/registry", "Connectors"),
-        ),
-    ),
-    Workspace(
-        "monitoring",
-        "Monitoring",
-        "activity",
-        (
-            NavPage("checks", "/ui/checks", "Checks"),
-            NavPage("sensors", "/ui/sensors", "Sensors"),
             NavPage("runners", "/ui/runners", "Runners"),
         ),
     ),
     Workspace(
-        "agents",
-        "Agents",
-        "bot",
+        "automation",
+        "Automation",
+        "activity",
         (
-            NavPage("agents", "/ui/agents", "Agents"),
-            NavPage("scheduler", "/ui/scheduler", "Scheduler"),
-            NavPage("event-source", "/ui/event-sources", "Event Sources"),
-            NavPage("automation", "/ui/automation", "Automation", _READER),
+            NavPage("checks", "/ui/checks", "Health & Sensors"),
+            NavPage("runbooks", "/ui/runbooks", "Runbooks"),
+            NavPage(
+                "scheduler",
+                "/ui/scheduler",
+                "Schedules & Triggers",
+                view_label="Schedules",
+                views=(
+                    NavPage("event-source", "/ui/event-sources", "Event sources"),
+                    NavPage("automation", "/ui/automation", "Automation add-on", _READER),
+                ),
+            ),
         ),
     ),
+    Workspace("agents", "Agents", "bot", (NavPage("agents", "/ui/agents", "Agents"),)),
     Workspace(
         "knowledge",
         "Knowledge",
@@ -175,4 +194,4 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
 
 def workspace_of(active_surface: str) -> Workspace | None:
     """The workspace of a page; ``None`` for a page in none, like the account page."""
-    return next((w for w in WORKSPACES if any(p.key == active_surface for p in w.pages)), None)
+    return next((w for w in WORKSPACES if w.tab_of(active_surface) is not None), None)

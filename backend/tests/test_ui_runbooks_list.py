@@ -826,8 +826,8 @@ def test_cross_tenant_detail_admin_404() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_runbooks_page_marks_its_tab_next_to_operations() -> None:
-    """Runbooks and Run operation are tabs of one workspace."""
+def test_the_runbooks_page_marks_its_tab_in_the_automation_workspace() -> None:
+    """Health, Runbooks and Schedules are the tabs of one workspace."""
     _seed_tenant(_TENANT_A, "tenant-a")
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
@@ -837,4 +837,5 @@ def test_the_runbooks_page_marks_its_tab_next_to_operations() -> None:
     assert response.status_code == 200, response.text
     body = response.text
     assert '<a href="/ui/runbooks" aria-current="page">Runbooks</a>' in body
-    assert '<a href="/ui/operations">Run operation</a>' in body
+    assert '<a href="/ui/checks">Health &amp; Sensors</a>' in body
+    assert '<a href="/ui/scheduler">Schedules &amp; Triggers</a>' in body

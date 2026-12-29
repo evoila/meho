@@ -186,7 +186,7 @@ def test_every_poll_without_an_action_inside_it_turns_the_bar_off() -> None:
             continue
         checked += 1
         assert _OPT_OUT in element, f"{name}: a polling element with no opt-out"
-    assert checked >= 9, "the scan stopped finding the polling elements"
+    assert checked >= 8, "the scan stopped finding the polling elements"
 
 
 @pytest.mark.parametrize("name", sorted(_KEEPS_THE_BAR))

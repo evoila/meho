@@ -2,135 +2,87 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Scheduler table-rows fragment (Task #1826).
-
-  Rendered in two contexts:
-    * As a partial ``{% include %}``d by ``list.html`` on the initial
-      full-page render.
-    * As a standalone fragment ``GET /ui/scheduler`` returns when the
-      ``HX-Request`` header is set (filter change). HTMX outerHTML-swaps
-      it into the existing ``#scheduler-table-body`` element.
-
-  The ``Next fire`` / ``Last fired`` columns render relative strings
-  ("in 2 h", "3 h ago") with a tooltip carrying the full ISO timestamp.
-  Pure server-side via the ``_rel`` macro below; no JS, no client date
-  library. A null ``next_fire_at`` (terminal trigger) / ``last_fired_at``
-  (never fired) renders an em-dash.
+  The schedules and triggers of one page, with the pager. Part of ``list.html``,
+  and the answer to htmx when a filter changes: it replaces ``#scheduler-list``.
 -#}
-
-{% from "_components.html" import badge %}
-{% macro _rel(ts) -%}
-  {#- Relative-time renderer for both past ("X ago") and future ("in X")
-      instants. The scheduler's ``next_fire_at`` is a future instant; its
-      ``last_fired_at`` is a past one. Inputs are tz-aware UTC datetimes
-      (coerced in the view projection); the tooltip carries the exact ISO
-      timestamp for operators needing precision. -#}
-  {%- set delta = (now_utc - ts).total_seconds() | int -%}
-  {%- if delta >= 0 -%}
-    {%- set ago = delta -%}
-    {%- if ago < 60 -%}just now
-    {%- elif ago < 3600 -%}{{ (ago // 60) }} min ago
-    {%- elif ago < 86400 -%}{{ (ago // 3600) }} h ago
-    {%- elif ago < 604800 -%}{{ (ago // 86400) }} d ago
-    {%- else -%}{{ ts.strftime("%Y-%m-%d") }}
-    {%- endif -%}
-  {%- else -%}
-    {%- set ahead = -delta -%}
-    {%- if ahead < 60 -%}in {{ ahead }} s
-    {%- elif ahead < 3600 -%}in {{ (ahead // 60) }} min
-    {%- elif ahead < 86400 -%}in {{ (ahead // 3600) }} h
-    {%- elif ahead < 604800 -%}in {{ (ahead // 86400) }} d
-    {%- else -%}{{ ts.strftime("%Y-%m-%d") }}
-    {%- endif -%}
-  {%- endif -%}
-{%- endmacro %}
-<tbody id="scheduler-table-body">
-  {% if rows %}
-    {% for row in rows %}
-      <tr data-trigger-id="{{ row.id }}">
-        <td>
-          {{ badge(row.kind, variant="quiet") }}
-        </td>
-        <td>
-          <span class="badge {{ row.status_badge }} badge-sm">{{ row.status }}</span>
-          {# Skip-state signal (#2327): a silently-skipping 'active' trigger
-             gets a warning badge here so the row no longer reads as healthy
-             at a glance. Tooltip carries the machine-tag cause. #}
-          {% if row.skip_count and row.skip_count > 0 %}
-            <span
-              class="badge badge-warning badge-sm"
-              title="Skipped {{ row.skip_count }} consecutive tick(s){% if row.last_skip_reason %}: {{ row.last_skip_reason }}{% endif %}"
-            >⚠ {{ row.skip_count }}</span>
-          {% endif %}
-        </td>
-        <td class="font-mono text-xs">
-          {{ row.schedule_summary }}
-          {% if row.kind == "cron" %}
-            <span class="text-subtle">· {{ row.timezone }}</span>
-          {% endif %}
-        </td>
-        <td>
-          {% if row.next_fire_at %}
-            <span class="text-xs" title="{{ row.next_fire_at.isoformat() }}">{{ _rel(row.next_fire_at) }}</span>
-          {% else %}
-            <span class="text-subtle">—</span>
-          {% endif %}
-        </td>
-        <td>
-          {% if row.last_fired_at %}
-            <span class="text-xs" title="{{ row.last_fired_at.isoformat() }}">{{ _rel(row.last_fired_at) }}</span>
-          {% else %}
-            <span class="text-subtle">—</span>
-          {% endif %}
-        </td>
-        <td class="text-xs">{{ row.agent_name }}</td>
-        <td>
-          {% if row.work_ref %}
-            {{ badge(row.work_ref, variant="outline", size="xs", class="font-mono") }}
-          {% else %}
-            <span class="text-subtle">—</span>
-          {% endif %}
-        </td>
-        <td class="flex items-center gap-1">
-          <a
-            href="/ui/scheduler/{{ row.id }}"
-            class="btn btn-ghost btn-xs"
-            aria-label="View trigger {{ row.id }}"
-          >
-            View
-          </a>
-          {# Per-row cancel -- tenant_admin only, and only on a
-             non-terminal trigger (active / paused). The cancel route
-             re-checks the role server-side; the confirm dialog spells
-             out the irreversibility. #}
-          {% if is_tenant_admin and row.status in ("active", "paused") %}
-            <button
-              type="button"
-              class="btn btn-ghost btn-xs text-error"
-              hx-get="/ui/scheduler/{{ row.id }}/cancel"
-              hx-target="#scheduler-modal-container"
-              hx-swap="innerHTML"
-              aria-label="Cancel trigger {{ row.id }}"
-            >
-              Cancel
-            </button>
-          {% endif %}
-        </td>
-      </tr>
-    {% endfor %}
+{% from "_components.html" import badge, button %}
+{% from "_ui_kit.html" import empty_state, notice, timestamp %}
+<div id="scheduler-list" class="space-y-3">
+  {% if work_ref_error %}
+    <div data-work-ref-refused>{{ notice(work_ref_error, tone="error") }}</div>
+  {% elif not rows %}
+    <div class="rounded-box border border-base-content/10 bg-base-100">
+      {% if kind_filter or status_filter or work_ref_filter or offset %}
+        {{ empty_state("No trigger matches", body="Change the filters to see more.") }}
+      {% else %}
+        {{ empty_state("No schedule or trigger yet", body="An Admin can start an agent at a time, or when a sensor changes.") }}
+      {% endif %}
+    </div>
   {% else %}
-    {% if work_ref_error %}
-      <tr>
-        <td colspan="8" class="py-6">
-          <div role="alert" class="alert alert-error text-sm" data-work-ref-refused>{{ work_ref_error }}</div>
-        </td>
-      </tr>
-    {% else %}
-      <tr>
-        <td colspan="8" class="text-center text-sm text-subtle py-6">
-          No scheduled triggers match the current filter.
-        </td>
-      </tr>
+    <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+      <table class="table table-sm" aria-label="Schedules and triggers">
+        <thead>
+          <tr>
+            <th scope="col" class="w-[30%]">Starts</th>
+            <th scope="col">Agent</th>
+            <th scope="col">Status</th>
+            <th scope="col">Next run</th>
+            <th scope="col">Last run</th>
+            <th scope="col"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr data-trigger-id="{{ row.id }}">
+              <td>
+                <a href="/ui/scheduler/{{ row.id }}" class="link link-hover wrap-anywhere font-medium">{{ row.schedule_words }}</a>
+                {% if row.cron_expr %}
+                  <div class="text-xs text-subtle"><code class="font-mono">{{ row.cron_expr }}</code> &middot; {{ row.timezone }}</div>
+                {% endif %}
+                {% if row.work_ref %}
+                  <div class="wrap-anywhere font-mono text-xs text-subtle">{{ row.work_ref }}</div>
+                {% endif %}
+              </td>
+              <td class="wrap-anywhere">{{ row.agent_name }}</td>
+              <td>
+                <span class="badge {{ row.status_badge }} badge-sm">{{ row.status }}</span>
+                {# An active trigger that MEHO skips each time is not healthy (#2327). #}
+                {% if row.skip_count and row.skip_count > 0 %}
+                  <div class="mt-1">{{ badge("skipped " ~ row.skip_count ~ "x", variant="warning", title=row.last_skip_reason or "unknown reason") }}</div>
+                {% endif %}
+              </td>
+              <td>{{ timestamp(row.next_fire_at, class="whitespace-nowrap") }}</td>
+              <td>{{ timestamp(row.last_fired_at, relative=true, class="whitespace-nowrap") }}</td>
+              <td>
+                <div class="flex justify-end gap-1">
+                  {{ button("View", variant="quiet", size="xs", href="/ui/scheduler/" ~ row.id) }}
+                  {% if is_tenant_admin and row.status in ("active", "paused") %}
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-xs text-error"
+                      hx-get="/ui/scheduler/{{ row.id }}/cancel"
+                      hx-target="#scheduler-modal-container"
+                      hx-swap="innerHTML"
+                      aria-label="Cancel trigger: {{ row.schedule_words }}, {{ row.agent_name }}"
+                    >
+                      Cancel
+                    </button>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if prev_url or has_more %}
+      <nav class="flex items-center justify-between text-sm" aria-label="Pagination">
+        <span class="text-muted">Showing {{ offset + 1 }}–{{ offset + rows | length }}{% if has_more %}, older ones follow{% if not next_url %}: use a filter to see them{% endif %}{% endif %}</span>
+        <span class="flex gap-2">
+          {% if prev_url %}{{ button("Previous", variant="default", href=prev_url) }}{% endif %}
+          {% if next_url %}{{ button("Next", variant="default", href=next_url) }}{% endif %}
+        </span>
+      </nav>
     {% endif %}
   {% endif %}
-</tbody>
+</div>

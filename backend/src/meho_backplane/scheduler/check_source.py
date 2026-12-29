@@ -27,7 +27,6 @@ from meho_backplane.scheduler.schemas import CheckSource
 __all__ = [
     "CheckSourceNotFoundError",
     "describe_check_source_filter",
-    "list_check_source_choices",
     "resolve_check_source_filter",
 ]
 
@@ -67,20 +66,6 @@ async def resolve_check_source_filter(
     if source.only_worsening:
         event_filter["worsening"] = True
     return event_filter
-
-
-async def list_check_source_choices(
-    session: AsyncSession,
-    tenant_id: uuid.UUID,
-) -> dict[str, list[dict[str, str]]]:
-    """Return the tenant's Sensors and Dashboards (id, name) for a picker."""
-    choices: dict[str, list[dict[str, str]]] = {}
-    for kind, model in _MODELS.items():
-        rows = await session.execute(
-            select(model.id, model.name).where(model.tenant_id == tenant_id).order_by(model.name)
-        )
-        choices[kind] = [{"id": str(row.id), "name": row.name} for row in rows]
-    return choices
 
 
 async def describe_check_source_filter(

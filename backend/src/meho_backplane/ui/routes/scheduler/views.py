@@ -28,17 +28,20 @@ connectors list view applies (#873).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
 from enum import StrEnum
 from typing import Final
 
 from meho_backplane.db.timestamps import as_utc
 from meho_backplane.scheduler.schemas import ScheduledTriggerRead
+from meho_backplane.ui.formatters import format_utc
+from meho_backplane.ui.routes.scheduler.cadence import describe_cron
 
 __all__ = [
+    "KIND_LABELS",
     "KindFilterValue",
     "StatusFilterValue",
     "project_trigger_to_view",
+    "schedule_words",
     "status_badge_class",
 ]
 
@@ -83,30 +86,37 @@ _STATUS_BADGE: Final[dict[str, str]] = {
 }
 
 
+#: The filter value -> what the page calls it.
+KIND_LABELS: Final[dict[str, str]] = {
+    KindFilterValue.CRON.value: "On a schedule",
+    KindFilterValue.ONE_OFF.value: "Once",
+    KindFilterValue.EVENT.value: "On an event",
+}
+
+
 def status_badge_class(status_value: str) -> str:
     """Return the DaisyUI badge modifier class for a trigger status."""
     return _STATUS_BADGE.get(status_value, "badge-ghost")
 
 
-def _schedule_summary(trigger: ScheduledTriggerRead) -> str:
-    """Render the one-line human schedule summary for the list column.
+def schedule_words(trigger: ScheduledTriggerRead, *, starts_on: str | None = None) -> str:
+    """When the trigger runs, in words.
 
-    ``cron`` -> the raw cron expression (operators read cron fluently;
-    a humanised paraphrase would be lossy). ``one_off`` -> the ``fire_at``
-    instant. ``event`` -> a static "event-driven" label (the filter JSON
-    is too large for a table cell; the detail page shows it in full).
+    *starts_on* names the Sensor or Dashboard of an event trigger. Without it the
+    trigger has its own event filter, which the detail page shows.
     """
     if trigger.cron_expr is not None:
-        return trigger.cron_expr
+        return describe_cron(trigger.cron_expr) or "Custom schedule"
     if trigger.fire_at is not None:
-        return as_utc(trigger.fire_at).isoformat()
-    return "event-driven"
+        return f"Once, {format_utc(trigger.fire_at)}"
+    return f"On a change of {starts_on}" if starts_on else "On a matching event"
 
 
 def project_trigger_to_view(
     trigger: ScheduledTriggerRead,
     *,
     agent_names: dict[uuid.UUID, str],
+    starts_on: str | None = None,
 ) -> dict[str, object]:
     """Project one trigger row into the flat dict the templates read.
 
@@ -121,7 +131,8 @@ def project_trigger_to_view(
         "kind": trigger.kind.value,
         "status": trigger.status.value,
         "status_badge": status_badge_class(trigger.status.value),
-        "schedule_summary": _schedule_summary(trigger),
+        "schedule_words": schedule_words(trigger, starts_on=starts_on),
+        "cron_expr": trigger.cron_expr,
         "timezone": trigger.timezone,
         "next_fire_at": as_utc(trigger.next_fire_at),
         "last_fired_at": as_utc(trigger.last_fired_at),
@@ -134,22 +145,3 @@ def project_trigger_to_view(
         "agent_definition_id": str(trigger.agent_definition_id),
         "work_ref": trigger.work_ref,
     }
-
-
-def build_agent_name_map(
-    agent_defs: Sequence[object],
-) -> dict[uuid.UUID, str]:
-    """Build the ``agent_definition_id`` -> name map from a definition list.
-
-    Accepts any sequence whose items expose ``id`` (UUID) + ``name`` (str)
-    -- the :class:`~meho_backplane.agents.schemas.AgentDefinitionRead`
-    shape. Centralised so the list + detail handlers share one mapping
-    builder.
-    """
-    mapping: dict[uuid.UUID, str] = {}
-    for definition in agent_defs:
-        def_id = getattr(definition, "id", None)
-        def_name = getattr(definition, "name", None)
-        if isinstance(def_id, uuid.UUID) and isinstance(def_name, str):
-            mapping[def_id] = def_name
-    return mapping

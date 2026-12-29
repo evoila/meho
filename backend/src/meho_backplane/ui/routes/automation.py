@@ -30,8 +30,6 @@ auto-refresh poll). Read-only; tenant scoping is non-overrideable (the session's
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
@@ -91,10 +89,9 @@ def build_automation_router() -> APIRouter:
             for provider in surface.providers
         ]
         context: dict[str, object] = {
-            "page_title": "Automation",
+            "page_title": "Automation add-on",
             "active_surface": "automation",
             "rows": rows,
-            "now_utc": datetime.now(UTC),
         }
         template_name = (
             "automation/_table_rows.html" if _is_htmx_request(request) else "automation/list.html"

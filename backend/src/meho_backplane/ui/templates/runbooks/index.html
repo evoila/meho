@@ -50,55 +50,49 @@
   {% include "runbooks/_tabs.html" %}
 
   {# ---------- Filter bar ---------- #}
-  <div class="card bg-base-100 border-base-300 border shadow-sm">
-    <div class="card-body flex-row flex-wrap items-end gap-4 py-3">
-      <label class="form-control">
-        <div class="label">
-          <span class="label-text">Status</span>
-        </div>
-        <select
-          name="status"
-          class="select select-bordered select-sm"
-          aria-label="Filter by status"
-          hx-get="/ui/runbooks/list"
-          hx-target="#runbooks-list"
-          hx-swap="outerHTML"
-          hx-trigger="change"
-          hx-include="[name='target_kind']"
-          hx-push-url="true"
-        >
-          <option value="" {% if not status_filter %}selected{% endif %}>All</option>
-          <option value="draft" {% if status_filter == 'draft' %}selected{% endif %}>Draft</option>
-          <option value="published" {% if status_filter == 'published' %}selected{% endif %}>
-            Published
-          </option>
-          <option value="deprecated" {% if status_filter == 'deprecated' %}selected{% endif %}>
-            Deprecated
-          </option>
-        </select>
-      </label>
+  <div class="flex flex-wrap items-end gap-3">
+    <label class="flex flex-col gap-1">
+      <span class="text-sm font-medium">Status</span>
+      <select
+        name="status"
+        class="select select-sm w-40"
+        aria-label="Filter by status"
+        hx-get="/ui/runbooks/list"
+        hx-target="#runbooks-list"
+        hx-swap="outerHTML"
+        hx-trigger="change"
+        hx-include="[name='target_kind']"
+        hx-push-url="true"
+      >
+        <option value="" {% if not status_filter %}selected{% endif %}>All</option>
+        <option value="draft" {% if status_filter == 'draft' %}selected{% endif %}>Draft</option>
+        <option value="published" {% if status_filter == 'published' %}selected{% endif %}>
+          Published
+        </option>
+        <option value="deprecated" {% if status_filter == 'deprecated' %}selected{% endif %}>
+          Deprecated
+        </option>
+      </select>
+    </label>
 
-      <label class="form-control w-full max-w-xs">
-        <div class="label">
-          <span class="label-text">Target kind</span>
-        </div>
-        <input
-          type="search"
-          name="target_kind"
-          value="{{ target_kind_filter }}"
-          placeholder="e.g. k8s-node&hellip;"
-          class="input input-bordered input-sm w-full"
-          aria-label="Filter by target kind"
-          autocomplete="off"
-          hx-get="/ui/runbooks/list"
-          hx-target="#runbooks-list"
-          hx-swap="outerHTML"
-          hx-trigger="keyup changed delay:300ms"
-          hx-include="[name='status']"
-          hx-push-url="true"
-        />
-      </label>
-    </div>
+    <label class="flex flex-col gap-1 w-full max-w-xs">
+      <span class="text-sm font-medium">Target kind</span>
+      <input
+        type="search"
+        name="target_kind"
+        value="{{ target_kind_filter }}"
+        placeholder="e.g. k8s-node&hellip;"
+        class="input input-sm w-full"
+        aria-label="Filter by target kind"
+        autocomplete="off"
+        hx-get="/ui/runbooks/list"
+        hx-target="#runbooks-list"
+        hx-swap="outerHTML"
+        hx-trigger="keyup changed delay:300ms"
+        hx-include="[name='status']"
+        hx-push-url="true"
+      />
+    </label>
   </div>
 
   {# ---------- List / catalog area ---------- #}

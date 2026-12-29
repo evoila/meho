@@ -1,0 +1,9 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The answer of ``GET /ui/checks`` to htmx: the Sensors replace their list, and the
+  part above the filters is swapped out of band. Both come from one read.
+-#}
+{% include "checks/_sensors.html" %}
+{% include "checks/_overview.html" %}

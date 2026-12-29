@@ -437,7 +437,7 @@ def _scheduler(console: Console) -> Locator:
     console.open("/ui/scheduler")
     console.page.locator("[hx-get='/ui/scheduler/create']").first.click()
     field = console.page.locator("#scheduler-create-modal").get_by_role(
-        "combobox", name="Agent definition"
+        "combobox", name="Agent", exact=True
     )
     field.click()
     return field

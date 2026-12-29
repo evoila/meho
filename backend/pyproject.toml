@@ -289,6 +289,7 @@ artifacts = [
     "src/meho_backplane/operations/ingest/specs/*.json",
     "src/meho_backplane/connectors/profiles/*.yaml",
     "src/meho_backplane/connectors/profiles/*.json",
+    "src/meho_backplane/connectors/*/guides/*.md",
     "src/meho_backplane/policy/profiles/*.yaml",
 ]
 

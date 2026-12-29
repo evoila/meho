@@ -206,6 +206,7 @@ def isolated_registry() -> Iterator[None]:
     the matching ``meho://memory/{scope}/{slug}`` resource
     (``mcp.resources.memory``) join for the same reason.
     """
+    from meho_backplane.mcp.resources import connector_guide as connector_guide_resource
     from meho_backplane.mcp.resources import docs as docs_resource
     from meho_backplane.mcp.resources import kb as kb_resource
     from meho_backplane.mcp.resources import memory as memory_resource
@@ -269,6 +270,7 @@ def isolated_registry() -> Iterator[None]:
     # this fixture after the first one runs in the process.
     importlib.reload(result_query)
     importlib.reload(connector_admin)
+    importlib.reload(connector_guide_resource)
     # G3.5-T2 (#1531): the connector-ingest MCP tools
     # (``meho_connector_ingest`` + ``meho_connector_ingest_status``) split
     # out of ``connector_admin`` into their own module; they join the

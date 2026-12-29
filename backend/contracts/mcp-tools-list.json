@@ -725,6 +725,72 @@
       "name": "list_operation_groups",
       "outputSchema": {
         "properties": {
+          "agent_guide": {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "guides": {
+                "items": {
+                  "properties": {
+                    "applies_to": {
+                      "items": {
+                        "properties": {
+                          "connector": {
+                            "type": "string"
+                          },
+                          "versions": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "connector",
+                          "versions"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "body": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "when_to_use": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "when_to_use",
+                    "applies_to",
+                    "body"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "guides_more": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "uri": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uri"
+            ],
+            "type": "object"
+          },
           "connector_id": {
             "type": "string"
           },

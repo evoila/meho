@@ -36,7 +36,7 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.ui.auth.session_store import create_session
-from meho_backplane.ui.paths import templates_dir
+from meho_backplane.ui.navigation import WORKSPACES
 from meho_backplane.ui.routes import palette
 from tests import test_ui_operator_read_floor as floor_tests
 from tests._oidc_jwt_helpers import (
@@ -348,7 +348,7 @@ def test_a_reader_finds_no_record_and_only_the_pages_a_reader_opens(
 def test_the_palette_offers_exactly_the_pages_that_open(
     _bff_env: None, role: TenantRole, platform_admin: bool
 ) -> None:
-    """Ask every page itself, so the roles in ``PAGES`` cannot go out of date."""
+    """Ask every page itself, so the roles of the navigation cannot go out of date."""
     _save()
     with _signed_in(_ONE, role, platform_admin=platform_admin) as client:
         offered = set(_links(client.get(_URL), "pages"))
@@ -356,18 +356,28 @@ def test_the_palette_offers_exactly_the_pages_that_open(
     assert offered == opens
 
 
-def test_the_pages_are_those_of_the_side_menu() -> None:
-    menu = re.search(
-        r"\{% set nav_surfaces = (.*?) %}", (templates_dir() / "base.html").read_text(), re.S
-    )
-    assert menu is not None
-    entries = re.findall(r'\("[a-z-]+", "([^"]+)", "([^"]+)", "([^"]+)",', menu[1])
-    assert len(entries) == menu[1].count('"/ui/')
-    # Three more: two fixed links at the top of the menu, and the user menu.
-    extra = {"/ui/", "/ui/get-started", "/ui/account"}
-    pages = [(p.href, p.icon, p.label) for p in palette.PAGES]
-    assert [page for page in pages if page[0] not in extra] == entries
-    assert extra <= {page[0] for page in pages}
+def test_an_admin_finds_every_page_of_the_navigation_in_its_order(_bff_env: None) -> None:
+    _save()
+    navigation = [page.href for workspace in WORKSPACES for page in workspace.pages]
+    assert _links(_ask(None, role=TenantRole.TENANT_ADMIN)) == [*navigation, "/ui/account"]
+
+
+def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
+    _save()
+    assert _links(_ask("monitoring")) == ["/ui/checks", "/ui/sensors", "/ui/runners"]
+    assert _links(_ask("SYSTEMS topo")) == ["/ui/topology/estate"]
+    # A page with that name comes before the others of the workspace.
+    assert _links(_ask("agents"))[0] == "/ui/agents"
+    # Only the pages that open: Policy, Blocked people and Settings file are for an Admin.
+    assert _links(_ask("settings")) == ["/ui/roles", "/ui/keycloak", "/ui/vault", "/ui/pairing"]
+    assert _links(_ask("settings", role=TenantRole.READ_ONLY)) == []
+    assert _links(_ask("knowledge", role=TenantRole.READ_ONLY)) == ["/ui/memory"]
+
+
+def test_a_page_shows_its_workspace_unless_it_has_the_same_name(_bff_env: None) -> None:
+    _save()
+    assert 'title="Monitoring"' in _ask("sensors").text
+    assert _ask("agents").text.count('title="Agents"') == 4  # the page, and beside three others
 
 
 def test_the_read_scope_of_a_service_login_holds(_bff_env: None) -> None:

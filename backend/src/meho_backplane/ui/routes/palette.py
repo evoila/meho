@@ -39,7 +39,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.rbac import may_read_approvals
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
@@ -54,6 +54,7 @@ from meho_backplane.operations.service_read_scopes import targets_in_read_scope
 from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.formatters import format_utc
+from meho_backplane.ui.navigation import WORKSPACES, MenuRole, menu_role
 from meho_backplane.ui.roles import lift_ui_operator, role_probe
 from meho_backplane.ui.templating import get_templates
 
@@ -75,49 +76,24 @@ _require_session = Depends(require_ui_session)
 
 @dataclass(frozen=True, slots=True)
 class PalettePage:
-    """One console page: its address, name, icon, and the lowest role that opens it."""
+    """One console page, and the workspace it belongs to."""
 
     href: str
     label: str
     icon: str
-    lowest: TenantRole = TenantRole.OPERATOR
+    lowest: MenuRole
+    #: The name of its workspace. Empty for a page in none.
+    workspace: str = ""
 
 
-#: The pages of the side menu, in its order, plus the account page. A test
-#: compares this list with ``base.html``, and each role with the page's answer.
+#: The pages of the navigation, in its order, then the account page of the user menu.
 PAGES: Final[tuple[PalettePage, ...]] = (
-    PalettePage("/ui/", "Dashboard", "activity", TenantRole.READ_ONLY),
-    PalettePage("/ui/get-started", "Get started", "check"),
-    PalettePage("/ui/broadcast", "Broadcast", "radio-tower"),
-    PalettePage("/ui/approvals", "Approvals", "bell"),
-    PalettePage("/ui/audit", "Audit", "scroll-text"),
-    PalettePage("/ui/grants", "Grants", "shield-check"),
-    PalettePage("/ui/connectors", "Targets", "plug"),
-    PalettePage("/ui/operations", "Operations", "terminal"),
-    PalettePage("/ui/agents", "Agents", "bot"),
-    PalettePage("/ui/kb", "Knowledge", "book-open"),
-    PalettePage("/ui/runbooks", "Runbooks", "scroll"),
-    PalettePage("/ui/topology/estate", "Topology", "waypoints"),
-    PalettePage("/ui/checks", "Checks", "activity"),
-    PalettePage("/ui/sensors", "Sensors", "zap"),
-    PalettePage("/ui/scheduler", "Scheduler", "clock"),
-    PalettePage("/ui/event-sources", "Event Sources", "radio-tower"),
-    PalettePage("/ui/automation", "Automation", "share-2", TenantRole.READ_ONLY),
-    PalettePage("/ui/memory", "Memory", "brain", TenantRole.READ_ONLY),
-    PalettePage("/ui/conventions", "Conventions", "gauge"),
-    PalettePage("/ui/corpus", "Docs Corpus", "library"),
-    PalettePage("/ui/retrieval", "Retrieval", "search"),
-    PalettePage("/ui/connectors/registry", "Connectors", "package"),
-    PalettePage("/ui/blocked-people", "Blocked people", "ban", TenantRole.TENANT_ADMIN),
-    PalettePage("/ui/roles", "Roles", "user"),
-    PalettePage("/ui/runners", "Runners", "monitor"),
-    PalettePage("/ui/keycloak", "Keycloak", "key-round"),
-    PalettePage("/ui/vault", "Vault", "lock"),
-    PalettePage("/ui/pairing", "Pairing", "plug"),
-    PalettePage("/ui/settings", "Settings file", "table", TenantRole.TENANT_ADMIN),
-    PalettePage("/ui/policy", "Policy", "shield-check", TenantRole.TENANT_ADMIN),
-    PalettePage("/ui/run-approvals", "Run approvals", "shield-check"),
-    PalettePage("/ui/account", "Account", "user", TenantRole.READ_ONLY),
+    *(
+        PalettePage(page.href, page.label, workspace.icon, page.lowest, workspace.label)
+        for workspace in WORKSPACES
+        for page in workspace.pages
+    ),
+    PalettePage("/ui/account", "Account", "user", MenuRole.READER),
 )
 
 
@@ -323,23 +299,26 @@ async def _find_runbooks(session: AsyncSession, operator: Operator, text: str) -
 
 
 def _find_pages(operator: Operator, text: str) -> _Group:
-    """The pages this person may open. All of them: the list is short and fixed."""
+    """The pages this person may open, by their own name or that of their workspace.
+
+    All of them: the list is short and fixed.
+    """
     may = role_probe(operator)
-    opens = {
-        TenantRole.READ_ONLY: True,
-        TenantRole.OPERATOR: may.is_operator,
-        TenantRole.TENANT_ADMIN: may.is_tenant_admin,
-    }
+    role = menu_role(reader=not may.is_operator, admin=may.is_tenant_admin)
     words = text.casefold().split()
     found = [
         page
         for page in PAGES
-        if (may_read_approvals(operator) if page.href == "/ui/approvals" else opens[page.lowest])
-        and all(word in page.label.casefold() for word in words)
+        if (may_read_approvals(operator) if page.href == "/ui/approvals" else role >= page.lowest)
+        and all(word in f"{page.label} {page.workspace}".casefold() for word in words)
     ]
     if words:
         found.sort(key=lambda page: not page.label.casefold().startswith(text.casefold()))
-    items = [_Item(page.href, page.label, page.icon) for page in found]
+    items = []
+    for page in found:
+        # "Agents" beside "Agents" says nothing.
+        workspace = page.workspace if page.workspace != page.label else ""
+        items.append(_Item(page.href, page.label, page.icon, workspace))
     return _Group("pages", "Pages", items, len(items))
 
 

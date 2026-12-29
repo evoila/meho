@@ -776,10 +776,10 @@ With no text it shows the newest waiting requests and all pages.
 | The dialog, on every page of a signed-in person | `palette/_dialog.html`, included by `base.html` |
 | Keys, open and close | `static/src/app/command-palette.js` |
 
-- **Pages.** `PAGES` in `routes/palette.py` repeats the side menu, with the
-  lowest role that opens each page. **A new page in the menu needs a line
-  there.** `tests/test_ui_palette.py` compares the list with `base.html`, and
-  asks every page as each role whether it opens.
+- **Pages.** They come from `WORKSPACES` in `navigation.py`, so a new tab is found
+  with no work here. A page shows its workspace, and the name of a workspace
+  finds its pages. `tests/test_ui_palette.py` asks every page as each role
+  whether it opens.
 - **Who finds what.** Targets, agents and runbooks need the `operator` role, and
   requests the check of the approvals page. A Reader finds pages only. Every
   query has the tenant of the session, and the read scope of a service login

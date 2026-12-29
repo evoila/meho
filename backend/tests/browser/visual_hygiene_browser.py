@@ -52,6 +52,8 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.main import app
+from meho_backplane.session_store.hosted_runs import HOSTED_RUN_APP
+from meho_backplane.session_store.models import AgentSessionEvent, AgentSessionRecord
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.flow import clear_discovery_cache
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
@@ -99,6 +101,9 @@ _APPROVAL_PAGES: tuple[tuple[str, str, str], ...] = (
 
 
 _AGENT = "nightly-capacity-and-certificate-review-of-all-clusters"
+_FAILED_RUN = uuid.UUID("44444444-4444-4444-8444-000000000001")
+_WAITING_RUN = uuid.UUID("44444444-4444-4444-8444-000000000002")
+_ELEVATION = uuid.UUID("44444444-4444-4444-8444-000000000003")
 
 #: The pages of the Agents workspace -> a text that the seeded page shows.
 _AGENT_PAGES: tuple[tuple[str, str, str], ...] = (
@@ -112,6 +117,9 @@ _AGENT_PAGES: tuple[tuple[str, str, str], ...] = (
     ("agent_tab_identity_revoked", "/ui/agents/stopped/identity", "is revoked"),
     ("agent_tab_grants", f"/ui/agents/{_AGENT}/grants", "cluster-apps-01"),
     ("agent_run_console", f"/ui/agents/{_AGENT}/run", "New run"),
+    ("agent_run_detail", f"/ui/agents/runs/{_FAILED_RUN}", "unfinished"),
+    ("agent_run_detail_waiting", f"/ui/agents/runs/{_WAITING_RUN}", "paused awaiting approval"),
+    ("agent_grant_detail", f"/ui/agents/grants/{_ELEVATION}", "elevation"),
 )
 
 
@@ -682,6 +690,89 @@ async def _add_agent_rows(session: AsyncSession, targets: list[Target], now: dat
                 verdict=("auto-execute", "needs-approval", "deny")[idx % 3],
                 created_by_sub=owner,
                 expires_at=None if idx % 4 else now + timedelta(hours=idx - 1),
+            )
+        )
+    session.add(
+        AgentPermission(
+            id=_ELEVATION,
+            tenant_id=_TENANT,
+            # Of another login, so the counts on the pages of the agent stay.
+            principal_sub="agent:idle",
+            op_pattern=f"PATCH:{path}/{{cluster}}/workload-networks/primary/address-ranges",
+            target_scope=str(uuid.uuid4()),
+            verdict="needs-approval",
+            created_by_sub=owner,
+            expires_at=now + timedelta(hours=3),
+        )
+    )
+    await _add_run_details(session, agents[0].id, path, now)
+
+
+async def _add_run_details(
+    session: AsyncSession, agent_id: uuid.UUID, path: str, now: datetime
+) -> None:
+    """A failed run with a long error and saved events, and a run that waits."""
+    started = now - timedelta(days=9, microseconds=844448)
+    for run_id, state, error in (
+        (
+            _FAILED_RUN,
+            "failed",
+            f"PATCH {path}/domain-c1001/upgrade answered 502: "
+            + "upstream-connect-error-or-disconnect-before-headers;" * 4,
+        ),
+        (_WAITING_RUN, "awaiting_approval", None),
+    ):
+        session.add(
+            AgentRun(
+                id=run_id,
+                agent_definition_id=agent_id,
+                tenant_id=_TENANT,
+                # A person reads the error and the events only of an own run.
+                identity_sub="visual-admin",
+                trigger="direct",
+                model_tier="standard",
+                provider="anthropic",
+                model="claude-sonnet-5-6",
+                status=state,
+                turns=12,
+                error=error,
+                created_at=started,
+                started_at=started,
+                ended_at=started + timedelta(minutes=4) if error else None,
+            )
+        )
+    session.add(
+        AgentSessionRecord(
+            id=_FAILED_RUN,
+            tenant_id=_TENANT,
+            session_id=str(_FAILED_RUN),
+            uploaded_by_sub="visual-admin",
+            project="agents",
+            app=HOSTED_RUN_APP,
+            state="unfinished",
+            files={},
+            upload_count=0,
+            created_at=started,
+            last_seen_at=started,
+        )
+    )
+    await session.flush()
+    for seq in range(1, 13):
+        kind = ("turn", "tool_call", "tool_result")[seq % 3]
+        session.add(
+            AgentSessionEvent(
+                record_id=_FAILED_RUN,
+                seq=seq,
+                tenant_id=_TENANT,
+                kind=kind,
+                data={
+                    "tool_name": "call_operation",
+                    "op_id": f"PATCH:{path}/{seq}/upgrade",
+                    "content": "The cluster has 3 control plane nodes and 41 workers. " * 4,
+                },
+                quarantined=False,
+                redactions=0,
+                created_at=started + timedelta(seconds=17 * seq, microseconds=5),
             )
         )
 

@@ -103,8 +103,16 @@ def is_htmx_request(request: Request) -> bool:
 
 
 def is_agent_name(name: str) -> bool:
-    """Whether *name* can be the name of an agent, so it is safe in an address."""
-    return len(name) <= NAME_MAX_LENGTH and _NAME_RE.fullmatch(name) is not None
+    """Whether *name* can be the name of an agent, so it is safe in an address.
+
+    "." and ".." are not: a browser reads them as steps in the path, so
+    ``/ui/agents/../grants`` would open another page.
+    """
+    return (
+        name not in (".", "..")
+        and len(name) <= NAME_MAX_LENGTH
+        and _NAME_RE.fullmatch(name) is not None
+    )
 
 
 def validate_name(name: str) -> None:

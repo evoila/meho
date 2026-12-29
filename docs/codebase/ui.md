@@ -4816,7 +4816,8 @@ show only for admins.
 `meho_backplane.ui.routes.agents.grants` ships:
 
 - `GET /ui/agents/grants` — the per-tenant grants table (or the HTMX
-  `_rows.html` tbody fragment on a filter swap). Filters: `principal_sub`
+  `_table.html` fragment on a filter swap: the count, the notice that
+  more grants exist, and the table). Filters: `principal_sub`
   (exact match) + `include_expired` (off by default, so expired elevations
   are hidden). The verdict renders as a colour-coded badge whose colour AND
   label both derive from the same verdict string
@@ -4874,7 +4875,7 @@ route for the same reason.
   field for inline surfacing.
 * `.../grants/operator.py` — the all-paths `tenant_admin` gate.
 * `backend/src/meho_backplane/ui/templates/agents/grants/index.html`,
-  `_rows.html`, `detail.html`, `_detail_body.html`,
+  `_table.html`, `detail.html`, `_detail_body.html`,
   `_grant_form_fields.html`, `_create_modal.html`, `_elevate_modal.html`,
   `_revoke_modal.html` — the surface templates.
 

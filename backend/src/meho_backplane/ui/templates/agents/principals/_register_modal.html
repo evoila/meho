@@ -33,6 +33,7 @@
   same response so the double-submit pair lines up (#1693).
 -#}
 {% from "_picker.html" import picker %}
+{% from "_ui_kit.html" import notice %}
 <dialog id="principals-register-modal" class="modal">
   <div class="modal-box max-w-lg">
     <h3 class="font-semibold text-lg" id="principals-register-modal-title">
@@ -47,9 +48,7 @@
     </p>
 
     {% if banner %}
-      <div role="alert" class="alert alert-error text-sm mt-2" data-register-banner>
-        <span class="break-words">{{ banner }}</span>
-      </div>
+      <div class="mt-2" data-register-banner>{{ notice(banner, tone="error") }}</div>
     {% endif %}
 
     <form

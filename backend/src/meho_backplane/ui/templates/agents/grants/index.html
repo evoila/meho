@@ -8,14 +8,15 @@
   is ``agent-grants``, a tab of the Agents workspace.
 
   Layout (top-down):
-    * Header -- title + grant count + "New grant" / "Elevate" buttons.
+    * Header -- title + "New grant" / "Elevate" buttons.
       Both open an HTMX-loaded modal into ``#grants-modal-container``;
       the shared app-shell modal controller (``app/modal-dialogs.js``)
       opens the inserted ``<dialog>`` via ``showModal()`` on
       ``htmx:afterSwap`` (#1803).
     * Filter bar -- ``principal_sub`` text filter + ``include_expired``
-      toggle; both ``hx-get`` ``/ui/agents/grants`` and swap the tbody.
-    * Grants table (``#grants-rows`` tbody) -- one row per grant. The
+      toggle; both ``hx-get`` ``/ui/agents/grants`` and swap the table.
+    * Grants table (``#grants-table``) -- the grant count, a notice when
+      more grants exist than it shows, and one row per grant. The
       verdict renders as a colour-coded badge (auto-execute = success,
       needs-approval = warning, deny = error) so a deny grant can never
       read as an allow.
@@ -26,7 +27,7 @@
 
 {% from "_components.html" import button %}
 {% from "_picker.html" import picker %}
-{% from "_ui_kit.html" import notice, page_header %}
+{% from "_ui_kit.html" import page_header %}
 {% extends "base.html" %}
 
 {% block page_title %}Agent grants &middot; MEHO Operator Console{% endblock %}
@@ -45,7 +46,6 @@
        "Agent grants",
        "Which login of an agent may run which operations, and with which verdict. Only a tenant admin reads and changes grants.",
        badge=maturity) %}
-    <span class="text-sm text-muted">{{ grant_count }}{{ "+" if more_grants }} grant{{ "" if grant_count == 1 else "s" }}</span>
     {% if can_write %}
       {{ button("Elevate", extra={
            "hx-get": "/ui/agents/grants/elevate", "hx-target": "#grants-modal-container",
@@ -56,16 +56,12 @@
     {% endif %}
   {% endcall %}
 
-  {% if more_grants %}
-    {{ notice("The list shows the newest " ~ grant_count ~ " grants. More exist; filter by principal to find them.", tone="warning") }}
-  {% endif %}
-
-  {# Filter bar -- HTMX swaps just the tbody on change. #}
+  {# Filter bar -- HTMX swaps the table on change. #}
   <form
     id="grants-filter"
     class="flex flex-wrap items-end gap-3"
     hx-get="/ui/agents/grants"
-    hx-target="#grants-rows"
+    hx-target="#grants-table"
     hx-swap="outerHTML"
     hx-trigger="submit, change from:#grants-include-expired, change from:#grants-principal-filter"
   >
@@ -103,21 +99,7 @@
   {# Mount point for HTMX-loaded modals (create / elevate / revoke). #}
   <div id="grants-modal-container"></div>
 
-  <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
-    <table class="table table-sm">
-      <thead>
-        <tr>
-          <th>Principal</th>
-          <th>Operations</th>
-          <th>Target</th>
-          <th>Verdict</th>
-          <th>Expiry</th>
-          <th>Created</th>
-          <th><span class="sr-only">Actions</span></th>
-        </tr>
-      </thead>
-      {% include "agents/grants/_rows.html" %}
-    </table>
-  </div>
+  {# The count, the notice about more grants and the table: one swap target. #}
+  {% include "agents/grants/_table.html" %}
 </section>
 {% endblock %}

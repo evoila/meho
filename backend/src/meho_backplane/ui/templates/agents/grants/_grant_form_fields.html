@@ -23,6 +23,7 @@
   (``_picker.html``). Each still takes typed text: a pattern, ``*`` or an id.
 -#}
 {% from "_picker.html" import picker %}
+{% from "_ui_kit.html" import notice %}
 {%- macro field_value(field) -%}
   {%- if values and field in values and values[field] not in (None, "") -%}
     {{- values[field] -}}
@@ -42,9 +43,7 @@
 {%- endmacro -%}
 
 {%- if errors and "__root__" in errors -%}
-  <div class="alert alert-error text-sm" role="alert" data-error-for="__root__">
-    {{ errors["__root__"] }}
-  </div>
+  <div data-error-for="__root__">{{ notice(errors["__root__"], tone="error") }}</div>
 {%- endif -%}
 
 {#- Opened from an agent: the principal is that of the agent, and the answer goes

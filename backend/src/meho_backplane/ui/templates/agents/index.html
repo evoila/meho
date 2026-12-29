@@ -7,13 +7,14 @@
   footer) matches the rest of the operator console.
 
   Layout (top-down):
-    * Header -- title + agent count + "New agent" button (tenant_admin
+    * Header -- title + "New agent" button (tenant_admin
       only). The button opens the HTMX-loaded create modal into the
       dedicated ``#agents-modal-container`` mount; the shared app-shell
       modal controller (``app/modal-dialogs.js``) opens the inserted
       ``<dialog>`` via ``showModal()`` on ``htmx:afterSwap`` (#1803).
       The runs, the principals and the grants are tabs of the workspace.
-    * Card grid (``#agents-cards``) -- one DaisyUI card per agent
+    * Card grid (``#agents-cards``) -- the agent count, a notice when
+      more agents exist than it shows, and one DaisyUI card per agent
       definition: name, model-tier badge, enabled pill, identity_ref,
       turn budget, first-line system-prompt summary, tool count,
       created-by + updated-at. The sensitive system_prompt / toolset
@@ -23,7 +24,7 @@
   token for any state-changing request triggered from this page.
 -#}
 {% from "_components.html" import button %}
-{% from "_ui_kit.html" import notice, page_header %}
+{% from "_ui_kit.html" import page_header %}
 {% extends "base.html" %}
 
 {% block page_title %}Agents &middot; MEHO Operator Console{% endblock %}
@@ -38,17 +39,12 @@
        "Agents",
        "Each agent has a login, a model tier, a system prompt, tools and a run budget. Open one to run it, or to see its runs, its login and its grants.",
        badge=maturity) %}
-    <span class="text-sm text-muted">{{ agent_count }}{{ "+" if more_agents }} agent{{ "" if agent_count == 1 else "s" }}</span>
     {% if can_write %}
       {{ button("+ New agent", variant="primary", extra={
            "hx-get": "/ui/agents/create", "hx-target": "#agents-modal-container",
            "hx-swap": "innerHTML", "data-action": "open-create-modal", "aria-label": "Create agent"}) }}
     {% endif %}
   {% endcall %}
-
-  {% if more_agents %}
-    {{ notice("The list shows the first " ~ agent_count ~ " agents by name. More exist; the Agent filter of the Runs page finds each of them.", tone="warning") }}
-  {% endif %}
 
   {# Mount point for HTMX-loaded modals (create / edit / delete). The
      empty wrapper persists across HTMX swaps so the modal markup always

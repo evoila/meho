@@ -49,8 +49,8 @@
                 {% endif %}
               </td>
               <td class="min-w-32 text-xs">
-                {% for agent in principal.agents[:3] %}<a class="link link-primary font-mono wrap-anywhere" href="/ui/agents/{{ agent | urlencode }}">{{ agent }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="text-subtle">none</span>{% endfor %}
-                {% if principal.agents | length > 3 %}{{ " " }}<span class="text-muted" title="{{ principal.agents[3:23] | join(", ") }}">and {{ principal.agents | length - 3 }} more</span>{% endif %}
+                {% for agent in principal.agents.names[:3] %}<a class="link link-primary font-mono wrap-anywhere" href="/ui/agents/{{ agent | urlencode }}">{{ agent }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="text-subtle">none</span>{% endfor %}
+                {% if principal.agents.total > 3 %}{{ " " }}<span class="text-muted" title="{{ principal.agents.names[3:] | join(", ") }}{{ ", …" if principal.agents.total > principal.agents.names | length }}">and {{ principal.agents.total - 3 }} more</span>{% endif %}
               </td>
               <td class="text-muted">{{ copy_id(principal.owner_sub, name="owner") }}</td>
               <td class="text-xs text-muted">

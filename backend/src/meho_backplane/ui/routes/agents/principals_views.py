@@ -40,7 +40,6 @@ write routes re-check it server-side via
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from typing import Final
 
 from fastapi import HTTPException, Request
@@ -58,7 +57,7 @@ from meho_backplane.ui.csrf import (
     set_csrf_cookie,
     verify_csrf_token,
 )
-from meho_backplane.ui.routes.agents.agent_tabs import agents_by_login
+from meho_backplane.ui.routes.agents.agent_tabs import LoginAgents, agents_by_login
 from meho_backplane.ui.routes.agents.views import is_htmx_request
 from meho_backplane.ui.templating import get_templates
 
@@ -98,7 +97,7 @@ def validate_principal_name(name: str) -> None:
         raise HTTPException(status_code=404, detail="agent_principal_not_found")
 
 
-def _row_context(principal: AgentPrincipalRead, agents: Sequence[str] = ()) -> dict[str, object]:
+def _row_context(principal: AgentPrincipalRead, agents: LoginAgents) -> dict[str, object]:
     """Project an :class:`AgentPrincipalRead` into the list-row dict shape.
 
     ``keycloak_internal_id`` is intentionally **not** surfaced -- it is an
@@ -179,7 +178,7 @@ async def render_principals_index(
     context: dict[str, object] = {
         **_common_context(session_ctx, csrf_token),
         "principals": [
-            _row_context(principal, agents.get(principal.keycloak_client_id, []))
+            _row_context(principal, agents.get(principal.keycloak_client_id, LoginAgents()))
             for principal in principals
         ],
         "principal_count": len(principals),

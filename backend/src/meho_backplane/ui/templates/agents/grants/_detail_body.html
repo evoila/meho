@@ -29,8 +29,8 @@
     data-verdict="{{ grant.verdict }}"
   >
     <div class="card-body p-4 space-y-3">
-      <div class="flex flex-wrap items-start justify-between gap-2">
-        <div class="space-y-1">
+      <div class="flex items-start justify-between gap-4">
+        <div class="min-w-0 space-y-1">
           <h1 class="text-xl font-semibold font-mono wrap-anywhere">{{ grant.op_pattern }}</h1>
           <div class="flex flex-wrap items-center gap-1.5 text-xs">
             <span
@@ -40,14 +40,14 @@
               {{ grant.verdict }}
             </span>
             {% if grant.is_elevation %}
-              <span class="badge badge-outline badge-warning badge-sm">elevation</span>
+              <span class="badge badge-outline badge-sm border-warning">elevation</span>
             {% else %}
               {{ badge("permanent", variant="outline") }}
             {% endif %}
           </div>
         </div>
         {% if can_write %}
-          <div class="flex items-center gap-2">
+          <div class="flex shrink-0 items-center gap-2">
             <button
               type="button"
               class="btn btn-sm btn-error btn-outline"

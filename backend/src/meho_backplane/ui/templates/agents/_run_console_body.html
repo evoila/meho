@@ -42,7 +42,7 @@
   >
     <div class="card-body p-4 space-y-3">
       {% if not enabled %}
-        <div role="alert" class="alert alert-warning text-sm" data-state="disabled">
+        <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-sm text-base-content" data-state="disabled">
           {{ icon("ban", class="size-4") }}
           <span>This agent is disabled and cannot be run. Enable it from the
             <a class="link" href="/ui/agents/{{ agent_name | urlencode }}">agent detail page</a> first.</span>

@@ -211,11 +211,11 @@ async def render_index(
     principal_sub: str | None,
     include_expired: bool,
 ) -> HTMLResponse:
-    """Render the grants table page or the HTMX tbody fragment.
+    """Render the grants page or the HTMX table fragment.
 
     One handler serves both shapes (branch on ``HX-Request``): the full
     ``agents/grants/index.html`` page on a browser navigation, the
-    ``agents/grants/_rows.html`` tbody fragment on a filter swap. The
+    ``agents/grants/_table.html`` fragment on a filter swap. The
     ``principal_sub`` (exact match) + ``include_expired`` filters narrow
     the listing. The ``meho_csrf`` cookie is set on the full-page render
     only (#1754).
@@ -246,7 +246,7 @@ async def render_index(
         # the rest of the console's ``can_write`` convention.
         "can_write": True,
     }
-    template_name = "agents/grants/_rows.html" if is_htmx else "agents/grants/index.html"
+    template_name = "agents/grants/_table.html" if is_htmx else "agents/grants/index.html"
     response = get_templates().TemplateResponse(request, template_name, context)
     if set_csrf:
         set_csrf_cookie(response, csrf_token)

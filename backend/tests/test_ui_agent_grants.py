@@ -410,7 +410,7 @@ def test_list_full_page_renders_empty_state() -> None:
     assert response.status_code == 200, response.text
     body = response.text
     assert "<title>Agent grants" in body
-    assert 'id="grants-rows"' in body
+    assert 'id="grants-table"' in body
     assert "No grants" in body
     assert CSRF_COOKIE_NAME in response.cookies
 

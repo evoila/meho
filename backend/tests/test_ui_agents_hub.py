@@ -14,7 +14,9 @@ import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -304,6 +306,46 @@ def test_the_agents_of_one_login_are_listed_on_both_sides(two_tenants: Any) -> N
     assert "and 2 more" in principals
 
 
+def test_the_names_of_one_login_are_bounded_and_the_count_is_complete(
+    two_tenants: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agent_tabs, "AGENTS_PER_LOGIN", 4)
+    _save(*(_agent(f"twin-{n}", _A, "agent:amber-login") for n in range(9)))
+    _save(_agent("solo", _A, "agent:solo"), _agent("far", _B, "agent:amber-login"))
+
+    found = asyncio.run(
+        agent_tabs.agents_by_login(_A, ["agent:amber-login", "agent:solo", "agent:nobody"])
+    )
+    assert found == {
+        "agent:amber-login": agent_tabs.LoginAgents(("triage", "twin-0", "twin-1", "twin-2"), 10),
+        "agent:solo": agent_tabs.LoginAgents(("solo",), 1),
+    }
+    # The agent of the page is not one of the others, also not in the count.
+    identity = _page("/ui/agents/twin-0/identity")
+    assert 'href="/ui/agents/twin-3"' in identity
+    assert 'href="/ui/agents/twin-4"' not in identity
+    assert "and 5 more" in identity
+    assert "and 7 more" in _page("/ui/agents/principals")
+
+
+def test_no_login_asks_the_database_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail() -> None:
+        raise AssertionError("a query for no login")
+
+    monkeypatch.setattr(agent_tabs, "get_sessionmaker", fail)
+    assert asyncio.run(agent_tabs.agents_by_login(_A, [])) == {}
+
+
+def test_the_login_of_the_identity_tab_has_no_internal_id_and_a_utc_time(two_tenants: Any) -> None:
+    login = asyncio.run(agent_tabs._login_of(_A, "agent:amber-login"))
+    assert login is not None
+    assert set(login) == {"name", "owner_sub", "created_by_sub", "revoked", "created_at"}
+    created = login["created_at"]
+    assert isinstance(created, datetime)
+    assert created.utcoffset() == timedelta(0)
+    assert asyncio.run(agent_tabs._login_of(_A, "agent:cobalt-login")) is None
+
+
 # --- runs ----------------------------------------------------------------------
 
 
@@ -463,11 +505,34 @@ def test_a_grant_from_an_agent_goes_back_to_its_tab_also_after_an_error(two_tena
     assert _count(lambda g: (g.tenant_id == _A) & (g.op_pattern == "amber.new")) == 1
 
 
-@pytest.mark.parametrize("agent", ["", "//evil.example", "a/../../x", 'a"b', "a b", "a\nb"])
+@pytest.mark.parametrize(
+    "agent",
+    ["", ".", "..", "../..", "%2e%2e", "//evil.example", "a/../../x", 'a"b', "a b", "a\nb"],
+)
 def test_a_crafted_agent_name_never_gets_into_the_address(two_tenants: Any, agent: str) -> None:
+    refused = _call("/ui/agents/grants/create", data=_new_grant(agent=agent, op_pattern=""))
+    assert refused.status_code == 422
+    assert 'name="agent"' not in refused.text
+
     saved = _call("/ui/agents/grants/create", data=_new_grant(agent=agent))
     assert saved.status_code == 204, saved.text
     assert saved.headers["hx-redirect"] == "/ui/agents/grants"
+
+    page = _page("/ui/agents/triage/grants")
+    (grant, *_) = re.findall(r'data-live-grant="([^"]+)"', page)
+    form = _call(f"/ui/agents/grants/{grant}/revoke?agent={quote(agent, safe='')}", htmx=True)
+    assert form.status_code == 200
+    assert 'name="agent"' not in form.text
+    revoked = _call(f"/ui/agents/grants/{grant}/revoke", data={"agent": agent})
+    assert revoked.headers["hx-redirect"] == "/ui/agents/grants"
+
+
+@pytest.mark.parametrize("name", [".", ".."])
+def test_a_path_step_is_no_agent_name(two_tenants: Any, name: str) -> None:
+    assert not views.is_agent_name(name)
+    assert views.is_agent_name(f"a{name}")
+    for mode in ("create", "elevate"):
+        assert _call(f"/ui/agents/grants/{mode}?agent={name}").status_code == 404
 
 
 def test_revoke_from_an_agent_goes_back_and_spares_the_other_tenant(two_tenants: Any) -> None:
@@ -498,10 +563,11 @@ def test_revoke_from_an_agent_goes_back_and_spares_the_other_tenant(two_tenants:
         (grant_views, "/ui/agents/grants", "data-grant-id="),
     ],
 )
+@pytest.mark.parametrize("htmx", [False, True], ids=["page", "swap"])
 def test_a_cut_list_says_that_more_exist(
-    two_tenants: Any, monkeypatch: pytest.MonkeyPatch, module: Any, path: str, row: str
+    two_tenants: Any, monkeypatch: pytest.MonkeyPatch, module: Any, path: str, row: str, htmx: bool
 ) -> None:
-    assert "More exist" not in _page(path)
+    assert "More exist" not in _page(path, htmx=htmx)
     _save(
         _agent("second", _A, "agent:second"),
         _login("agent:second", _A),
@@ -509,6 +575,66 @@ def test_a_cut_list_says_that_more_exist(
     )
     monkeypatch.setattr(module, "LIST_LIMIT", 1)
 
-    page = _page(path)
+    page = _page(path, htmx=htmx)
+    assert ("<html" in page) is not htmx
     assert "More exist" in page
     assert page.count(row) == 1
+
+
+def test_the_notice_and_the_count_of_the_grants_follow_the_filter(
+    two_tenants: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended = datetime.now(UTC) - timedelta(hours=1)
+    _save(
+        _grant("agent:amber-login", _A, "ended.read", expires_at=ended),
+        _grant("agent:second", _A, "second.read"),
+    )
+    monkeypatch.setattr(grant_views, "LIST_LIMIT", 1)
+
+    def swap(query: str) -> str:
+        return _page(f"/ui/agents/grants?{query}", htmx=True)
+
+    everyone = swap("principal_sub=")
+    assert "filter by principal" in everyone
+    assert re.search(r"data-list-count>1\+ grant<", everyone)
+    one = swap("principal_sub=agent:amber-login")
+    assert "More exist" not in one
+    assert re.search(r"data-list-count>1 grant<", one)
+    with_ended = swap("principal_sub=agent:amber-login&include_expired=true")
+    assert "of this principal. More exist." in with_ended
+    assert re.search(r"data-list-count>1\+ grant<", with_ended)
+
+
+# --- messages ------------------------------------------------------------------
+
+
+def test_every_message_of_the_agent_pages_has_the_soft_colours() -> None:
+    """A solid alert is one bright block on the dark theme."""
+    ui = Path(views.__file__).parents[2]
+    files = [*(ui / "templates/agents").rglob("*.html"), *(ui / "routes/agents").rglob("*.py")]
+    alerts = [
+        (file.name, classes)
+        for file in files
+        for classes in re.findall(r"class=\"(alert [^\"]*)", file.read_text())
+    ]
+    assert len(alerts) >= 8
+    assert [found for found in alerts if "alert-soft" not in found[1]] == []
+
+
+def test_a_grant_change_that_needs_a_passkey_says_so_in_a_soft_message(
+    two_tenants: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from meho_backplane.ui.routes.agents.grants import forms
+
+    monkeypatch.setattr(forms, "grant_touch_required", lambda: True)
+    page = _page("/ui/agents/triage/grants")
+    (grant,) = re.findall(r'data-live-grant="([^"]+)"', page)
+
+    created = _call("/ui/agents/grants/create", data=_new_grant(agent="triage"))
+    assert created.status_code == 422
+    (message,) = re.findall(r'data-error-for="__root__">(.*?)</p>', created.text, re.S)
+    assert "alert-soft" in message
+    assert "passkey" in message
+    revoked = _call(f"/ui/agents/grants/{grant}/revoke", data={"agent": "triage"})
+    assert "alert-soft" in revoked.text
+    assert _count(lambda g: g.tenant_id == _A) == 1

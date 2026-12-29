@@ -517,7 +517,8 @@ async def submit_revoke(
     if grant_touch_required():
         # The form swaps itself for this sentence; nothing is revoked.
         return HTMLResponse(
-            '<div class="alert alert-warning text-sm" role="alert" '
+            '<div class="alert alert-soft alert-warning border border-warning/40 text-sm '
+            'text-base-content" role="alert" '
             f'data-testid="grant-touch-on-grants-page">{TOUCH_ON_GRANTS_PAGE}</div>'
         )
     service = AgentGrantService()

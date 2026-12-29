@@ -5,7 +5,7 @@
   Agents card-list fragment (Initiative #1824 Task #1825). Rendered both
   inside ``index.html`` (full page) and standalone on an HTMX swap. The
   outer ``#agents-cards`` id is the swap target so a re-render replaces
-  the grid in place.
+  the grid in place, with the count and the notice about more agents.
 
   One card per agent definition. The sensitive ``system_prompt`` is
   shown only as its first line and the ``toolset`` only as a tool count
@@ -14,9 +14,13 @@
   to the per-agent detail page.
 -#}
 {% from "_icons.html" import icon %}
-{% from "_ui_kit.html" import timestamp %}
-<div id="agents-cards">
+{% from "_ui_kit.html" import notice, timestamp %}
+<div id="agents-cards" class="space-y-3">
+  {% if more_agents %}
+    {{ notice("The list shows the first " ~ agent_count ~ " agents by name. More exist; the Agent filter of the Runs page finds each of them.", tone="warning") }}
+  {% endif %}
   {% if agents %}
+    <p class="text-sm text-muted" data-list-count>{{ agent_count }}{{ "+" if more_agents }} agent{{ "" if agent_count == 1 else "s" }}</p>
     <ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3" role="list">
       {% for agent in agents %}
         <li>

@@ -32,7 +32,7 @@ import asyncio
 import re
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from html import unescape
 from urllib.parse import parse_qsl, urlsplit
@@ -64,7 +64,8 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
-from meho_backplane.ui.templating import reset_templating_for_testing
+from meho_backplane.ui.routes.topology.detail import _build_drawer_context
+from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._ui_role_helpers import allow_ui_operator_role
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 
@@ -239,6 +240,7 @@ def _seed_audit_row(
     method: str = "GET",
     path: str = "/api/v1/example",
     status_code: int = 200,
+    occurred_at: datetime | None = None,
 ) -> None:
     """Insert one ``audit_log`` row associated with *target_id*."""
 
@@ -248,7 +250,7 @@ def _seed_audit_row(
             session.add(
                 AuditLog(
                     id=uuid.uuid4(),
-                    occurred_at=datetime.now(UTC),
+                    occurred_at=occurred_at or datetime.now(UTC),
                     operator_sub="op-1",
                     method=method,
                     path=path,
@@ -913,6 +915,100 @@ def test_drawer_renders_recent_ops_for_target_backed_node() -> None:
     # Task #166: the ``Target ID`` Properties row was removed, so the raw
     # target UUID is no longer surfaced in the drawer.
     assert str(target_id) not in body
+
+
+def test_drawer_shows_each_time_in_utc_without_microseconds() -> None:
+    """No time of the node or of an operation is printed as the database has it.
+
+    An operation of another tenant on the same target id stays out.
+    """
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    _seed_tenant_row(_TENANT_B, "tenant-b")
+    target_id = uuid.uuid4()
+    at = datetime(2026, 12, 28, 9, 15, 2, 123456, tzinfo=UTC)
+    node_id = _seed_node(
+        tenant_id=_TENANT_A,
+        kind="target",
+        name="vmware-prod",
+        target_id=target_id,
+        first_seen=at,
+        last_seen=at,
+    )
+    call = "/mcp/tools/call/call_operation"
+    # Midnight without microseconds, and the last moment of a year.
+    edges = (datetime(2027, 1, 1, tzinfo=UTC), datetime(2026, 12, 31, 23, 59, 59, 999999, UTC))
+    for moment in (at, *edges):
+        _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, path=call, occurred_at=moment)
+    _seed_audit_row(tenant_id=_TENANT_B, target_id=target_id, path="/other-tenant", occurred_at=at)
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get(f"/ui/topology/node/{node_id}")
+    assert response.status_code == 200, response.text
+    shown = re.findall(r"<time [^>]*>([^<]*)</time>", response.text)
+    assert shown == [
+        "2026-12-28 09:15 UTC",
+        "2026-12-28 09:15 UTC",
+        "2027-01-01 00:00:00 UTC",
+        "2026-12-31 23:59:59 UTC",
+        "2026-12-28 09:15:02 UTC",
+    ]
+    assert not re.search(r"\d\d:\d\d:\d\d\.\d+", response.text)
+    # The database of this test returns times without an offset.
+    machine_times = re.findall(r'<time datetime="([^"]*)"', response.text)
+    assert len(machine_times) == 5
+    assert all(value.endswith("+00:00") for value in machine_times), machine_times
+    assert "/other-tenant" not in response.text
+
+
+@pytest.mark.parametrize(
+    "at",
+    [
+        pytest.param(datetime(2026, 12, 31, 23, 15, 2, 123456), id="no-offset"),
+        pytest.param(datetime(2026, 12, 31, 23, 15, 2, 123456, tzinfo=UTC), id="utc"),
+        pytest.param(
+            datetime(2027, 1, 1, 1, 15, 2, 123456, tzinfo=timezone(timedelta(hours=2))),
+            id="two-hours-ahead",
+        ),
+        pytest.param(
+            datetime(2026, 12, 31, 17, 45, 2, 123456, tzinfo=timezone(-timedelta(hours=5.5))),
+            id="behind-utc",
+        ),
+    ],
+)
+@pytest.mark.parametrize("seen", [True, False])
+def test_drawer_converts_each_time_to_utc(at: datetime, seen: bool) -> None:
+    """The same moment is shown the same way, whatever offset it comes with.
+
+    SQLite drops the offset when it saves, so the values go to the template
+    without a database. A node that is gone has no "last seen" time.
+    """
+    node = GraphNode(
+        id=uuid.uuid4(),
+        tenant_id=_TENANT_A,
+        kind="target",
+        name="vmware-prod",
+        properties={},
+        discovered_by="test",
+        first_seen=at,
+        last_seen=at if seen else None,
+    )
+    operation = AuditLog(occurred_at=at, method="GET", path="/api/v1/example", status_code=200)
+    context = _build_drawer_context(
+        node=node,
+        outgoing=[],
+        incoming=[],
+        recent_ops=[operation],
+        is_tenant_admin=False,
+        csrf_token="",
+    )
+    html = get_templates().get_template("topology/_drawer.html").render(context)
+
+    node_time = ("2026-12-31T23:15:02+00:00", "2026-12-31 23:15 UTC")
+    assert re.findall(r'<time datetime="([^"]*)">([^<]*)</time>', html) == [
+        *[node_time] * (2 if seen else 1),
+        ("2026-12-31T23:15:02+00:00", "2026-12-31 23:15:02 UTC"),
+    ]
 
 
 def test_drawer_shows_inner_node_has_no_audit_trail() -> None:

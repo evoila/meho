@@ -510,6 +510,27 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
   box-shadow: 0 0 6px color-mix(in oklch, var(--color-success) 80%, transparent);
 }
 
+/* The details next to the topology table and the estate map. A node with many
+   links scrolls in here and never makes the page longer: the panel is as high as
+   the map, and always fits under the top bar. A long name wraps, in a badge too. */
+#node-drawer {
+  max-height: min(max(24rem, 70dvh), calc(100dvh - var(--meho-topbar-height) - 2rem));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scroll-margin-bottom: 1rem;
+}
+
+#node-drawer .badge {
+  height: auto;
+  min-height: var(--size);
+  max-width: 100%;
+}
+
+/* A long kind leaves room for the name next to it. */
+#node-drawer h2 .badge {
+  max-width: 50%;
+}
+
 /* ════════════════════════════════════════════════════════════════════
    The estate overview (topology/estate.html).
 
@@ -533,13 +554,11 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
     grid-template-columns: minmax(0, 1fr) 26rem;
   }
 
-  /* In the table: next to every row, also far down, with its own scroll bar. */
+  /* In the table: next to every row, also far down. #node-drawer has the scroll bar. */
   .topology-details {
     position: sticky;
     top: calc(var(--meho-topbar-height) + 1rem);
     align-self: start;
-    max-height: calc(100dvh - var(--meho-topbar-height) - 2rem);
-    overflow-y: auto;
   }
 }
 

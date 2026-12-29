@@ -71,11 +71,6 @@ from tests.browser._layout_audit import (
 _TENANT = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _THEMES = ("dark", "light")
 
-
-class KnownDefectError(Exception):
-    """Raised only when a pre-existing tracked visual defect code is still present."""
-
-
 _CORE_PAGES: tuple[tuple[str, str], ...] = (
     ("dashboard", "/ui/"),
     ("connectors", "/ui/connectors"),
@@ -723,6 +718,43 @@ def test_approvals_modal_dense_visual_hygiene(
 
 
 @pytest.mark.parametrize("theme", _THEMES)
+def test_command_palette_visual_hygiene(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Open the command palette over a dense page: the first list, then a search with long names."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        palette = page.locator("#meho-palette")
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(console, "/ui/approvals", width, height)
+            page.keyboard.press("ControlOrMeta+k")
+            expect(palette).to_contain_text("Waiting approvals")
+            for name, text, shown in (
+                ("start", "", "Overview"),
+                ("found", "cluster", "namespace-management"),
+            ):
+                palette.get_by_role("combobox").fill(text)
+                expect(palette).to_contain_text(shown)
+                expect(palette.locator("#meho-palette-status")).not_to_have_text("Searching…")
+                capture_snapshot(page, f"palette_{name}_{theme}_{vp_name}")
+                assert_layout_clean(
+                    page,
+                    surface=f"palette-{name} ({theme}, {vp_name})",
+                    root="dialog[open]",
+                )
+            # Requests that differ only at the end of a long operation can be told apart.
+            cut = palette.locator('[data-palette-option="approvals"] .truncate').evaluate_all(
+                "all => all.filter(e => e.scrollWidth > e.clientWidth).map(e => e.innerText)"
+            )
+            assert cut == []
+            page.keyboard.press("Escape")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
 def test_approvals_list_timestamp_gate(
     browser: Browser,
     console_env: tuple[str, uuid.UUID],
@@ -783,30 +815,21 @@ def test_topology_table_layout_gate(
             console.assert_clean()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefectError,
-    reason="Pre-existing Topology #node-drawer raw ISO/overflow/height bugs; remove once fixed.",
-)
 def test_topology_drawer_layout_gate(
     browser: Browser,
     console_env: tuple[str, uuid.UUID],
 ) -> None:
-    """Locks in the layout gate on an open Topology #node-drawer once the drawer fix lands."""
+    """Strict layout gate on an open #node-drawer (dark & light, laptop & desktop)."""
     base_url, session_id = console_env
-    width, height = VIEWPORTS["laptop"]
-    with open_console(browser, base_url, session_id, theme="dark") as console:
-        _open_at_viewport(console, "/ui/topology/estate", width, height)
-        console.page.get_by_role("button", name="cluster-apps-01").first.click()
-        drawer = console.page.locator("aside#node-drawer")
-        expect(drawer).to_contain_text("/mcp/tools/call/call_operation")
-        console.assert_clean()
-        defects = audit_page_layout(console.page)
-        codes = {d.code for d in defects}
-        expected = {"raw_microsecond_iso", "container_border_overflow", "unbounded_drawer"}
-        if codes and codes <= expected:
-            raise KnownDefectError(f"Expected pre-existing drawer defects: {defects}")
-        assert_layout_clean(console.page, surface="topology-drawer (dark, laptop)")
+    for theme in _THEMES:
+        with open_console(browser, base_url, session_id, theme=theme) as console:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, "/ui/topology/estate", width, height)
+                console.page.get_by_role("button", name="cluster-apps-01").first.click()
+                drawer = console.page.locator("aside#node-drawer")
+                expect(drawer).to_contain_text("/mcp/tools/call/call_operation")
+                assert_layout_clean(console.page, surface=f"topology-drawer ({theme}, {vp_name})")
+            console.assert_clean()
 
 
 @pytest.fixture

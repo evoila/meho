@@ -8,8 +8,9 @@
   outerHTML on a row's "View" button click.
 
   Sections:
-    1. Header -- node identity (kind badge + name) + a close button.
-       topology-views.js puts the page's own empty drawer back.
+    1. Header -- two rows: the node (kind badge + name) with a close
+       button, then the buttons that act on it. topology-views.js puts the
+       page's own empty drawer back.
     2. Properties -- key fields rendered as a description list, plus
        the raw JSON properties bag in a <pre> for forensic shape.
     3. Outgoing + incoming edges -- per-direction list with edge
@@ -21,6 +22,9 @@
     5. "Impact", "Root cause" and the two "Path" links -- open the focused
        views of the estate page at this node.
     6. "History" link -- what changed on this node.
+
+  The drawer scrolls inside and wraps long names: see ``#node-drawer`` in
+  static/src/styles.css, which holds for all the fragments of this slot.
 
   Curated-edge writes (Task #1953):
     * The "Annotate edge" button (header, ``tenant_admin``-only soft-hide)
@@ -35,6 +39,9 @@
 -#}
 
 {% from "_components.html" import badge %}
+{% macro _when(at, shape="%Y-%m-%d %H:%M UTC") -%}
+  <time datetime="{{ at.isoformat(timespec="seconds") }}">{{ at.strftime(shape) }}</time>
+{%- endmacro %}
 {#-
   Per-curated-edge Remove control. Confirm-gated via ``hx-confirm`` (the
   destructive-removal confirm the issue requires: unannotate is a hard
@@ -66,15 +73,23 @@
   aria-label="Node detail drawer"
 >
   <div class="card-body space-y-3">
-    <header class="flex items-start justify-between gap-2">
-      <div>
-        <h2 class="card-title text-base">
-          {{ badge(node.kind, variant="quiet") }}
-          <span class="font-mono">{{ node.name }}</span>
+    <header class="space-y-2">
+      <div class="flex items-start justify-between gap-2">
+        <h2 class="card-title min-w-0 items-start text-base">
+          {{ badge(node.kind, variant="quiet", class="mt-0.5 shrink-0") }}
+          <span class="min-w-0 font-mono">{{ node.name }}</span>
         </h2>
-        <p class="text-xs text-muted">Node detail</p>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs shrink-0"
+          aria-label="Close node detail drawer"
+          data-drawer-close
+        >
+          Close
+        </button>
       </div>
-      <div class="flex items-center gap-1">
+      <div class="flex flex-wrap items-center gap-2">
+        <p class="mr-auto text-xs text-muted">Node detail</p>
         {#-
           Annotate-edge affordance -- soft-hidden for non-admins. The
           server-side ``tenant_admin`` gate on ``/ui/topology/edges*`` is
@@ -121,14 +136,6 @@
             <span class="htmx-indicator loading loading-spinner loading-xs" aria-hidden="true"></span>
           </button>
         {% endif %}
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs"
-          aria-label="Close node detail drawer"
-          data-drawer-close
-        >
-          Close
-        </button>
       </div>
     </header>
 
@@ -220,7 +227,7 @@
         <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Identities</h3>
         <div class="flex flex-wrap gap-1.5">
           {% for key_type, key_value in identities %}
-            <span class="badge badge-outline badge-xs gap-1 font-mono text-[0.7rem] py-2">
+            <span class="badge badge-outline badge-xs gap-1 font-mono text-[0.7rem]">
               <span class="text-subtle">{{ key_type }}:</span>
               <span>{{ key_value }}</span>
             </span>
@@ -232,26 +239,26 @@
     {# ---------- Properties ---------- #}
     <section aria-label="Node properties">
       <h3 class="text-sm font-semibold uppercase text-subtle">Properties</h3>
-      <dl class="mt-1 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
+      <dl class="mt-1 grid grid-cols-[fit-content(45%)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
         <dt class="text-subtle">Kind</dt>
         <dd>{{ node.kind }}</dd>
         <dt class="text-subtle">Name</dt>
-        <dd class="font-mono [overflow-wrap:anywhere]">{{ node.name }}</dd>
+        <dd class="font-mono">{{ node.name }}</dd>
         <dt class="text-subtle">Discovered by</dt>
         <dd>{{ node.discovered_by }}</dd>
         <dt class="text-subtle">First seen</dt>
         <dd>
-          <time datetime="{{ node.first_seen.isoformat() }}">{{ node.first_seen.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+          {{ _when(first_seen) }}
         </dd>
         <dt class="text-subtle">Last seen</dt>
         <dd>
-          {% if node.last_seen %}
-            <time datetime="{{ node.last_seen.isoformat() }}">{{ node.last_seen.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+          {% if last_seen %}
+            {{ _when(last_seen) }}
           {% else %}<span class="text-subtle">—</span>{% endif %}
         </dd>
         {% for prop_label, prop_val in structured_props | default([]) %}
           <dt class="text-subtle">{{ prop_label }}</dt>
-          <dd class="font-mono text-xs self-center [overflow-wrap:anywhere]">{{ prop_val }}</dd>
+          <dd class="font-mono text-xs self-center">{{ prop_val }}</dd>
         {% endfor %}
       </dl>
       {% if node.properties %}
@@ -268,12 +275,12 @@
         Outgoing edges ({{ outgoing_edges | length }})
       </h3>
       {% if outgoing_edges %}
-        <ul class="space-y-1 text-sm">
+        <ul class="space-y-2 text-sm">
           {% for edge in outgoing_edges %}
-            <li id="topology-edge-row-{{ edge.id }}" class="flex items-center gap-2">
+            <li id="topology-edge-row-{{ edge.id }}" class="flex flex-wrap items-center gap-x-2 gap-y-1">
               {{ badge(edge.kind, variant="outline", size="xs") }}
               <span class="text-subtle">&rarr;</span>
-              <span class="font-mono [overflow-wrap:anywhere]">{{ edge.to_endpoint.name }}</span>
+              <span class="font-mono">{{ edge.to_endpoint.name }}</span>
               {{ badge(edge.to_endpoint.kind, variant="quiet", size="xs") }}
               {% if edge.stitched %}
                 {{ badge("stitched", variant="primary", size="xs") }}
@@ -297,9 +304,9 @@
         Incoming edges ({{ incoming_edges | length }})
       </h3>
       {% if incoming_edges %}
-        <ul class="space-y-1 text-sm">
+        <ul class="space-y-2 text-sm">
           {% for edge in incoming_edges %}
-            <li id="topology-edge-row-{{ edge.id }}" class="flex items-center gap-2">
+            <li id="topology-edge-row-{{ edge.id }}" class="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span class="font-mono">{{ edge.from_endpoint.name }}</span>
               {{ badge(edge.from_endpoint.kind, variant="quiet", size="xs") }}
               <span class="text-subtle">&rarr;</span>
@@ -326,15 +333,15 @@
         Recent operations ({{ recent_ops | length }})
       </h3>
       {% if recent_ops %}
-        <ul class="space-y-1 text-sm">
-          {% for op in recent_ops %}
-            <li class="flex items-center gap-2">
-              <time class="text-xs text-muted" datetime="{{ op.occurred_at.isoformat() }}">
-                {{ op.occurred_at.isoformat() }}
-              </time>
-              {{ badge(op.method, variant="outline", size="xs") }}
-              <span class="font-mono text-xs">{{ op.path }}</span>
-              <span class="text-xs text-subtle">{{ op.status_code }}</span>
+        <ul class="space-y-2 text-sm">
+          {% for op, occurred_at in recent_ops %}
+            <li>
+              <div class="flex items-start gap-2">
+                {{ badge(op.method, variant="outline", size="xs", class="shrink-0") }}
+                <span class="min-w-0 flex-1 font-mono text-xs">{{ op.path }}</span>
+                <span class="shrink-0 text-xs text-subtle">{{ op.status_code }}</span>
+              </div>
+              <p class="text-xs text-muted">{{ _when(occurred_at, "%Y-%m-%d %H:%M:%S UTC") }}</p>
             </li>
           {% endfor %}
         </ul>

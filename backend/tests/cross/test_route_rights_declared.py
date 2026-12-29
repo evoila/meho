@@ -228,6 +228,7 @@ RIGHTS_IN_HANDLER: Final[frozenset[str]] = frozenset(
         "GET /ui/dashboard/recent-operations",
         "GET /ui/approvals/badge",
         "GET /ui/runs/notices",
+        "GET /ui/palette",
         "GET /ui/automation",
         "GET /ui/first-start",
     }

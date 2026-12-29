@@ -118,6 +118,7 @@ from meho_backplane.ui.routes.keycloak import build_keycloak_router
 from meho_backplane.ui.routes.memory import build_memory_router
 from meho_backplane.ui.routes.operations import build_operations_router
 from meho_backplane.ui.routes.pairing import build_pairing_router
+from meho_backplane.ui.routes.palette import build_palette_router
 from meho_backplane.ui.routes.pickers import build_pickers_router
 from meho_backplane.ui.routes.policy import build_policy_router
 from meho_backplane.ui.routes.principal_blocks import build_principal_blocks_router
@@ -159,6 +160,7 @@ __all__ = [
     "build_memory_router",
     "build_operations_router",
     "build_pairing_router",
+    "build_palette_router",
     "build_retrieval_router",
     "build_router",
     "build_runbooks_router",
@@ -215,6 +217,8 @@ def build_router() -> APIRouter:
     # Tenant picker + switch (#5240): literal ``/ui/tenant`` paths, ahead
     # of the stubs aggregate's placeholder ``/ui/{slug}``.
     router.include_router(build_tenant_router())
+    # The command palette on every page (Cmd+K / Ctrl+K): ``/ui/palette``.
+    router.include_router(build_palette_router())
     # Surface routers ahead of stubs -- their concrete paths win
     # the match against the stubs' placeholder ``/ui/{slug}``.
     router.include_router(build_broadcast_router())

@@ -90,7 +90,10 @@ func newCreateCmd() *cobra.Command {
 			"that runs the check at its site instead of the central check " +
 			"loop. It needs a runner of that name (else 422 " +
 			"sensor_runner_unknown) and an op the runner can run unattended " +
-			"(else 422 sensor_runner_op_unsupported).",
+			"(else 422 sensor_runner_op_unsupported): a typed op, not one made " +
+			"from an API file. The cadence must be interval (else 422 " +
+			"sensor_runner_needs_interval). `meho runner-principal checks <name>` " +
+			"lists the checks of a runner.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,

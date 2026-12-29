@@ -79,7 +79,12 @@ from meho_backplane.api.v1._person_writes import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
-from meho_backplane.checks.runner_binding import SensorRunnerBindingError
+from meho_backplane.checks.runner_binding import (
+    SensorRunnerBindingError,
+    SensorRunnerNeedsIntervalError,
+    SensorRunnerOpUnsupportedError,
+    SensorRunnerUnknownError,
+)
 from meho_backplane.checks.schemas import (
     SensorCadenceFilter,
     SensorCreate,
@@ -140,6 +145,25 @@ register_error(
     status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
     type_tag=SensorGraphNodeNotFoundError.error_code,
     loc=("body", "graph_node"),
+)
+
+register_error(
+    SensorRunnerUnknownError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag=SensorRunnerUnknownError.error_code,
+    loc=("body", "runner_name"),
+)
+register_error(
+    SensorRunnerOpUnsupportedError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag=SensorRunnerOpUnsupportedError.error_code,
+    loc=("body", "op_id"),
+)
+register_error(
+    SensorRunnerNeedsIntervalError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag=SensorRunnerNeedsIntervalError.error_code,
+    loc=("body", "cadence_kind"),
 )
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per route.
@@ -223,6 +247,10 @@ async def create_sensor(
     ``sensor_connector_mismatch`` unless the body sets ``force``. A target
     whose last probe failed and that has never answered a call is refused
     with 422 ``sensor_target_never_answered`` unless the body sets ``force``.
+    With ``runner_name`` the runner must exist in the tenant (422
+    ``sensor_runner_unknown``), the op must be a typed op the runner can run
+    unattended (422 ``sensor_runner_op_unsupported``), and the cadence must be
+    ``interval`` (422 ``sensor_runner_needs_interval``).
     """
     target_tenant = authorize_tenant_scope(operator, body.tenant_id)
     structlog.contextvars.bind_contextvars(
@@ -276,11 +304,9 @@ async def create_sensor(
     except SensorGraphNodeNotFoundError as exc:
         raise http_for(exc) from exc
     except SensorRunnerBindingError as exc:
-        # 422 -- the runner is unknown in this tenant, or runner checks are off.
-        raise HTTPException(
-            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=exc.error_code,
-        ) from exc
+        # 422 -- the runner is unknown in this tenant, cannot run the op, or
+        # the schedule is cron. Same list shape.
+        raise http_for(exc) from exc
     except SensorNameConflictError as exc:
         # 409 -- the (tenant_id, name) pair is already taken.
         raise HTTPException(
@@ -431,12 +457,13 @@ async def edit_sensor(
     except (
         SensorOperationNotFoundError,
         SensorRequiresSafeOperationError,
-        SensorRunnerBindingError,
     ) as exc:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=exc.error_code,
         ) from exc
+    except SensorRunnerBindingError as exc:
+        raise http_for(exc) from exc
     except SensorGraphNodeNotFoundError as exc:
         raise http_for(exc) from exc
     except SensorNameConflictError as exc:

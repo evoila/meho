@@ -371,6 +371,36 @@ func TestRunCreateLeavesRunnerNameOutWhenUnset(t *testing.T) {
 	}
 }
 
+// The reason a runner cannot run the check reaches the person.
+func TestRunCreateShowsWhyARunnerCannotRunTheCheck(t *testing.T) {
+	const reason = "a runner check uses an interval in seconds"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/sensors", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"detail":[{"loc":["body","cadence_kind"],"msg":"` + reason +
+			`","type":"sensor_runner_needs_interval"}]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	seedXDGAndToken(t, srv.URL)
+
+	cmd, _, stderr := newRunCmd(t)
+	err := runCreate(cmd, createOptions{
+		Name:              "disk",
+		ConnectorID:       "vmware-rest-9.0",
+		OpID:              "vmware.vm.list",
+		AssertionArg:      stubAssertion,
+		CadenceKind:       "cron",
+		CronExpr:          "0 2 * * *",
+		Runner:            "site-runner",
+		BackplaneOverride: srv.URL,
+	})
+	if err == nil || !strings.Contains(stderr.String(), "invalid request: "+reason) {
+		t.Errorf("want the reason, got err=%v stderr=%q", err, stderr.String())
+	}
+}
+
 func TestRunCreateSendsRunnerName(t *testing.T) {
 	raw := runCreateCapturingRawBody(t, "site-runner", stubAssertion)
 	if raw["runner_name"] != "site-runner" {

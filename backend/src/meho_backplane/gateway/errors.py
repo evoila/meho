@@ -20,12 +20,19 @@ half-authored document.
 from __future__ import annotations
 
 __all__ = [
+    "TYPED_OPS_ONLY_TEXT",
     "AssignmentOpNeedsApprovalError",
     "AssignmentOpNotSafeError",
+    "AssignmentOpNotTypedError",
     "AssignmentOpUnknownError",
     "AssignmentTargetUnknownError",
     "AssignmentValidationError",
 ]
+
+#: Why a runner cannot run an operation that has no handler of its own.
+TYPED_OPS_ONLY_TEXT = (
+    "a runner can run only typed operations; this operation was made from an API file"
+)
 
 
 class AssignmentValidationError(Exception):
@@ -85,6 +92,19 @@ class AssignmentOpNotSafeError(AssignmentValidationError):
             f"{safety_level!r}; the gateway authorizes only safety_level='safe' "
             "workloads in v1"
         )
+
+
+class AssignmentOpNotTypedError(AssignmentValidationError):
+    """An authored item's op has no handler the runner can import.
+
+    An operation made from an API file (a generic operation) runs only in
+    the central MEHO.
+    """
+
+    error_code = "assignment_op_not_typed"
+
+    def __init__(self, *, check_ref: str, op: str) -> None:
+        super().__init__(f"assignment item {check_ref!r} op {op!r}: {TYPED_OPS_ONLY_TEXT}")
 
 
 class AssignmentOpNeedsApprovalError(AssignmentValidationError):

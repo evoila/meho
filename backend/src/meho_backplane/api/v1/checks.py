@@ -67,6 +67,7 @@ from meho_backplane.gateway.deadman import clear_runner_stale
 from meho_backplane.gateway.errors import (
     AssignmentOpNeedsApprovalError,
     AssignmentOpNotSafeError,
+    AssignmentOpNotTypedError,
     AssignmentOpUnknownError,
     AssignmentTargetUnknownError,
     AssignmentValidationError,
@@ -132,6 +133,12 @@ register_error(
     loc=("body", "items"),
 )
 register_error(
+    AssignmentOpNotTypedError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag=AssignmentOpNotTypedError.error_code,
+    loc=("body", "items"),
+)
+register_error(
     AssignmentOpNeedsApprovalError,
     status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
     type_tag="assignment_op_requires_approval",
@@ -149,8 +156,10 @@ async def put_assignment(
 
     Validates every authored item before storing; a failing item is a
     structured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``
-    / ``assignment_op_not_safe`` / ``assignment_op_requires_approval``) and
-    nothing is written.
+    / ``assignment_op_not_safe`` / ``assignment_op_not_typed`` /
+    ``assignment_op_requires_approval``) and nothing is written. An operation
+    made from an API file is ``assignment_op_not_typed``: a runner can run
+    only typed operations.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_CHECKS_OP_IDS["put_assignment"],

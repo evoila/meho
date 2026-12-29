@@ -237,7 +237,9 @@ through):
   `PUT /api/v1/checks/assignment/{runner}` (`api/v1/checks.py`), which
   needs a person with the `tenant_admin` role (a service, agent or runner
   login gets 403 `human_principal_required`); a non-`safe` item gets 422
-  `assignment_op_not_safe` and nothing is stored. An item whose operation
+  `assignment_op_not_safe` and nothing is stored. An item whose operation has
+  no `handler_ref` (made from an API file) gets 422 `assignment_op_not_typed`.
+  An item whose operation
   waits for approval on every call (its own row, or `approvals.operations` of
   the install's or the tenant's policy file) gets 422
   `assignment_op_requires_approval`.
@@ -914,7 +916,11 @@ A Sensor with `runner_name = <runner>` is a check of that runner:
   the same check. An op that needs approval by a rule set after the Sensor was
   created leaves the runner's list too. Create, edit and the Dashboard file
   import refuse such an op for a bound Sensor
-  (`checks/runner_binding.py::require_runner_can_run`).
+  (`checks/runner_binding.py::require_runner_can_run`). They also refuse a
+  cron schedule (`require_interval_for_runner`, 422
+  `sensor_runner_needs_interval`; in the file import the problem
+  `dashboard_import_runner_needs_interval`). A stored bound Sensor with a cron
+  schedule still runs, and any other field of it can be edited.
   The Dashboard file import lists every such Sensor in one answer, together
   with the other problems of the file.
 - **Only to a runner that can schedule.** The runner names what it can do in
@@ -1148,6 +1154,25 @@ A Sensor with `runner_name = <runner>` is a check of that runner:
 
 The hand-written list (`PUT /api/v1/checks/assignment/{runner}`) still works;
 the docs call it the old way.
+
+**What a runner does, for an operator.** Two reads with the `operator` role
+(`api/v1/runner_views.py`, queries in `gateway/runner_views.py`), both outside
+the path cage of a runner login:
+
+- `GET /api/v1/runner-principals/{name}/checks` — the hand-written items in
+  their stored order, then the Sensors with this `runner_name` by name, also
+  the paused ones. The params of a check are left out.
+- `GET /api/v1/runner-principals/{name}/results` — the rows of
+  `runner_check_results`, newest first by `(received_at, id)`, with an exact
+  `check_ref` filter. The answer of the target (`result_payload`) is neither
+  read nor sent; `sensor_name` is set when `check_ref` is the id of a Sensor of
+  the tenant.
+
+Both give `{items, next_cursor}` with an opaque cursor; a cursor MEHO did not
+give out is 422 `runner_view_invalid_cursor`. A name that is no runner of the
+caller's tenant is 404 `runner_principal_not_found`; a revoked runner can
+still be read. The CLI verbs are `meho runner-principal checks <name>` (reads
+all pages) and `meho runner-principal results <name>` (one page).
 
 **Console fleet page (`/ui/runners`, #2589).** The read-only operator
 console surface for the fleet: one row per registered runner principal

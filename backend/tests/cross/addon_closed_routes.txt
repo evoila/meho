@@ -99,6 +99,8 @@ GET /api/v1/runbooks/templates
 GET /api/v1/runbooks/templates/{slug}
 GET /api/v1/runner-principals
 GET /api/v1/runner-principals/{name}
+GET /api/v1/runner-principals/{name}/checks
+GET /api/v1/runner-principals/{name}/results
 GET /api/v1/runner-principals/{name}/write-allowlist
 GET /api/v1/scheduler/triggers
 GET /api/v1/sensors

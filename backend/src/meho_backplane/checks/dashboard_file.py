@@ -64,7 +64,12 @@ from meho_backplane.checks.dashboard_file_schemas import (
 from meho_backplane.checks.dashboard_repository import create_dashboard, members_by_dashboard
 from meho_backplane.checks.dashboard_schemas import NoAnswerState, NotifyMinState
 from meho_backplane.checks.repository import create_sensor
-from meho_backplane.checks.runner_binding import SensorRunnerBindingError, require_runner_can_run
+from meho_backplane.checks.runner_binding import (
+    SensorRunnerBindingError,
+    SensorRunnerNeedsIntervalError,
+    require_interval_for_runner,
+    require_runner_can_run,
+)
 from meho_backplane.checks.schemas import SensorCreate
 from meho_backplane.checks.sensor_edit import _same_value, identity_after_change
 from meho_backplane.checks.service import (
@@ -310,11 +315,24 @@ async def _runner_problem(
 async def _bound_runner_problem(
     tenant_id: uuid.UUID, index: int, row: Sensor | None, body: SensorCreate
 ) -> ImportProblem | None:
-    """:func:`_runner_problem` for a stored Sensor bound to a runner that the file changes."""
+    """The problem when the file changes a stored Sensor so that its runner cannot run it.
+
+    The file gives it a cron schedule, or an op the runner cannot run
+    (:func:`_runner_problem`).
+    """
     if row is None or row.runner_name is None:
         return None
-    if not _changed(_current_sensor(row), _wanted_sensor(body)):
+    changed = _changed(_current_sensor(row), _wanted_sensor(body))
+    if not changed:
         return None
+    try:
+        require_interval_for_runner(body.cadence_kind, changed=changed)
+    except SensorRunnerNeedsIntervalError as exc:
+        return ImportProblem(
+            kind="dashboard_import_runner_needs_interval",
+            loc=("body", "file", "sensors", str(index), "cadence_kind"),
+            message=f"sensor {body.name!r}: {exc}",
+        )
     return await _runner_problem(tenant_id, index, body)
 
 
@@ -485,7 +503,8 @@ async def _sync_sensors(
 
     Raises:
         DashboardImportRefusedError: with every Sensor bound to a runner that
-            the file gives an op the runner cannot run, and every Sensor of
+            the file gives an op the runner cannot run or a cron schedule,
+            and every Sensor of
             *on_silent* that is new or moved now. Nothing is written.
     """
     names = [b.name for b in bodies]

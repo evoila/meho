@@ -989,6 +989,28 @@ const (
 	RunSummaryStateInProgress RunSummaryState = "in_progress"
 )
 
+// Defines values for RunnerCheckReadLastState.
+const (
+	RunnerCheckReadLastStateCritical RunnerCheckReadLastState = "critical"
+	RunnerCheckReadLastStateDegraded RunnerCheckReadLastState = "degraded"
+	RunnerCheckReadLastStateOk       RunnerCheckReadLastState = "ok"
+	RunnerCheckReadLastStateSkip     RunnerCheckReadLastState = "skip"
+	RunnerCheckReadLastStateUnknown  RunnerCheckReadLastState = "unknown"
+)
+
+// Defines values for RunnerCheckReadSource.
+const (
+	RunnerCheckReadSourceList   RunnerCheckReadSource = "list"
+	RunnerCheckReadSourceSensor RunnerCheckReadSource = "sensor"
+)
+
+// Defines values for RunnerResultReadStatus.
+const (
+	RunnerResultReadStatusError   RunnerResultReadStatus = "error"
+	RunnerResultReadStatusOk      RunnerResultReadStatus = "ok"
+	RunnerResultReadStatusRefused RunnerResultReadStatus = "refused"
+)
+
 // Defines values for SafetyOverlayEntrySafetyLevel.
 const (
 	SafetyOverlayEntrySafetyLevelCaution     SafetyOverlayEntrySafetyLevel = "caution"
@@ -12029,6 +12051,52 @@ type RunnerAssignment struct {
 	Items             *[]RunnerWorkItem `json:"items,omitempty"`
 }
 
+// RunnerCheckListResponse One page of the checks of a runner.
+type RunnerCheckListResponse struct {
+	Items      []RunnerCheckRead `json:"items"`
+	NextCursor *string           `json:"next_cursor"`
+}
+
+// RunnerCheckRead One check that a runner runs.
+type RunnerCheckRead struct {
+	// CheckRef The sensor id, or the `check_ref` of the list item.
+	CheckRef string `json:"check_ref"`
+
+	// CronExpr Set only for a sensor that was saved with a cron schedule.
+	CronExpr *string `json:"cron_expr"`
+
+	// IntervalSeconds The interval of a sensor. `null` for a list item: the runner runs it each time it asks for its list.
+	IntervalSeconds *int       `json:"interval_seconds"`
+	LastEvaluatedAt *time.Time `json:"last_evaluated_at"`
+
+	// LastState The last state of a sensor; `null` for a list item.
+	LastState *RunnerCheckReadLastState `json:"last_state"`
+
+	// Name The sensor name; `null` for a list item.
+	Name *string `json:"name"`
+	OpId string  `json:"op_id"`
+
+	// Source `sensor`: a sensor with this `runner_name`. `list`: an item of the hand-written list of the runner.
+	Source RunnerCheckReadSource `json:"source"`
+
+	// Status Closed lifecycle status of a :class:`Sensor`.
+	//
+	// ``ScheduledTriggerStatus`` minus the trigger-only terminal states:
+	// a sensor is either eligible for evaluation (:attr:`ACTIVE`) or held
+	// (:attr:`PAUSED`). This Task never writes ``paused`` -- ``status`` is
+	// not accepted at create; #2505 parks a row to ``paused`` (plus a
+	// ``status_reason``) when it hits an unparseable persisted cadence, and
+	// #2506's rollup derives ``skip`` for paused rows.
+	Status     SensorStatus `json:"status"`
+	TargetName *string      `json:"target_name"`
+}
+
+// RunnerCheckReadLastState The last state of a sensor; `null` for a list item.
+type RunnerCheckReadLastState string
+
+// RunnerCheckReadSource `sensor`: a sensor with this `runner_name`. `list`: an item of the hand-written list of the runner.
+type RunnerCheckReadSource string
+
 // RunnerEnrollRequest A runner's one-time code, its public key (a JWK, EC P-256) and its name.
 type RunnerEnrollRequest struct {
 	EnrollmentCode string                 `json:"enrollment_code"`
@@ -12228,6 +12296,32 @@ type RunnerResultBatch struct {
 	SetAsideLastAt *time.Time        `json:"set_aside_last_at"`
 	SetAsideTotal  *int              `json:"set_aside_total"`
 }
+
+// RunnerResultListResponse One page of the results of a runner, newest first.
+type RunnerResultListResponse struct {
+	Items      []RunnerResultRead `json:"items"`
+	NextCursor *string            `json:"next_cursor"`
+}
+
+// RunnerResultRead One stored result of a runner, without the answer of the target.
+type RunnerResultRead struct {
+	CheckRef string  `json:"check_ref"`
+	Error    *string `json:"error"`
+	OpId     string  `json:"op_id"`
+
+	// ReceivedAt When MEHO got the result.
+	ReceivedAt time.Time `json:"received_at"`
+	ResultUid  string    `json:"result_uid"`
+
+	// SensorName The sensor `check_ref` names; `null` when it names none.
+	SensorName *string `json:"sensor_name"`
+
+	// Status What the runner says about the call. It is not the state of a check.
+	Status RunnerResultReadStatus `json:"status"`
+}
+
+// RunnerResultReadStatus What the runner says about the call. It is not the state of a check.
+type RunnerResultReadStatus string
 
 // RunnerWorkItem One centrally-authorized operation for the runner to execute.
 //
@@ -16757,6 +16851,21 @@ type RegisterRunnerPrincipalApiV1RunnerPrincipalsPostParams struct {
 
 // ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetParams defines parameters for ShowRunnerPrincipalApiV1RunnerPrincipalsNameGet.
 type ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams defines parameters for ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGet.
+type ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams struct {
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetParams defines parameters for ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGet.
+type ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetParams struct {
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	CheckRef      *string `form:"check_ref,omitempty" json:"check_ref,omitempty"`
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -22292,6 +22401,12 @@ type ClientInterface interface {
 	// ShowRunnerPrincipalApiV1RunnerPrincipalsNameGet request
 	ShowRunnerPrincipalApiV1RunnerPrincipalsNameGet(ctx context.Context, name string, params *ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGet request
+	ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGet(ctx context.Context, name string, params *ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGet request
+	ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGet(ctx context.Context, name string, params *ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDelete request
 	RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDelete(ctx context.Context, name string, params *RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -26787,6 +26902,30 @@ func (c *Client) EnrollRunnerApiV1RunnerPrincipalsEnrollPost(ctx context.Context
 
 func (c *Client) ShowRunnerPrincipalApiV1RunnerPrincipalsNameGet(ctx context.Context, name string, params *ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewShowRunnerPrincipalApiV1RunnerPrincipalsNameGetRequest(c.Server, name, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGet(ctx context.Context, name string, params *ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetRequest(c.Server, name, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGet(ctx context.Context, name string, params *ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetRequest(c.Server, name, params)
 	if err != nil {
 		return nil, err
 	}
@@ -45329,6 +45468,196 @@ func NewShowRunnerPrincipalApiV1RunnerPrincipalsNameGetRequest(server string, na
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetRequest generates requests for ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGet
+func NewListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetRequest(server string, name string, params *ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/runner-principals/%s/checks", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetRequest generates requests for ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGet
+func NewListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetRequest(server string, name string, params *ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/runner-principals/%s/results", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.CheckRef != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "check_ref", runtime.ParamLocationQuery, *params.CheckRef); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -65665,6 +65994,12 @@ type ClientWithResponsesInterface interface {
 	// ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetWithResponse request
 	ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetWithResponse(ctx context.Context, name string, params *ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetParams, reqEditors ...RequestEditorFn) (*ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetResponse, error)
 
+	// ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetWithResponse request
+	ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetWithResponse(ctx context.Context, name string, params *ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams, reqEditors ...RequestEditorFn) (*ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse, error)
+
+	// ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetWithResponse request
+	ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetWithResponse(ctx context.Context, name string, params *ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetParams, reqEditors ...RequestEditorFn) (*ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse, error)
+
 	// RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDeleteWithResponse request
 	RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDeleteWithResponse(ctx context.Context, name string, params *RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDeleteParams, reqEditors ...RequestEditorFn) (*RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDeleteResponse, error)
 
@@ -71349,6 +71684,52 @@ func (r ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetResponse) Status() string
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *RunnerCheckListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *RunnerResultListResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -81579,6 +81960,24 @@ func (c *ClientWithResponses) ShowRunnerPrincipalApiV1RunnerPrincipalsNameGetWit
 		return nil, err
 	}
 	return ParseShowRunnerPrincipalApiV1RunnerPrincipalsNameGetResponse(rsp)
+}
+
+// ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetWithResponse request returning *ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse
+func (c *ClientWithResponses) ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetWithResponse(ctx context.Context, name string, params *ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams, reqEditors ...RequestEditorFn) (*ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse, error) {
+	rsp, err := c.ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGet(ctx, name, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse(rsp)
+}
+
+// ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetWithResponse request returning *ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse
+func (c *ClientWithResponses) ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetWithResponse(ctx context.Context, name string, params *ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetParams, reqEditors ...RequestEditorFn) (*ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse, error) {
+	rsp, err := c.ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGet(ctx, name, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse(rsp)
 }
 
 // RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDeleteWithResponse request returning *RevokeRunnerPrincipalApiV1RunnerPrincipalsNameRevokeDeleteResponse
@@ -92110,6 +92509,72 @@ func ParseShowRunnerPrincipalApiV1RunnerPrincipalsNameGetResponse(rsp *http.Resp
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest RunnerPrincipalRead
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse parses an HTTP response from a ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetWithResponse call
+func ParseListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse(rsp *http.Response) (*ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RunnerCheckListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse parses an HTTP response from a ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetWithResponse call
+func ParseListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse(rsp *http.Response) (*ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListResultsOfRunnerApiV1RunnerPrincipalsNameResultsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RunnerResultListResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

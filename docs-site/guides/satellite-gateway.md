@@ -83,9 +83,14 @@ How checks bound to a runner behave:
   older runner gets none, and its checks turn `unknown` until you update it.
 - Only an operation the runner can run unattended is allowed: a `safe` read
   with a handler on the runner that needs no approval. Create and edit refuse
-  any other operation (`sensor_runner_op_unsupported`). When an operator
+  any other operation (`sensor_runner_op_unsupported`). An operation made
+  from an API file has no handler on the runner, so it is refused with "a
+  runner can run only typed operations". When an operator
   later makes the operation wait for approval, MEHO takes the check off the
   runner's list.
+- The schedule is an interval in seconds. Create, edit and the dashboard file
+  import refuse a cron schedule (`sensor_runner_needs_interval`). A check that
+  already has a cron schedule keeps it until you change the schedule.
 - The runner sends the answer of the operation, also a list. MEHO reads the
   sensor's rule on that answer and sets the state. The runner never sends a
   state.
@@ -126,6 +131,20 @@ a runner.
 
 The hand-written list (`PUT /api/v1/checks/assignment/{runner}`) still works.
 Prefer sensors with a `runner_name`.
+
+To see what a runner does, an operator uses two commands:
+
+```bash
+meho runner-principal checks edge-dc-a
+meho runner-principal results edge-dc-a
+```
+
+`checks` lists the hand-written items first, then the sensors of the runner,
+also the paused ones. `results` shows the last stored results, newest first:
+which check ran, whether the call worked, and the class of the error. It does
+not show the answer of the target. `--check <check ref>` keeps the results of
+one check. For the state and value of a sensor, use
+`meho sensor results <sensor_id>`.
 
 While the switch is on, MEHO keeps the raw rows of runner results for 7 days
 (`RUNNER_CHECK_RESULTS_RETENTION_DAYS`; `0` keeps them). With the switch off,
@@ -384,8 +403,10 @@ meho runner-principal show edge-dc-a
 with `PUT /api/v1/checks/assignment/{runner}`. Each check names a
 target, a `safe` operation of a typed connector, and its params. The
 list also takes a cadence in seconds, but the runner does not use it yet:
-it runs every check on every 60-second loop. There is no CLI verb for it. The satellite picks up its list
-on its next poll. MEHO stores the results per runner; they do not feed
+it runs every check on every 60-second loop. An operation made from an API
+file is refused (`assignment_op_not_typed`), and then nothing of the list is
+saved. There is no CLI verb to set the list; `meho runner-principal checks
+edge-dc-a` shows it. The satellite picks up its list on its next poll. MEHO stores the results per runner; they do not feed
 sensors or dashboards.
 
 ## Liveness and the kill switch

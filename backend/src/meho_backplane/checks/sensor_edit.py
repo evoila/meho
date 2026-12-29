@@ -39,7 +39,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.attributes import flag_modified
 
 from meho_backplane.checks.assertions import AssertionSpec
-from meho_backplane.checks.runner_binding import require_runner_can_run
+from meho_backplane.checks.runner_binding import (
+    require_interval_for_runner,
+    require_runner_can_run,
+)
 from meho_backplane.checks.schemas import (
     _CONNECTOR_ID_MAX_LENGTH,
     _CRON_EXPR_MAX_LENGTH,
@@ -352,6 +355,8 @@ async def edit_sensor(
         SensorEditInvalidError: the Sensor after the edit is not valid.
         SensorOperationNotFoundError: the operation does not exist.
         SensorRequiresSafeOperationError: the operation is not a safe read.
+        SensorRunnerBindingError: the Sensor runs on a runner, and the runner
+            cannot run the operation or the edit sets a cron schedule.
         SensorNameConflictError: the new name is taken in the tenant.
     """
     now = now or datetime.now(UTC)
@@ -390,6 +395,8 @@ async def edit_sensor(
                 after["graph_node_id"] = str(resolved_node_id) if resolved_node_id else None
         if not after:
             return SensorEditResult(SensorRead.model_validate(row, from_attributes=True), {}, {})
+        if row.runner_name is not None:
+            require_interval_for_runner(merged.cadence_kind, changed=after)
         await _require_safe_read(tenant_id, merged, row.runner_name)
         await _lock_and_require_operation(session, tenant_id, merged)
         identity_sub = identity_after_change(row.identity_sub, editor_sub, after)

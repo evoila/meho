@@ -1,0 +1,5 @@
+## Note
+MEHO now refuses a check that a runner cannot run when you save it. An operation made from an API file is refused with HTTP 422 in the list of a runner (`PUT /api/v1/checks/assignment/{runner}`, code `assignment_op_not_typed`); such a list item never ran before. A sensor with a `runner_name` refuses a cron schedule (`sensor_runner_needs_interval`); a check that already has one keeps running. The 422 of a sensor that a runner cannot run now holds a list with the reason (`msg`) and the code (`type`), as other 422 answers do; before, `detail` was only the code. New commands: `meho runner-principal checks <name>` and `meho runner-principal results <name>`.
+
+## Action
+Run `meho runner-principal checks <name>` for each runner. If its hand-written list has an operation made from an API file, take that item out before you send the list again, and check that system with a sensor that has no runner. A script that compares `detail` with `sensor_runner_unknown` or `sensor_runner_op_unsupported` must read `detail[0].type`.

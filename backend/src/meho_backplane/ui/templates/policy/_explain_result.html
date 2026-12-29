@@ -11,8 +11,10 @@
                     form in place of the stored one, or none. ``login`` is
                     the id of the login asked for, else empty. ``draft``: the
                     file is a change that the page previews, not an upload.
+                    A caller that leaves it out means an upload.
 -#}
 {% from "_ui_kit.html" import notice %}
+{% set draft = draft | default(false) %}
 {% set new = "this change" if draft else "the file" %}
 {% set tones = {"run": "badge-success", "wait": "badge-warning", "deny": "badge-error"} %}
 {% macro card(answer, title, with_file=false) %}

@@ -28,6 +28,7 @@ from meho_backplane.chatops.channels import TEST_MESSAGE, seal_webhook_url
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalChatopsChannel, AuditLog
 from meho_backplane.operations import approval_rate_limit as limits
+from meho_backplane.ui.auth import revalidation
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import notifications
 from meho_backplane.ui.routes.approvals.step_limit import STEP_REFUSED_HEADER
@@ -97,6 +98,13 @@ def _send(method: str, path: str, login: Operator | None = None, **kwargs: Any) 
     login = login or _admin()
     csrf = kwargs.pop("csrf", True)
     session_id = _seed_session_sync(tenant_id=login.tenant_id, operator_sub=login.sub)
+    # The sign-in tells the menu the role, as it does for a real login.
+    revalidation.mark_session_validated(
+        session_id,
+        tenant_id=login.tenant_id,
+        tenant_admin=login.tenant_role is TenantRole.TENANT_ADMIN,
+        reader=login.tenant_role is TenantRole.READ_ONLY,
+    )
     client = _authenticated_client(session_id)
     headers = dict(_HX_HEADERS) if method == "POST" else {}
     if method == "POST" and csrf:
@@ -152,7 +160,7 @@ def test_the_page_shows_label_and_provider_only() -> None:
 
     assert answer.status_code == 200, answer.text
     rows = re.findall(
-        r"<tr data-chat-channel=.*?<td>(.*?)</td>\s*<td>(.*?)</td>", answer.text, re.DOTALL
+        r"<tr data-chat-channel=.*?<td[^>]*>(.*?)</td>\s*<td>(.*?)</td>", answer.text, re.DOTALL
     )
     assert rows == [
         ("Ops &lt;b&gt;room&lt;/b&gt;", "Slack"),
@@ -173,7 +181,7 @@ def test_the_page_reads_on_to_the_last_channel(monkeypatch: pytest.MonkeyPatch) 
     second = _send("GET", found.group(1)).text
     assert first.count("data-chat-channel=") == 2
     assert second.count("data-chat-channel=") == 1
-    assert "<td>e</td>" in second
+    assert re.search(r"<td[^>]*>e</td>", second)
     assert "data-chat-channels-next" not in second
     assert "data-chat-channels-first" in second
 

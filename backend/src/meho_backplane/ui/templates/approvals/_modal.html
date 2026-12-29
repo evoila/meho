@@ -172,6 +172,7 @@
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 {% from "_references.html" import subject %}
+{% from "_ui_kit.html" import timestamp %}
 {% from "vault/_kv_put_replaces.html" import kv_put_replaces_note %}
 {#- Mirror of the ops-launcher ``safety_badge`` mold (``operations/_results.html``):
     ``safety_level`` is the closed ``safe`` / ``caution`` / ``dangerous`` /
@@ -345,7 +346,7 @@
           </h4>
           {% if decision_ts %}
             <p class="text-sm text-muted">
-              <time datetime="{{ decision_ts }}" class="font-mono text-xs">{{ decision_ts }}</time>
+              {{ timestamp(decision_ts, class="text-xs") }}
             </p>
           {% endif %}
           {#- Why the request expired (#5030), with the advice to ask again. -#}
@@ -389,7 +390,7 @@
                   failed run shows its own start, not the first attempt's. -#}
               {% if request.run_started_at %}
                 <dt class="text-muted">Run started</dt>
-                <dd><time datetime="{{ request.run_started_at }}" class="font-mono text-xs" data-testid="approval-run-started-at">{{ request.run_started_at }}</time></dd>
+                <dd data-testid="approval-run-started-at">{{ timestamp(request.run_started_at, class="text-xs") }}</dd>
               {% endif %}
               {% if request.outcome %}
                 {% if request.outcome.result_status %}
@@ -435,7 +436,7 @@
               <dt class="text-muted">Checked by</dt>
               <dd>{{ subject(request.outcome_check.checker) }}</dd>
               <dt class="text-muted">Checked at</dt>
-              <dd><time datetime="{{ request.outcome_check.checked_at }}" class="font-mono text-xs">{{ request.outcome_check.checked_at }}</time></dd>
+              <dd>{{ timestamp(request.outcome_check.checked_at, class="text-xs") }}</dd>
             </dl>
           {% endif %}
           {% if request.outcome_unknown %}

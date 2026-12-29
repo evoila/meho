@@ -70,6 +70,9 @@ _OLD_MENU = [
     "/ui/run-approvals",
 ]
 
+#: Tabs that came later.
+_NEW_TABS = ["/ui/approvals/history", "/ui/approvals/notifications"]
+
 READER, OPERATOR, ADMIN = MenuRole.READER, MenuRole.OPERATOR, MenuRole.ADMIN
 
 
@@ -98,7 +101,7 @@ def test_eight_workspaces_and_settings_hold_every_old_page_once() -> None:
     assert [w.key for w in WORKSPACES if w.pinned] == ["settings"]
     assert len(WORKSPACES) == 9
     pages = [page for workspace in WORKSPACES for page in workspace.pages]
-    assert sorted(page.href for page in pages) == sorted(_OLD_MENU)
+    assert sorted(page.href for page in pages) == sorted(_OLD_MENU + _NEW_TABS)
     assert len({page.key for page in pages}) == len(pages)
 
 
@@ -151,11 +154,16 @@ def test_the_menu_link_opens_a_page_that_the_role_may_open() -> None:
 
 
 @pytest.mark.parametrize("role", [None, READER, OPERATOR, ADMIN])
-def test_only_an_admin_sees_the_tab_of_the_blocked_people(role: MenuRole | None) -> None:
+def test_only_an_admin_sees_the_tabs_of_the_blocked_people_and_the_chat_channels(
+    role: MenuRole | None,
+) -> None:
     known = {} if role is None else {"session_menu_role": role}
     tabs = _links(_render(active_surface="roles", **known), "meho-tabs")
     assert ("/ui/blocked-people" in tabs) is (role is ADMIN)
     assert "/ui/policy" in tabs
+    tabs = _links(_render(active_surface="approvals", **known), "meho-tabs")
+    assert ("/ui/approvals/notifications" in tabs) is (role is ADMIN)
+    assert "/ui/approvals/history" in tabs
 
 
 @pytest.mark.parametrize(

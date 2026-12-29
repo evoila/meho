@@ -1,0 +1,796 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Shift-left visual layout, data-hygiene and screenshot checks for the Web Console.
+
+Two halves:
+1. **Bad-case detector self-tests** prove every deterministic check in
+   :mod:`tests.browser._layout_audit` catches the real defect it guards against
+   (page horizontal overflow, container right-border overflow, clipped action
+   buttons, unbounded side drawers, DaisyUI ``.card-body`` flex-column inline
+   text splits, raw microsecond ISO timestamps with ``T`` or space separator,
+   and raw Python ``None``/``True``/``False`` table cells) and stays silent on
+   clean markup.
+2. **Real console surface checks** start the production FastAPI app with
+   realistic dense seed data, open core pages plus an interactive Approval
+   review modal and Topology node drawer at both laptop (``1280x800``) and
+   desktop (``1440x900``) viewports in both dark and light themes, run
+   :func:`audit_page_layout`, and save PNG snapshots when
+   ``MEHO_UI_SNAPSHOT_DIR`` is set (via ``./scripts/ui-visual-check.sh``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import respx
+from cryptography.fernet import Fernet
+from playwright.sync_api import Browser, expect, sync_playwright
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import (
+    ApprovalChatopsChannel,
+    ApprovalRequest,
+    AuditEventClass,
+    AuditLog,
+    CheckDashboard,
+    GraphEdge,
+    GraphNode,
+    RunApproval,
+    Target,
+    Tenant,
+)
+from meho_backplane.main import app
+from meho_backplane.settings import get_settings
+from meho_backplane.ui.auth.flow import clear_discovery_cache
+from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
+from tests._oidc_jwt_helpers import (
+    AUDIENCE,
+    ISSUER,
+    make_rsa_keypair,
+    mint_token,
+    mock_discovery_and_jwks,
+    public_jwks,
+)
+from tests.browser._console import Console, open_console, serve_console
+from tests.browser._layout_audit import (
+    VIEWPORTS,
+    assert_layout_clean,
+    audit_page_layout,
+    capture_snapshot,
+)
+
+_TENANT = uuid.UUID("11111111-1111-1111-1111-111111111111")
+_THEMES = ("dark", "light")
+
+
+class KnownDefectError(Exception):
+    """Raised only when a pre-existing tracked visual defect code is still present."""
+
+
+_CORE_PAGES: tuple[tuple[str, str], ...] = (
+    ("dashboard", "/ui/"),
+    ("connectors", "/ui/connectors"),
+    ("policy", "/ui/policy"),
+    ("audit", "/ui/audit"),
+    ("memory", "/ui/memory"),
+    ("get-started", "/ui/get-started"),
+    ("broadcast", "/ui/broadcast"),
+)
+
+#: The tabs of the Approvals workspace -> a text that the seeded page shows.
+_APPROVAL_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("approvals_pending", "/ui/approvals", "POST:/appliance/recovery/backup/job"),
+    ("approvals_history", "/ui/approvals/history", "withdrawn by the sender"),
+    ("run_approvals", "/ui/run-approvals", "gh:example/ops#3100"),
+    ("chat_channels", "/ui/approvals/notifications", "Platform on-call"),
+)
+
+
+# ---------------------------------------------------------------------------
+# Part 1: Deterministic bad-case self-tests for every detector
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def bare_browser() -> Iterator[Browser]:
+    with sync_playwright() as pw:
+        launched = pw.chromium.launch()
+        try:
+            yield launched
+        finally:
+            launched.close()
+
+
+@pytest.mark.parametrize(
+    ("expected_code", "html"),
+    [
+        (
+            "page_horizontal_overflow",
+            "<div style='width:2400px;height:40px'>wide</div>",
+        ),
+        (
+            "container_border_overflow",
+            """
+            <aside
+              id="node-drawer"
+              style="width:320px;max-height:400px;overflow-y:auto;border:1px solid #444;"
+            >
+              <p style="white-space:nowrap;">
+                /mcp/tools/call/call_operation_with_very_long_path_name_exceeding_scrollable_drawer
+              </p>
+            </aside>
+            """,
+        ),
+        (
+            "container_border_overflow",
+            """
+            <dialog open style="padding:0;border:0;">
+              <div class="modal-box" style="width:360px;max-height:400px;overflow-y:auto;">
+                <dl>
+                  <dt>path</dt>
+                  <dd style="white-space:nowrap;">
+                    /api/v1/very_long_unbroken_modal_value_overflowing_box_width_1234567890
+                  </dd>
+                </dl>
+              </div>
+            </dialog>
+            """,
+        ),
+        (
+            "clipped_primary_action",
+            """
+            <div style="width:260px;overflow-x:auto;border:1px solid #444;">
+              <table style="width:600px;">
+                <tr>
+                  <td style="width:480px;">long-host-name</td>
+                  <td><button type="button" class="btn">View</button></td>
+                </tr>
+              </table>
+            </div>
+            """,
+        ),
+        (
+            "unbounded_drawer",
+            """
+            <aside id="node-drawer" style="width:360px;height:1800px;border:1px solid #444;">
+              <p>Very tall drawer without internal vertical scroll</p>
+            </aside>
+            """,
+        ),
+        (
+            "unbounded_drawer",
+            """
+            <aside
+              id="node-drawer"
+              style="width:360px;height:1800px;overflow-x:hidden;border:1px solid #444;"
+            >
+              <p>Very tall drawer with overflow-x:hidden only</p>
+            </aside>
+            """,
+        ),
+        (
+            "unbounded_drawer",
+            """
+            <aside
+              id="node-drawer"
+              style="width:360px;height:1800px;overflow-y:auto;border:1px solid #444;"
+            >
+              <p>Very tall drawer with overflow-y:auto and no max-height cap</p>
+            </aside>
+            """,
+        ),
+        (
+            "flex_column_inline_split",
+            """
+            <div class="card" style="width:320px;">
+              <div class="card-body" style="display:flex;flex-direction:column;">
+                Click <strong>View</strong> on any row for details.
+              </div>
+            </div>
+            """,
+        ),
+        (
+            "raw_microsecond_iso",
+            """
+            <div class="card" style="width:420px;padding:12px;">
+              <p>2026-12-22T14:45:26.844448+00:00</p>
+            </div>
+            """,
+        ),
+        (
+            "raw_microsecond_iso",
+            """
+            <div class="card" style="width:420px;padding:12px;">
+              <p>2026-12-28T16:23:28.077130</p>
+            </div>
+            """,
+        ),
+        (
+            "raw_microsecond_iso",
+            """
+            <div class="card" style="width:420px;padding:12px;">
+              <p>2026-12-28 16:23:28.077130+00:00</p>
+            </div>
+            """,
+        ),
+        (
+            "raw_microsecond_iso",
+            """
+            <div class="card" style="width:420px;padding:12px;">
+              <p>2026-12-28 16:23:28.077130</p>
+            </div>
+            """,
+        ),
+        (
+            "raw_python_literal_cell",
+            """
+            <table>
+              <tr><th>fast_backup</th><td>None</td></tr>
+            </table>
+            """,
+        ),
+        (
+            "raw_python_literal_cell",
+            """
+            <dl><dt>enabled</dt><dd>True</dd></dl>
+            """,
+        ),
+        (
+            "raw_python_literal_cell",
+            """
+            <table>
+              <tr><th>verify_tls</th><td>False</td></tr>
+            </table>
+            """,
+        ),
+    ],
+)
+def test_self_detector_catches_bad_markup(
+    bare_browser: Browser, expected_code: str, html: str
+) -> None:
+    context = bare_browser.new_context(viewport={"width": 1280, "height": 800})
+    try:
+        page = context.new_page()
+        page.set_content(f"<!doctype html><html><body style='margin:0'>{html}</body></html>")
+        defects = audit_page_layout(page)
+        codes = {d.code for d in defects}
+        assert expected_code in codes, f"Expected {expected_code!r}, got {defects}"
+    finally:
+        context.close()
+
+
+def test_self_detector_passes_clean_markup(bare_browser: Browser) -> None:
+    context = bare_browser.new_context(viewport={"width": 1280, "height": 800})
+    try:
+        page = context.new_page()
+        page.set_content(
+            """<!doctype html>
+            <html><body style="margin:0;padding:16px;">
+              <div class="card" style="width:420px;border:1px solid #444;padding:12px;">
+                <div class="card-body" style="display:flex;flex-direction:column;">
+                  <p>Click <strong>View</strong> on any row for details.</p>
+                </div>
+                <table>
+                  <tr><th>fast_backup</th><td>&mdash;</td></tr>
+                  <tr>
+                    <th>Updated</th>
+                    <td>
+                      <time datetime="2026-12-22T14:45:26.844448+00:00">2026-12-22 14:45 UTC</time>
+                    </td>
+                  </tr>
+                </table>
+              </div>
+              <aside
+                id="node-drawer"
+                style="width:360px;max-height:500px;overflow-y:auto;border:1px solid #444;"
+              >
+                <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                  /mcp/tools/call/call_operation_with_very_long_path_name_truncated_cleanly
+                </div>
+                <button type="button" class="btn">Close</button>
+              </aside>
+            </body></html>"""
+        )
+        assert_layout_clean(page, surface="clean-markup")
+    finally:
+        context.close()
+
+
+# ---------------------------------------------------------------------------
+# Part 2: Real MEHO Console surfaces with realistic dense fixtures
+# ---------------------------------------------------------------------------
+
+
+async def _seed_realistic_estate(access_token: str) -> uuid.UUID:
+    """Seed realistic multi-surface data: approvals, dense topology & recent ops."""
+    now = datetime.now(UTC)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=_TENANT, slug="example-tenant", name="Example Tenant"))
+        await session.flush()
+
+        mapped_targets: list[Target] = []
+        mapped_target_nodes: list[GraphNode] = []
+        for idx, (slug, product) in enumerate(
+            [
+                ("cluster-apps-01", "k8s"),
+                ("cluster-infra-01", "k8s"),
+                ("cluster-mgmt-01", "k8s"),
+                ("vcenter-core-01", "vmware"),
+            ]
+        ):
+            t = Target(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                name=slug,
+                product=product,
+                host=f"{slug}.example.test",
+            )
+            session.add(t)
+            mapped_targets.append(t)
+            tn = GraphNode(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                target_id=t.id,
+                kind="target",
+                name=slug,
+                discovered_by=product,
+                source_scope=f"target:{t.id}",
+                first_seen=now - timedelta(days=60),
+                last_seen=now - timedelta(minutes=5 + idx),
+                properties={"git_version": "v1.34.5", "platform": "linux/amd64"},
+            )
+            session.add(tn)
+            mapped_target_nodes.append(tn)
+            for c in range(12):
+                child = GraphNode(
+                    id=uuid.uuid4(),
+                    tenant_id=_TENANT,
+                    target_id=t.id,
+                    kind="namespace" if product == "k8s" else "vm",
+                    name=f"{slug}-workload-service-{c:02d}",
+                    discovered_by=product,
+                    source_scope=f"target:{t.id}",
+                    first_seen=now - timedelta(days=30),
+                    last_seen=now - timedelta(minutes=10),
+                    properties={},
+                )
+                session.add(child)
+                session.add(
+                    GraphEdge(
+                        id=uuid.uuid4(),
+                        tenant_id=_TENANT,
+                        from_node_id=child.id,
+                        to_node_id=tn.id,
+                        kind="belongs-to",
+                        source="auto",
+                        discovered_by=product,
+                        first_seen=now - timedelta(days=30),
+                        last_seen=now - timedelta(minutes=10),
+                        properties={},
+                    )
+                )
+
+        for i in range(len(mapped_target_nodes) - 1):
+            session.add(
+                GraphEdge(
+                    id=uuid.uuid4(),
+                    tenant_id=_TENANT,
+                    from_node_id=mapped_target_nodes[i].id,
+                    to_node_id=mapped_target_nodes[i + 1].id,
+                    kind="depends-on",
+                    source="auto",
+                    discovered_by="stitcher",
+                    first_seen=now - timedelta(days=10),
+                    last_seen=now - timedelta(minutes=5),
+                    properties={},
+                )
+            )
+
+        for idx in range(40):
+            session.add(
+                Target(
+                    id=uuid.uuid4(),
+                    tenant_id=_TENANT,
+                    name=f"edge-worker-node-{idx:02d}",
+                    product="linux",
+                    host=f"edge-worker-node-{idx:02d}.example.test",
+                )
+            )
+
+        for idx in range(10):
+            session.add(
+                AuditLog(
+                    id=uuid.uuid4(),
+                    tenant_id=_TENANT,
+                    operator_sub="agent-worker",
+                    target_id=mapped_targets[0].id,
+                    method="MCP" if idx % 2 == 0 else "POST",
+                    path="/mcp/tools/call/call_operation"
+                    if idx % 2 == 0
+                    else "/api/v1/operations/preview",
+                    status_code=200 if idx % 3 else 403,
+                    request_id=uuid.uuid4(),
+                    duration_ms=42,
+                    occurred_at=now - timedelta(hours=idx, microseconds=844448),
+                    payload={},
+                )
+            )
+
+        ticket = "gh:example/ops#2165"
+        for step_idx in range(6):
+            op = (
+                "GET:/appliance/recovery/backup/schedules"
+                if step_idx % 2 == 0
+                else "GET:/appliance/recovery/backup/parts"
+            )
+            session.add(
+                ApprovalRequest(
+                    id=uuid.uuid4(),
+                    tenant_id=_TENANT,
+                    principal_sub="personal-agent-1",
+                    op_id=op,
+                    connector_id="vmware-rest-9.0",
+                    target_id=mapped_targets[3].id,
+                    params_hash=f"phash-w-{step_idx:02d}" + "0" * 52,
+                    preview_hash=f"vhash-w-{step_idx:02d}" + "0" * 52,
+                    status="withdrawn",
+                    work_ref=ticket,
+                    created_at=now - timedelta(minutes=20 - step_idx),
+                    expires_at=now + timedelta(hours=1),
+                    params={},
+                    proposed_effect={"op_id": op},
+                )
+            )
+        backup_params = {
+            "backup_encrypted": True,
+            "backup_password_secret_ref": "***REDACTED***",
+            "fast_backup": None,
+            "location": "sftp://10.0.0.10/backups/vcenter-core-01",
+            "parts": ["supervisors", "seat"],
+        }
+        session.add(
+            ApprovalRequest(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                principal_sub="personal-agent-1",
+                op_id="POST:/appliance/recovery/backup/job",
+                connector_id="vmware-rest-9.0",
+                target_id=mapped_targets[3].id,
+                params_hash="a" * 64,
+                preview_hash="b" * 64,
+                status="pending",
+                work_ref=ticket,
+                created_at=now - timedelta(minutes=2, microseconds=969190),
+                expires_at=now + timedelta(hours=1),
+                params=backup_params,
+                proposed_effect={
+                    "op_id": "POST:/appliance/recovery/backup/job",
+                    "safety_level": "dangerous",
+                    "registered_level": "dangerous",
+                    "summary": "Initiate backup on vcenter-core-01",
+                    "params_echo": backup_params,
+                },
+            )
+        )
+
+        _add_overview_and_approval_rows(session, mapped_targets, now)
+
+        made = await create_session(
+            session,
+            operator_sub="visual-admin",
+            tenant_id=_TENANT,
+            access_token=access_token,
+            refresh_token="made-up-refresh-token",
+            lifetime=timedelta(hours=1),
+            can_switch_tenant=True,
+            tenant_admin=True,
+        )
+        return uuid.UUID(str(made.id))
+
+
+def _add_overview_and_approval_rows(
+    session: AsyncSession, targets: list[Target], now: datetime
+) -> None:
+    """Rows for the Overview page and the four approval pages, with long names."""
+    # Not on ``cluster-apps-01``: long paths there also make its topology drawer
+    # wider than the page. That is part of the drawer defect its own test locks in.
+    for idx in range(24):
+        session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                operator_sub=f"service-account-nightly-automation-{idx % 3}",
+                target_id=targets[1 + idx % 3].id,
+                method="DISPATCH",
+                path=f"GET:/api/vcenter/namespace-management/software/clusters/{idx}/upgrade",
+                status_code=(200, 200, 500, 202, 403)[idx % 5],
+                request_id=uuid.uuid4(),
+                duration_ms=42,
+                occurred_at=now - timedelta(minutes=17 * idx, microseconds=844448),
+                payload={},
+                event_class=AuditEventClass.OPERATION_EXECUTION,
+            )
+        )
+    levels = ("caution", "safe", "destructive")
+    for idx in range(9):
+        status = ("pending", "approved", "rejected", "expired")[idx % 4]
+        decided = None if status in ("pending", "expired") else now - timedelta(minutes=30 + idx)
+        op = f"PATCH:/api/vcenter/namespace-management/clusters/{idx}/workload-networks/primary"
+        session.add(
+            ApprovalRequest(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                principal_sub="service-account-nightly-automation-0",
+                op_id=op,
+                connector_id="vmware-rest-9.0",
+                target_id=targets[idx % 4].id,
+                params_hash=f"{idx:064d}",
+                preview_hash=f"{idx + 100:064d}",
+                status=status,
+                reviewed_by="visual-admin" if decided else None,
+                work_ref=f"gh:example/ops#{3000 + idx}",
+                created_at=now - timedelta(hours=1, minutes=idx, microseconds=123456),
+                decided_at=decided,
+                expires_at=now + timedelta(hours=1 if status != "expired" else -1),
+                params={},
+                proposed_effect={
+                    "op_id": op,
+                    "safety_level": levels[idx % 3],
+                    "summary": "Change the primary workload network of the cluster, and restart "
+                    "each control plane node one after the other when the change is saved",
+                },
+            )
+        )
+    for idx in range(6):
+        session.add(
+            RunApproval(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                principal_sub=f"service-account-nightly-automation-{idx}",
+                work_ref=f"gh:example/ops#310{idx}",
+                entries=[{"connector_id": "vmware-rest-9.0", "op_id": "vm.power.on"}] * (idx + 1),
+                reason="Nightly patch of the test cluster",
+                requested_at=now - timedelta(hours=idx, microseconds=5),
+                expires_at=now + timedelta(hours=8 if idx < 5 else -1),
+                approved_at=now if idx == 2 else None,
+                approved_by_sub="visual-admin" if idx == 2 else None,
+                revoked_at=now if idx == 3 else None,
+                ended_at=now if idx == 4 else None,
+            )
+        )
+    for label, provider in (
+        ("Platform on-call", "slack"),
+        ("Change board of the data centre team, second and third shift", "teams_workflows"),
+        ("Night shift", "mattermost"),
+    ):
+        session.add(
+            ApprovalChatopsChannel(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                label=label,
+                provider=provider,
+                webhook_ciphertext=b"made-up",
+                enabled=True,
+                created_by_sub="visual-admin",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    for name in ("Core network", "Backup jobs"):
+        session.add(
+            CheckDashboard(id=uuid.uuid4(), tenant_id=_TENANT, name=name, created_by_sub="x")
+        )
+
+
+@pytest.fixture
+def console_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, uuid.UUID]]:
+    """Start the production console app against this test's isolated SQLite DB."""
+
+    def reset() -> None:
+        get_settings.cache_clear()
+        reset_fernet_cache_for_testing()
+        clear_discovery_cache()
+        clear_jwks_cache()
+
+    for name, value in {
+        "KEYCLOAK_ISSUER_URL": ISSUER,
+        "KEYCLOAK_AUDIENCE": AUDIENCE,
+        "VAULT_ADDR": "https://vault.test",
+        "UI_SESSION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "UI_KEYCLOAK_CLIENT_ID": "meho-web",
+        "UI_KEYCLOAK_CLIENT_SECRET": "test-client-secret",
+    }.items():
+        monkeypatch.setenv(name, value)
+    reset()
+
+    key = make_rsa_keypair("visual-hygiene")
+    token = mint_token(
+        key,
+        sub="visual-admin",
+        name="Visual Admin",
+        email=None,
+        tenant_id=str(_TENANT),
+        tenant_role="tenant_admin",
+        platform_admin=True,
+    )
+    session_id = asyncio.run(_seed_realistic_estate(token))
+
+    with respx.mock(assert_all_called=False) as router:
+        mock_discovery_and_jwks(router, public_jwks(key))
+        with serve_console(app) as url:
+            monkeypatch.setenv("BACKPLANE_URL", url)
+            get_settings.cache_clear()
+            yield url, session_id
+    reset()
+
+
+@pytest.fixture
+def browser(console_env: tuple[str, uuid.UUID]) -> Iterator[Browser]:
+    # Depend on console_env so asyncio.run() finishes before Playwright starts its loop.
+    del console_env
+    with sync_playwright() as pw:
+        launched = pw.chromium.launch()
+        try:
+            yield launched
+        finally:
+            launched.close()
+
+
+def _open_at_viewport(
+    console: Console,
+    path: str,
+    width: int,
+    height: int,
+) -> None:
+    console.page.set_viewport_size({"width": width, "height": height})
+    console.open(path)
+    if not path.endswith("/ui/broadcast"):
+        console.page.wait_for_load_state("networkidle")
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_core_pages_visual_hygiene(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    base_url, session_id = console_env
+    failures: list[str] = []
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for surface, path in _CORE_PAGES:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, path, width, height)
+                capture_snapshot(console.page, f"{surface}_{theme}_{vp_name}")
+                defects = audit_page_layout(console.page)
+                if defects:
+                    joined = "; ".join(str(d) for d in defects)
+                    failures.append(f"{surface} ({theme}, {vp_name}): {joined}")
+        console.assert_clean()
+    assert not failures, "Visual hygiene defects found:\n  - " + "\n  - ".join(failures)
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_approvals_modal_dense_visual_hygiene(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Open the dense approval review modal (6 withdrawn steps + None/bool params) and audit it."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(console, "/ui/approvals", width, height)
+            expect(console.page.locator("main")).to_contain_text(
+                "POST:/appliance/recovery/backup/job"
+            )
+            capture_snapshot(console.page, f"approvals_list_{theme}_{vp_name}")
+
+            # Open the live approval review modal via the Review button.
+            console.page.get_by_role("button", name="Review").first.click()
+            dialog = console.page.get_by_role("dialog").first
+            expect(dialog).to_be_visible()
+            expect(dialog).to_contain_text("fast_backup")
+            expect(dialog).to_contain_text("6 earlier steps")
+            capture_snapshot(console.page, f"approvals_modal_{theme}_{vp_name}")
+
+            # Audit the open dialog strictly with zero exemptions (including timestamps & literals).
+            assert_layout_clean(
+                console.page,
+                surface=f"approvals-modal ({theme}, {vp_name})",
+                root="dialog[open]",
+            )
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_approvals_list_timestamp_gate(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Every approval page keeps the layout rules, and shows no raw timestamp."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for surface, path, text in _APPROVAL_PAGES:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, path, width, height)
+                expect(console.page.locator("main")).to_contain_text(text)
+                capture_snapshot(console.page, f"{surface}_{theme}_{vp_name}")
+                assert_layout_clean(console.page, surface=f"{surface} ({theme}, {vp_name})")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_topology_estate_and_drawer_snapshots(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Render and snapshot Topology Estate, open Node Drawer, and Topology Table."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(console, "/ui/topology/estate", width, height)
+            expect(console.page.locator("main")).to_contain_text("cluster-apps-01")
+            capture_snapshot(console.page, f"topology_estate_{theme}_{vp_name}")
+            # Audit the estate page before opening the drawer (no page overflow or raw literals).
+            assert_layout_clean(console.page, surface=f"topology-estate ({theme}, {vp_name})")
+
+            # Open the live #node-drawer for cluster-apps-01 (12 edges + 10 recent ops).
+            console.page.get_by_role("button", name="cluster-apps-01").first.click()
+            drawer = console.page.locator("aside#node-drawer")
+            expect(drawer).to_contain_text("cluster-apps-01")
+            expect(drawer).to_contain_text("/mcp/tools/call/call_operation")
+            capture_snapshot(console.page, f"topology_drawer_{theme}_{vp_name}")
+
+            _open_at_viewport(console, "/ui/topology?view=table", width, height)
+            expect(console.page.locator("main")).to_contain_text("cluster-apps-01")
+            capture_snapshot(console.page, f"topology_table_{theme}_{vp_name}")
+        console.assert_clean()
+
+
+def test_topology_table_layout_gate(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+) -> None:
+    """Strict layout gate on /ui/topology?view=table (dark & light, laptop & desktop)."""
+    base_url, session_id = console_env
+    for theme in _THEMES:
+        with open_console(browser, base_url, session_id, theme=theme) as console:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, "/ui/topology?view=table", width, height)
+                assert_layout_clean(console.page, surface=f"topology-table ({theme}, {vp_name})")
+            console.assert_clean()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=KnownDefectError,
+    reason="Pre-existing Topology #node-drawer raw ISO/overflow/height bugs; remove once fixed.",
+)
+def test_topology_drawer_layout_gate(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+) -> None:
+    """Locks in the layout gate on an open Topology #node-drawer once the drawer fix lands."""
+    base_url, session_id = console_env
+    width, height = VIEWPORTS["laptop"]
+    with open_console(browser, base_url, session_id, theme="dark") as console:
+        _open_at_viewport(console, "/ui/topology/estate", width, height)
+        console.page.get_by_role("button", name="cluster-apps-01").first.click()
+        drawer = console.page.locator("aside#node-drawer")
+        expect(drawer).to_contain_text("/mcp/tools/call/call_operation")
+        console.assert_clean()
+        defects = audit_page_layout(console.page)
+        codes = {d.code for d in defects}
+        expected = {"raw_microsecond_iso", "container_border_overflow", "unbounded_drawer"}
+        if codes and codes <= expected:
+            raise KnownDefectError(f"Expected pre-existing drawer defects: {defects}")
+        assert_layout_clean(console.page, surface="topology-drawer (dark, laptop)")

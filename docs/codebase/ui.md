@@ -243,6 +243,10 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   theme, the Dark theme, or `evoila-system` on a light and on a dark
   computer. A script error, an answer with an error status, or a request to
   any address other than the console fails the test.
+- **Details panel.** `topology_drawer_browser.py` opens a node with 15 links and
+  10 operations next to the table and next to the map, in both themes at 1280x800
+  and 1440x900. The panel stays in the window, scrolls inside, and nothing in it is
+  wider than the panel, also with names that have no place to break a line.
 - **Contrast.** `_contrast.py` measures all visible text, hints in empty
   fields included, and asks for 4.5:1 (WCAG AA). It reads the background
   from a picture of the page, so gradients and half-transparent layers count
@@ -267,6 +271,11 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   first, and no page shows a secret that MEHO keeps. A new page in the menu
   needs a line in `PAGES`. A page with a known script fault is a strict
   expected failure, so the test fails when the fault is gone and the mark can go.
+- **Command palette.** `palette_browser.py` opens the palette with the keys and
+  the button, finds and opens records with the keyboard alone, and checks a
+  late answer, a failed search and an ended session. It measures the dialog in
+  both themes at 1280x800, 1440x900 and on a phone.
+  `MEHO_UI_SNAPSHOT_DIR=<folder>` keeps the pictures.
 - **Check of a running console.** `web_smoke_browser.py` tests
   `scripts/acceptance/web-smoke.sh`, which opens every menu page of a deployed
   console ([web-smoke.md](../acceptance/web-smoke.md)). It must pass on the
@@ -723,7 +732,8 @@ top bar: the `top_bar` macro from `meho_ui.shell` (meho-ui 0.10.0, its
 Knowledge use. It shows, at every screen width:
 
 - the MEHO logo and "Operator Console", linking to `/ui/`;
-- the **approvals bell** in the bar's notification slot (see below);
+- the **search button** of the command palette, for a signed-in person, and the
+  **approvals bell**, both in the bar's notification slot (see below);
 - the **user menu**: the person's name and initials, with **Account**
   (`/ui/account`) and **Sign out** (`/ui/auth/logout`). The link opens the "Sign out"
   page; its button sends the CSRF-checked POST that ends the session.
@@ -762,6 +772,41 @@ up the empty `start` slot is hidden; and `.meho-console-drawer` puts the
 side menu under the bar (`top` and `height` from
 `--meho-topbar-height`). Below `lg` the side menu still opens over the
 whole page, bar included.
+
+### The command palette (Cmd+K / Ctrl+K)
+
+Cmd+K on a Mac, Ctrl+K elsewhere, or the search button in the top bar opens a
+search over the page. It finds console pages, targets, approval requests that
+wait, agents and runbooks. The arrow keys move, Enter opens, Escape closes.
+With no text it shows the newest waiting requests and all pages.
+
+| Part | File |
+| ---- | ---- |
+| The list, `GET /ui/palette?q=<text>` | `routes/palette.py`, `palette/_results.html` |
+| The dialog, on every page of a signed-in person | `palette/_dialog.html`, included by `base.html` |
+| Keys, open and close | `static/src/app/command-palette.js` |
+
+- **Pages.** They come from `WORKSPACES` in `navigation.py`, so a new tab is found
+  with no work here. A page shows its workspace, and the name of a workspace
+  finds its pages. `tests/test_ui_palette.py` asks every page as each role
+  whether it opens.
+- **Who finds what.** Targets, agents and runbooks need the `operator` role, and
+  requests the check of the approvals page. A Reader finds pages only. Every
+  query has the tenant of the session, and the read scope of a service login
+  counts for targets.
+- **What is searched.** Only names that the list pages show: never the
+  parameters of a request, the prompt of an agent, the steps of a runbook or
+  the secret path of a target. MEHO does not log the search text.
+- **Look.** A waiting request has its target, time and ticket under the operation,
+  so two requests that differ only at the end can be told apart. The other kinds
+  have one line. `visual_hygiene_browser.py` has the open palette on dense data.
+- **Limits.** At most 6 matches of each kind. When there are more, a line says
+  "6 of 31 shown" and opens the page that lists them all.
+- **Failures.** When one read fails, the answer is 503, never a shorter list.
+  The dialog then removes the old links and says that the search did not work.
+  An ended session or a changed tenant closes the dialog, so its banner is seen.
+- **Fast typing.** A list belongs to its text. Enter before the new list is there
+  waits for it, and never opens a link of the old one.
 
 ### The failed-update message bar
 
@@ -3053,7 +3098,7 @@ the template.
 | `topology/table.html` | Full-page surface. Extends `base.html`; renders the filter bar + the sortable `<thead>` (via `{% include topology/_table_head.html %}`) + the `<tbody>` + the `#node-drawer` slot, which is hidden while it is empty. See [Layout of the table](#layout-of-the-table). |
 | `topology/_table_head.html` | Sortable `<thead id="topology-table-head">` partial. Rendered in-place from `table.html` on the full page (`oob` false) and re-emitted **out-of-band** from `_table_rows.html` on every HTMX swap (`oob` true, wrapped in a `<template>` per the htmx table-element caveat). The OOB re-render refreshes the server-computed `next_dir` sort links + active-column arrow so the direction toggles back on repeated clicks (issue #140) — without it the swap replaced only the `<tbody>` and the head stayed frozen at the pre-click direction. |
 | `topology/_table_rows.html` | `<tbody id="topology-table-body">` fragment swapped in by HTMX on a sort / filter change. Idempotent shape — re-rendered standalone on an HTMX request or included from the full page on a browser nav. On the standalone (`is_fragment`) render it also emits the OOB `_table_head.html` head alongside the body so the header sort state stays live. |
-| `topology/_drawer.html` | Drawer fragment with node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and links to the focused views of the estate map (**Impact**, **Root cause**, **Path**). |
+| `topology/_drawer.html` | Drawer fragment. Like every fragment in this slot it scrolls inside, is never higher than the window, and wraps long names (`#node-drawer` in `styles.css`). It has the node properties (id, kind, name, target_id, first_seen, last_seen, discovered_by, raw JSON), outgoing + incoming edges, recent operations on the node's target (empty for inner graph nodes with no `target_id`), and links to the focused views of the estate map (**Impact**, **Root cause**, **Path**). |
 | `topology/_drawer_not_found.html` | 404 drawer fragment for an unknown / cross-tenant node id. Same outer `aside#node-drawer` shape so the HTMX `outerHTML` swap remains semantically consistent. It has a **Close** button. By itself htmx does not show the answer of a 404; `topology-views.js` allows it for this drawer, so that the details of the node before never stay. |
 | `topology/_refresh_failed.html` | Shown under the **Refresh** button when MEHO refused the refresh or could not read the target (4xx / 502): what to fix, and the code of the REST route. By itself htmx does not show an error answer; `topology-views.js` allows it for this slot, also for `_refresh_not_found.html`, and only when the answer has the header `X-MEHO-Fragment: refresh-error`. So the error page of a proxy never lands there. |
 
@@ -3164,8 +3209,8 @@ audit class `audit_query`, the same as their REST routes.
 * With less than 52rem for the table, "First seen", "Product" and "Children" are
   left out (`@container`), so nothing is cut off. The details have these facts.
 * The details stay in view next to a row far down the table
-  (`.topology-details`). Below 64rem they are under the table, and the page
-  scrolls to them.
+  (`.topology-details`), and the page scrolls until all of the panel is in the
+  window. Below 64rem they are under the table, and the page scrolls to them.
 
 `tests/browser/topology_browser.py` measures this at 1280x800 and 1440x900, in
 the Light and the Dark theme.

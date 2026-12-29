@@ -1,0 +1,66 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The answer of ``GET /ui/palette``: the matches of the command palette, by
+  kind. ``command-palette.js`` moves through the links with the arrow keys; the
+  focus stays in the search field, so the links are out of the Tab order.
+
+  Context:
+    text   -- the text that was searched, "" for the first list
+    groups -- the kinds with a match (key / title / items / total /
+              all_href / all_label); an item is href / name / icon / detail
+
+  Names come from people and outside systems: autoescaping stays on.
+-#}
+{% from "_icons.html" import icon %}
+{% macro option(id, href, key) -%}
+<a
+  id="{{ id }}"
+  role="option"
+  aria-selected="false"
+  tabindex="-1"
+  href="/ui/{{ href[4:] }}"
+  data-palette-option="{{ key }}"
+  class="flex min-w-0 items-center gap-3 rounded-field px-3 py-2 text-sm aria-selected:bg-base-300"
+>{{ caller() }}</a>
+{%- endmacro %}
+{% for group in groups %}
+  <div
+    role="group"
+    aria-labelledby="meho-palette-title-{{ group.key }}"
+    data-palette-total="{{ group.total }}"
+    class="pb-2"
+  >
+    <div id="meho-palette-title-{{ group.key }}" class="px-3 pt-2 pb-1 text-xs font-semibold text-subtle">
+      {{ group.title }}
+    </div>
+    {% for item in group.items %}
+      {% call option("meho-palette-" ~ group.key ~ "-" ~ loop.index0, item.href, group.key) %}
+        {{ icon(item.icon, class="size-4 shrink-0") }}
+        {#- On a phone the detail goes under the name, so both can be read. For a
+            request it does on every screen: requests often differ only at the end
+            of a long operation or in the ticket. -#}
+        {% set one_line = group.key != "approvals" %}
+        <span class="flex min-w-0 flex-1 flex-col {{ 'sm:flex-row sm:items-center sm:gap-3' if one_line else '' }}">
+          <span class="truncate font-medium {{ 'sm:min-w-0 sm:flex-1' if one_line else '' }}" title="{{ item.name }}">{{ item.name }}</span>
+          {% if item.detail %}
+            <span class="truncate text-xs text-muted {{ 'sm:max-w-[55%] sm:shrink-0' if one_line else '' }}" title="{{ item.detail }}">{{ item.detail }}</span>
+          {% endif %}
+        </span>
+      {% endcall %}
+    {% endfor %}
+    {% if group.total > group.items | length %}
+      {% call option("meho-palette-" ~ group.key ~ "-all", group.all_href, "all") %}
+        {{ icon("arrow-right", class="size-4 shrink-0") }}
+        <span class="min-w-0 flex-1 truncate text-muted">
+          {{ group.items | length }} of {{ group.total }} shown. Type more, or open {{ group.all_label }}
+        </span>
+      {% endcall %}
+    {% endif %}
+  </div>
+{% else %}
+  <p class="px-3 py-10 text-center text-sm text-muted [overflow-wrap:anywhere]" data-palette-empty>
+    Nothing matches “{{ text }}”.
+  </p>
+{% endfor %}

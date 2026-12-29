@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hmac
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final, Literal
 from uuid import UUID
 
 import structlog
@@ -183,7 +183,7 @@ async def _target_label(target_id: UUID, tenant_id: UUID) -> str:
 
 
 async def _agent_row(grant: AgentGrantRead, tenant_id: UUID) -> dict[str, object]:
-    target_scope = grant.target_scope
+    target_scope = None if grant.target_scope == "*" else grant.target_scope
     try:
         target = await _target_label(UUID(target_scope), tenant_id) if target_scope else None
     except ValueError:
@@ -195,20 +195,27 @@ async def _agent_row(grant: AgentGrantRead, tenant_id: UUID) -> dict[str, object
         "op": grant.op_pattern,
         "connector": None,
         "target": target or "any target",
-        "effect": grant.verdict,
+        "allows": grant.verdict,
+        "effect": "expired" if _is_past(grant.expires_at) else "active",
+        "remediation": None,
         "created_by": grant.created_by_sub,
+        "created_at": grant.created_at,
         "expires_at": grant.expires_at,
     }
 
 
-async def _service_row(grant: ServiceGrantRead, tenant_id: UUID) -> dict[str, object]:
-    effect = "active"
+def _is_past(at: datetime | None) -> bool:
     # SQLite returns a naive datetime for a timezone-aware column; treat it
     # as UTC so the expiry comparison works on every database.
-    expires_at = as_utc(grant.expires_at)
+    until = as_utc(at)
+    return until is not None and until <= datetime.now(UTC)
+
+
+async def _service_row(grant: ServiceGrantRead, tenant_id: UUID) -> dict[str, object]:
+    effect = "active"
     if grant.revoked_at is not None:
         effect = "revoked"
-    elif expires_at is not None and expires_at <= datetime.now(UTC):
+    elif _is_past(grant.expires_at):
         effect = "expired"
     elif grant.orphaned:
         effect = "orphaned"
@@ -221,64 +228,89 @@ async def _service_row(grant: ServiceGrantRead, tenant_id: UUID) -> dict[str, ob
         "target": (
             await _target_label(grant.target_id, tenant_id) if grant.target_id else "targetless"
         ),
+        "allows": GrantVerdict.AUTO_EXECUTE.value,
         "effect": effect,
         "remediation": grant.orphan_remediation,
         "created_by": grant.created_by_sub,
+        "created_at": grant.created_at,
         "expires_at": grant.expires_at,
     }
 
 
+async def _grant_rows(
+    operator: Operator,
+    tenant_id: UUID,
+    *,
+    kind: str,
+    principal: str | None,
+    include_expired: bool,
+    include_revoked: bool,
+    offset: int,
+    limit: int,
+) -> tuple[list[dict[str, object]], bool]:
+    """One page of the grants of both kinds, newest first, and whether more follow.
+
+    Each kind gives its newest rows up to the end of the page, so no grant is
+    missing between two pages. Only a tenant admin gets agent grants.
+    """
+    window: dict[str, Any] = {
+        "principal_sub": principal,
+        "include_expired": include_expired,
+        "limit": offset + limit + 1,
+    }
+    found: list[AgentGrantRead | ServiceGrantRead] = []
+    if kind != "agent":
+        found += await ServicePrincipalGrantService().list_(
+            tenant_id, include_revoked=include_revoked, **window
+        )
+    if kind != "service" and operator.effective_tenant_role == TenantRole.TENANT_ADMIN:
+        found += await AgentGrantService().list_(tenant_id, **window)
+    # The order of both queries, with the id for grants of the same moment.
+    found.sort(key=lambda grant: (as_utc(grant.created_at), grant.id.hex), reverse=True)
+    rows = [
+        await _agent_row(grant, tenant_id)
+        if isinstance(grant, AgentGrantRead)
+        else await _service_row(grant, tenant_id)
+        for grant in found[offset : offset + limit]
+    ]
+    return rows, len(found) > offset + limit
+
+
 async def _index(
     request: Request,
+    kind: Literal["", "agent", "service"] = Query(default=""),
     principal: str | None = Query(default=None, max_length=512),
     include_expired: bool = Query(default=False),
     include_revoked: bool = Query(default=False),
-    service_offset: int = Query(default=0, ge=0),
-    agent_offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
     session: UISessionContext = _session,
     operator: Operator = Depends(_operator),
 ) -> HTMLResponse:
-    principal = principal.strip() if principal else None
-    service_grants = await ServicePrincipalGrantService().list_(
+    principal = (principal or "").strip()
+    rows, has_next = await _grant_rows(
+        operator,
         session.tenant_id,
-        principal_sub=principal or None,
+        kind=kind,
+        principal=principal or None,
         include_expired=include_expired,
         include_revoked=include_revoked,
-        limit=limit + 1,
-        offset=service_offset,
+        offset=offset,
+        limit=limit,
     )
-    agent_rows: list[dict[str, object]] = []
-    if operator.effective_tenant_role == TenantRole.TENANT_ADMIN:
-        agents = await AgentGrantService().list_(
-            session.tenant_id,
-            principal_sub=principal or None,
-            include_expired=include_expired,
-            limit=limit + 1,
-            offset=agent_offset,
-        )
-        agent_has_next = len(agents) > limit
-        agent_rows = [await _agent_row(entry, session.tenant_id) for entry in agents[:limit]]
-    else:
-        agent_has_next = False
-    service_has_next = len(service_grants) > limit
     csrf_token = mint_csrf_token(str(session.session_id))
     context = {
         "page_title": "Permission grants",
         "active_surface": "grants",
         "can_write": operator.effective_tenant_role == TenantRole.TENANT_ADMIN,
-        "agent_rows": agent_rows,
-        "service_rows": [
-            await _service_row(entry, session.tenant_id) for entry in service_grants[:limit]
-        ],
-        "principal": principal or "",
+        "rows": rows,
+        "kind": kind,
+        "principal": principal,
         "include_expired": include_expired,
         "include_revoked": include_revoked,
-        "service_offset": service_offset,
-        "agent_offset": agent_offset,
+        "offset": offset,
         "limit": limit,
-        "service_has_next": service_has_next,
-        "agent_has_next": agent_has_next,
+        "has_next": has_next,
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(request, "grants/index.html", context)

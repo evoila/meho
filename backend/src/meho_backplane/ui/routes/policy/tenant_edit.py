@@ -44,7 +44,9 @@ from meho_backplane.policy.approvals_part import (
     stricter_approvals,
 )
 from meho_backplane.policy.document import canonical_sha256
-from meho_backplane.policy.limits import LIMIT_LEVELS
+from meho_backplane.policy.limits import LIMIT_LEVELS, agent_limit
+from meho_backplane.policy.service import builtin_install_document
+from meho_backplane.policy.store import _documents
 from meho_backplane.policy.stored_edit import reads_back
 from meho_backplane.policy.tenant_edit import (
     NO_SUCH_RULE,
@@ -144,6 +146,7 @@ async def rule_form(
         async with get_sessionmaker()() as session:
             stored = await stored_tenant_document(session, operator.tenant_id)
             connectors = await rule_connector_choices(session, operator.tenant_id)
+            install, _ = await _documents(session, operator.tenant_id)
         old = next((r for r in stored.get("agents") or [] if r["name"] == rule), None)
         if rule and old is None:
             raise PolicyEditError(NO_SUCH_RULE)
@@ -156,6 +159,11 @@ async def rule_form(
         "callers": RULE_CALLERS,
         "roles": RULE_ROLES,
         "levels": LIMIT_LEVELS,
+        # The form warns about a rule above its limit; the preview refuses it.
+        "limits": {
+            caller: agent_limit(install.document if install else builtin_install_document(), caller)
+            for caller in RULE_CALLERS
+        },
         "connectors": connectors,
         # Shown too, so that an edit never drops one without a word.
         "gone_connectors": [name for name in named if name not in connectors],

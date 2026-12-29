@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The console's navigation: eight workspaces, and Settings at the bottom.
+"""The console's navigation: nine workspaces, and Settings at the bottom.
 
 The side menu has one link for each workspace. The pages of a workspace are the
 tabs above its content. ``base.html`` draws both from :data:`WORKSPACES`, so a
@@ -103,7 +103,18 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         (
             NavPage("approvals", "/ui/approvals", "Approvals"),
             NavPage("run-approvals", "/ui/run-approvals", "Run approvals"),
+        ),
+    ),
+    Workspace(
+        "access",
+        "Access & Policy",
+        "key-round",
+        (
+            NavPage("policy", "/ui/policy", "Policy", _ADMIN),
             NavPage("grants", "/ui/grants", "Grants"),
+            NavPage("risk-levels", "/ui/policy/risk-levels", "Risk levels", _ADMIN),
+            NavPage("roles", "/ui/roles", "Roles"),
+            NavPage("blocked-people", "/ui/blocked-people", "Blocked people", _ADMIN, True),
         ),
     ),
     Workspace(
@@ -163,9 +174,6 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         "Settings",
         "settings",
         (
-            NavPage("policy", "/ui/policy", "Policy", _ADMIN),
-            NavPage("roles", "/ui/roles", "Roles"),
-            NavPage("blocked-people", "/ui/blocked-people", "Blocked people", _ADMIN, True),
             NavPage("keycloak", "/ui/keycloak", "Keycloak"),
             NavPage("vault", "/ui/vault", "Vault"),
             NavPage("pairing", "/ui/pairing", "Pairing"),

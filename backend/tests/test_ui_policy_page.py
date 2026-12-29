@@ -57,6 +57,8 @@ from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the auto
 )
 
 _MENU_LINK = 'href="/ui/policy"'
+_RISK_LEVELS = "/ui/policy/risk-levels"
+_TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 
 
 @contextmanager
@@ -160,9 +162,9 @@ def test_page_lists_the_risk_level_edits(monkeypatch: pytest.MonkeyPatch) -> Non
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
     with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
-        empty = client.get("/ui/policy")
+        empty = client.get(_RISK_LEVELS)
         _store_policy_edit(safety_level="dangerous", reason="touches shared storage")
-        page = client.get("/ui/policy")
+        page = client.get(_RISK_LEVELS)
     assert empty.status_code == 200, empty.text
     assert "data-policy-risk-edits-empty" in empty.text
     assert page.status_code == 200, page.text
@@ -175,7 +177,62 @@ def test_page_lists_the_risk_level_edits(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "dangerous" in cells
     assert "touches shared storage" in cells
     assert _OP_ADMIN in cells
-    assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", cells)
+    at = re.search(r'<time datetime="[^"]+"[^>]*>(.*?)</time>', cells)
+    assert at is not None, cells
+    text = re.sub(r"<[^>]+>", "", at.group(1))
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", text)
+
+
+def test_the_admin_of_another_tenant_sees_no_risk_level_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+    _store_policy_edit(safety_level="dangerous", reason="touches shared storage")
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, tenant_id=_TENANT_B) as (client, _csrf):
+        other = client.get(_RISK_LEVELS)
+    assert other.status_code == 200, other.text
+    assert "data-policy-risk-edits-empty" in other.text
+    assert "touches shared storage" not in other.text and _OP_ID not in other.text
+
+
+@pytest.mark.parametrize(
+    "role", [TenantRole.READ_ONLY, TenantRole.OPERATOR], ids=["reader", "operator"]
+)
+def test_the_risk_levels_are_refused_to_everyone_but_an_admin(
+    monkeypatch: pytest.MonkeyPatch, role: TenantRole
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    status, text = _get_as(monkeypatch, role, _RISK_LEVELS, sub=_OP_OPERATOR)
+    assert status == 403
+    assert "data-policy-risk-edits" not in str(text)
+
+
+def _level_row(page: str, level: str) -> str:
+    row = re.search(rf'<tr data-risk-level="{level}">(.*?)</tr>', page, re.S)
+    assert row is not None, page
+    return row.group(1)
+
+
+def test_the_risk_levels_say_who_approves_and_never_guess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a stored policy that cannot be read, everything above safe waits."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
+        readable = client.get(_RISK_LEVELS).text
+        _store_a_policy_that_cannot_be_read()
+        damaged = client.get(_RISK_LEVELS).text
+    assert "cannot be read" not in readable
+    assert _level_row(readable, "safe").count("runs at once") == 2
+    for level in ("caution", "dangerous", "destructive"):
+        assert "runs at once" not in _level_row(readable, level)
+    assert "Operator" in _level_row(readable, "caution")
+    assert "The stored policy of this tenant cannot be read." in damaged
+    assert "Platform Admin" in _level_row(damaged, "caution")
+    for level in ("safe", "caution", "dangerous", "destructive"):
+        assert "runs at once" not in _level_row(damaged, level)
 
 
 def test_page_forms_post_with_htmx_and_have_no_inline_script(
@@ -222,7 +279,7 @@ def test_default_install_shows_the_page_and_its_menu_entry(monkeypatch: pytest.M
     ("role", "sub", "status", "marker"),
     [
         pytest.param(
-            TenantRole.TENANT_ADMIN, _OP_ADMIN, 200, "data-policy-risk-edits", id="case5-admin"
+            TenantRole.TENANT_ADMIN, _OP_ADMIN, 200, "data-policy-fixed-rules", id="case5-admin"
         ),
         pytest.param(
             TenantRole.READ_ONLY, _OP_OPERATOR, 403, "operator_required", id="case6-reader"
@@ -289,8 +346,8 @@ def test_first_line_names_the_parts_and_says_an_import_waits(
     assert status == 200, text
     words = " ".join(str(text).split())
     first_line = (
-        "This page shows the fixed rules, the risk-level edits, the rules for agents and the "
-        "imported policy files. An import waits for approval."
+        "Build a rule for agents, try a call, and then ask for the change. "
+        "Every change waits for approval."
     )
     assert first_line in words
     old_line = "The rules that decide which operations run at once and which wait for a person"

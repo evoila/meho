@@ -95,6 +95,7 @@ SURFACE_FEATURE: dict[str, str] = {
     "grants": "approvals",
     # The policy page shows which operations wait for approval.
     "policy": "approvals",
+    "risk-levels": "approvals",
     "run-approvals": "approvals",
     "blocked-people": "auth_tenancy",
     "roles": "auth_tenancy",

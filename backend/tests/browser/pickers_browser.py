@@ -252,7 +252,9 @@ def test_the_keyboard_picks_and_escape_closes_the_list_only(console: Console) ->
     name = "vcenter-core-vienna-01"
     expect(field).to_have_value(name)
     expect(sent).to_have_value(str(_target_id(name)))
-    expect(dialog.locator("[data-picker-note]")).to_contain_text(f"vmware · {_target_id(name)}")
+    expect(dialog.locator("[name=target_scope] + [data-picker-note]")).to_contain_text(
+        f"vmware · {_target_id(name)}"
+    )
     expect(field).to_be_focused()
     expect(page.locator(".picker-popup")).to_be_hidden()
     expect(dialog).to_be_visible()  # Enter picked, it did not send the form
@@ -280,7 +282,7 @@ def test_the_mouse_picks_and_a_change_drops_the_picked_id(console: Console) -> N
     field.press("End")
     field.press_sequentially("x")
     expect(sent).to_have_value(_MARKUP + "x")
-    expect(dialog.locator("[data-picker-note]")).to_be_hidden()
+    expect(dialog.locator("[name=target_scope] + [data-picker-note]")).to_be_hidden()
     expect(_status(page)).to_have_text("Nothing matches. What you typed stays in the field.")
 
     field.fill("*")

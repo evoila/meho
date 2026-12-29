@@ -22,7 +22,7 @@
   <div class="overflow-x-auto rounded-box border border-base-300" data-role-group="{{ group.path }}">
     <table class="table table-sm">
       <caption class="px-3 py-2 text-left font-mono text-xs text-muted">{{ group.path }}</caption>
-      <thead><tr><th scope="col">Username</th><th scope="col">Name</th><th scope="col">Notes</th></tr></thead>
+      <thead class="text-muted"><tr><th scope="col">Username</th><th scope="col">Name</th><th scope="col">Notes</th></tr></thead>
       <tbody>
         {% for person in group.people %}
           <tr data-person="{{ person.id }}">

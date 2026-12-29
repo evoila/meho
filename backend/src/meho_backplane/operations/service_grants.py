@@ -1229,7 +1229,7 @@ class ServicePrincipalGrantService:
             stmt = (
                 select(model)
                 .where(model.tenant_id == tenant_id)
-                .order_by(model.created_at.desc())
+                .order_by(model.created_at.desc(), model.id.desc())
                 .limit(limit + offset)
             )
             if principal_sub is not None:

@@ -123,7 +123,7 @@ _SURFACE_ROUTES = (
     "/ui/approvals",
     "/ui/connectors",
     "/ui/kb",
-    "/ui/roles",
+    "/ui/grants",
 )
 
 #: Subset of :data:`_SURFACE_ROUTES` that still render the chassis

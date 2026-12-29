@@ -3,7 +3,12 @@
 
 """``GET /ui/policy`` -- the tenant's policy, and the forms that change it.
 
-The page shows:
+``GET /ui/policy/risk-levels`` shows, with the same checks, what a call at each
+risk level does and who approves it, and the risk-level edits: the same rows as
+the override report (:func:`~meho_backplane.api.v1.operation_overrides.load_override_rows`,
+which calls :func:`~meho_backplane.operations.op_policy.list_overrides`).
+
+The policy page shows:
 
 * the agent grid: for personal agents and service agents, whether a
   ``caution`` and a ``dangerous`` call runs or waits, the outer limit of the
@@ -23,10 +28,7 @@ The page shows:
 * where each setting lives: this page, the grants page and the connector pages;
 * the fixed rules (:data:`~meho_backplane.policy.fixed_rules.FIXED_RULES`),
   each with its id ``floor:<id>`` and its sentence. They hold whatever the
-  policy says;
-* the risk-level edits: the same rows as the override report
-  (:func:`~meho_backplane.api.v1.operation_overrides.load_override_rows`,
-  which calls :func:`~meho_backplane.operations.op_policy.list_overrides`).
+  policy says.
 
 The page itself changes nothing: an import waits for approval. When a
 stored part of the policy cannot be read, the page says so first: every
@@ -102,7 +104,6 @@ async def _policy_page(
 ) -> HTMLResponse:
     """Render the page, after the checks of the module docstring."""
     operator = await resolve_policy_admin(request, session_ctx)
-    rows = await load_override_rows(operator, reduced_approval=False)
     # A stored part that cannot be read: the place in words, else "".
     not_readable = (await load_approve_policy(operator.tenant_id)).not_readable_in()
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
@@ -117,7 +118,6 @@ async def _policy_page(
                 (f"floor:{rule_id}", sentence)
                 for rule_id, sentence in fixed_rules.FIXED_RULES.items()
             ],
-            "rows": [row.model_dump() for row in rows],
             "policy_not_readable": not_readable,
             "may_edit": is_human_principal(operator),
             "may_edit_limits": operator.platform_admin and is_human_principal(operator),
@@ -125,6 +125,26 @@ async def _policy_page(
     )
     set_csrf_cookie(response, csrf_token)
     return response
+
+
+async def _risk_levels_page(
+    request: Request,
+    session_ctx: UISessionContext = _require_operator_dep,
+) -> HTMLResponse:
+    """Render what each risk level means here, and the risk-level edits."""
+    operator = await resolve_policy_admin(request, session_ctx)
+    return get_templates().TemplateResponse(
+        request,
+        "policy/risk_levels.html",
+        {
+            **await _stored_policy(operator),
+            "active_surface": "risk-levels",
+            "rows": await load_override_rows(operator, reduced_approval=False),
+            "policy_not_readable": (
+                await load_approve_policy(operator.tenant_id)
+            ).not_readable_in(),
+        },
+    )
 
 
 async def _stored_policy(operator: Operator) -> dict[str, Any]:
@@ -190,6 +210,7 @@ def build_policy_router() -> APIRouter:
     router = APIRouter(tags=["ui-policy"])
     routes: list[tuple[str, Any, str]] = [
         ("/ui/policy", _policy_page, "GET"),
+        ("/ui/policy/risk-levels", _risk_levels_page, "GET"),
         ("/ui/policy/file/preview", preview_file, "POST"),
         ("/ui/policy/file/import", import_file, "POST"),
         ("/ui/policy/limits/preview", preview_limits, "POST"),

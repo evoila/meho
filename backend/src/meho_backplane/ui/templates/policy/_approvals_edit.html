@@ -7,7 +7,7 @@
   same rules without a form. Each form posts to the preview, which writes nothing.
 -#}
 {% from "_picker.html" import picker %}
-<section class="space-y-3" data-policy-approvals>
+<section id="policy-approvals" class="scroll-mt-24 space-y-3" data-policy-approvals>
   <h2 class="text-lg font-semibold">Stricter approvals of this tenant</h2>
   <p class="text-sm text-muted">
     Who may approve a call that waits. A tenant can only ask for a higher role than the install
@@ -28,7 +28,7 @@
         <input type="hidden" name="based_on" value="{{ tenant_based_on }}" />
         {% for choice in approver_choices %}
           <label class="text-sm">A {{ choice.level }} call
-            <select name="{{ choice.level }}" class="select select-bordered select-sm">
+            <select name="{{ choice.level }}" class="select select-sm">
               <option value="">no rule here ({{ choice.lowest }} or higher)</option>
               {% for role in choice.roles %}<option value="{{ role }}"{% if role == choice.chosen %} selected{% endif %}>{{ role }} or higher</option>{% endfor %}
             </select>
@@ -74,7 +74,7 @@
           <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-sm font-mono" {{ picker("operations") }} />
         </label>
         <label class="text-sm">Who approves
-          <select name="approver" class="select select-bordered select-sm">
+          <select name="approver" class="select select-sm">
             {% for role in approver_roles %}<option value="{{ role }}">{{ role }} or higher</option>{% endfor %}
           </select>
         </label>

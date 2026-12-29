@@ -1336,8 +1336,11 @@ text as the import refusal. The entries are data: no call reads them
 ## The web console page
 
 `/ui/policy` (`ui/routes/policy/page.py`) is for a tenant admin (a Platform
-Admin counts as one); anyone else gets 403. Besides the fixed rules and the
-risk-level edits it shows:
+Admin counts as one); anyone else gets 403. `/ui/policy/risk-levels` has the
+same checks. It shows what an agent's call does at each risk level, the lowest
+role that approves it, and the risk-level edits. When a stored policy cannot be
+read, every level there says "waits". Besides the fixed rules the policy page
+shows:
 
 - the agent grid: for personal agents and service agents, whether a
   `caution` and a `dangerous` call runs or waits (`cells_of`), the outer
@@ -1377,7 +1380,10 @@ token, like every console form:
 - `POST /ui/policy/explain` answers why one call runs, waits or is denied,
   for yourself, for login groups or for a real login of the tenant
   (`explain_call`). With a policy file it shows the answer now and the
-  answer after an import of the file. It runs nothing and stores nothing.
+  answer after an import of the file. The preview of a change from the forms
+  below has this form too: it sends the changed policy as `file_b64`, so a
+  drafted rule is tried out before anybody asks for it. It runs nothing and
+  stores nothing.
 - `GET /ui/policy/explain/logins` lists the logins to pick from
   (`list_logins` in `policy/explain_logins.py`): people from Keycloak,
   agents, add-ons, and service logins that MEHO has seen. When Keycloak
@@ -1401,7 +1407,9 @@ file (`ui/routes/policy/tenant_edit.py`):
   rule `?rule=<name>`. It offers the connectors with an operation that the
   tenant can call now (`rule_connector_choices`). A connector that the rule
   names and that is off or gone stays in the list, with a note, so an edit
-  never drops it without a word. "Every connector" is a choice of its own: a
+  never drops it without a word. It also holds the outer limit of each caller:
+  `policy-rule-builder.js` says the rule in one sentence and warns above the
+  limit, and the preview is what refuses. "Every connector" is a choice of its own: a
   rule with no connector left never becomes a rule for all of them.
 - `POST /ui/policy/agents/preview` with `action` `add`, `change` or `remove`,
   and `POST /ui/policy/approvals/preview` with `action` `levels` (the role

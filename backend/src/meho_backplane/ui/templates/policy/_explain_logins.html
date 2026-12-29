@@ -5,7 +5,7 @@
   The logins of the tenant for the explain form
   (``GET /ui/policy/explain/logins``). ``logins`` is a TenantLogins.
 -#}
-<select name="login" aria-label="Login" class="select select-bordered select-sm w-full" data-policy-explain-logins>
+<select name="login" aria-label="Login" class="select select-sm w-full" data-policy-explain-logins>
   <option value="">no login: yourself, or the login groups</option>
   {% if logins.people %}
     <optgroup label="People">

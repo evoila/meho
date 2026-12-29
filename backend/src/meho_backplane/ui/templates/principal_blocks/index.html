@@ -1,4 +1,5 @@
 {% from "_components.html" import button %}
+{% from "_ui_kit.html" import empty_state, timestamp %}
 {% extends "base.html" %}
 
 {% block page_title %}Blocked people &middot; MEHO Operator Console{% endblock %}
@@ -23,7 +24,7 @@
     <h2 id="blocked-heading" class="text-lg font-semibold">Blocked now</h2>
     <div class="overflow-x-auto rounded-box border border-base-300">
       <table class="table table-sm">
-        <thead><tr>
+        <thead class="text-muted"><tr>
           <th>Login id</th><th>Agent</th><th>Tenant</th><th>Reason</th><th>Blocked by</th><th>Blocked at</th><th><span class="sr-only">Actions</span></th>
         </tr></thead>
         <tbody>
@@ -34,7 +35,7 @@
               <td class="max-w-xs break-all text-xs">{% if person.scope == scope_all %}All tenants{% else %}<span class="font-mono">{{ person.scope }}</span>{% endif %}</td>
               <td class="max-w-md break-words text-xs">{{ person.reason }}</td>
               <td class="max-w-xs break-all font-mono text-xs">{{ person.blocked_by_sub }}</td>
-              <td class="whitespace-nowrap text-xs">{{ person.blocked_at }}</td>
+              <td class="whitespace-nowrap text-xs">{{ timestamp(person.blocked_at) }}</td>
               <td class="text-right">
                 {% if person.sub == own_sub %}
                   {% if not platform_admin %}
@@ -54,7 +55,7 @@
               </td>
             </tr>
           {% else %}
-            <tr><td colspan="7" class="py-8 text-center text-muted">Nobody is blocked.</td></tr>
+            <tr><td colspan="7">{{ empty_state("Nobody is blocked.") }}</td></tr>
           {% endfor %}
         </tbody>
       </table>

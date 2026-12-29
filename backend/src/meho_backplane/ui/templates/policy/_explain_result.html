@@ -9,12 +9,15 @@
     * ``answer`` -- PolicyExplainResponse: what MEHO does with the call now.
                     ``with_file`` is the answer with the policy file of the
                     form in place of the stored one, or none. ``login`` is
-                    the id of the login asked for, else empty.
+                    the id of the login asked for, else empty. ``draft``: the
+                    file is a change that the page previews, not an upload.
 -#}
+{% set new = "this change" if draft else "the file" %}
+{% set tones = {"run": "badge-success", "wait": "badge-warning", "deny": "badge-error"} %}
 {% macro card(answer, title, with_file=false) %}
   <div class="mt-2 rounded-box border border-base-300 p-3 text-sm space-y-1" {% if with_file %}data-policy-explain-with-file="{{ answer.answer }}"{% else %}data-policy-explain-answer="{{ answer.answer }}"{% endif %}>
     {% if title %}<p class="text-muted">{{ title }}</p>{% endif %}
-    <p><span class="font-semibold">{{ answer.answer }}</span>: {{ answer.connector_id }} {{ answer.op_id }}{% if answer.target %} on {{ answer.target }}{% endif %}</p>
+    <p class="wrap-anywhere"><span class="badge badge-soft badge-sm font-semibold {{ tones.get(answer.answer, "") }}">{{ answer.answer }}</span> {{ answer.connector_id }} {{ answer.op_id }}{% if answer.target %} on {{ answer.target }}{% endif %}</p>
     {% if answer.asker %}<p>Asked as {{ answer.asker.kind }} with the role {{ answer.asker.role }}{% if answer.asker.kind == "user" %}, {{ "in the web console" if answer.asker.via == "web" else "with a tool" }}{% endif %}{% if login %}, login {{ login }}{% endif %}.</p>{% endif %}
     {% if answer.today and answer.today.reason %}<p>Why: {{ answer.today.reason }}</p>{% endif %}
     {% if answer.classification %}<p>Risk level: {{ answer.classification.risk_level }}.</p>{% endif %}
@@ -35,17 +38,17 @@
     {% if with_file and with_file.status == "error" %}
       <p class="alert alert-warning text-sm" data-policy-explain-error>{{ with_file.error }}</p>
     {% elif with_file %}
-      {{ card(with_file, "With the file, when it is imported", with_file=true) }}
+      {{ card(with_file, "With " ~ new ~ ", when it is " ~ ("applied" if draft else "imported"), with_file=true) }}
       {% set roles_now = answer.approvers.roles if answer.approvers else [] %}
       {% set roles_then = with_file.approvers.roles if with_file.approvers else [] %}
       {% if answer.answer != with_file.answer %}
-        <p class="text-sm font-semibold" data-policy-explain-change="answer">The file changes the answer: {{ answer.answer }} now, {{ with_file.answer }} with the file.</p>
+        <p class="text-sm font-semibold" data-policy-explain-change="answer">{{ new | capitalize }} changes the answer: {{ answer.answer }} now, {{ with_file.answer }} with {{ new }}.</p>
       {% elif roles_now != roles_then %}
-        <p class="text-sm font-semibold" data-policy-explain-change="approvers">The file changes who may approve: {{ roles_now | join(", ") or "nobody" }} now, {{ roles_then | join(", ") or "nobody" }} with the file.</p>
+        <p class="text-sm font-semibold" data-policy-explain-change="approvers">{{ new | capitalize }} changes who may approve: {{ roles_now | join(", ") or "nobody" }} now, {{ roles_then | join(", ") or "nobody" }} with {{ new }}.</p>
       {% elif with_file.approvers and with_file.approvers.reason %}
-        <p class="text-sm" data-policy-explain-change="not-known">The answer is the same with the file. MEHO cannot tell here if the file changes who may approve.</p>
+        <p class="text-sm" data-policy-explain-change="not-known">The answer is the same with {{ new }}. MEHO cannot tell here if {{ new }} changes who may approve.</p>
       {% else %}
-        <p class="text-sm" data-policy-explain-change="none">The answer and who may approve are the same with the file.</p>
+        <p class="text-sm" data-policy-explain-change="none">The answer and who may approve are the same with {{ new }}.</p>
       {% endif %}
     {% endif %}
     {% if login %}<p class="text-xs text-muted">MEHO does not ask here about a permission restriction of one session or of one login client. It can still refuse the real call.</p>{% endif %}

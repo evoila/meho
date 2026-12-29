@@ -1,0 +1,41 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The form that asks what MEHO does with one call (``POST /ui/policy/explain``).
+
+    explain_form(id, csrf_token)   on the Policy page, with an optional policy file
+    explain_form(id, draft=text)   in a preview: *draft* is the changed policy, base64
+
+  ``id`` starts the ids of the parts that htmx fills. In a fragment
+  ``csrf-token.js`` adds the token.
+-#}
+{% from "_picker.html" import picker %}
+{% macro _named(text) %}<span class="text-sm font-medium">{{ text }}</span>{{ caller() }}{% endmacro %}
+{% macro explain_form(id, csrf_token=none, draft=none) %}
+<form hx-post="/ui/policy/explain"{% if draft is none %} hx-encoding="multipart/form-data"{% endif %} hx-target="#{{ id }}-result" hx-swap="innerHTML"
+      {% if csrf_token %}hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'{% endif %} class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-3">
+  {% if draft is not none %}<input type="hidden" name="file_b64" value="{{ draft }}" />{% endif %}
+  <label class="flex flex-col gap-1">{% call _named("Connector") %}<input type="text" name="connector_id" required maxlength="256" placeholder="Search a connector" class="input input-sm w-full" {{ picker("connectors") }} />{% endcall %}</label>
+  <label class="flex flex-col gap-1">{% call _named("Operation") %}<input type="text" name="op_id" required maxlength="512" placeholder="Search an operation" class="input input-sm w-full" {{ picker("operations", connector_field="connector_id") }} />{% endcall %}</label>
+  <label class="flex flex-col gap-1">{% call _named("Target (optional)") %}<input type="text" name="target" maxlength="256" placeholder="Search a target" class="input input-sm w-full" {{ picker("targets") }} />{% endcall %}</label>
+  <label class="flex flex-col gap-1">{% call _named("Who calls") %}<select name="principal" class="select select-sm w-full">
+    <option value="person">a person</option>
+    <option value="agent">an agent</option>
+    <option value="service">a service</option>
+  </select>{% endcall %}</label>
+  <label class="flex flex-col gap-1">{% call _named("How a person calls") %}<select name="via" class="select select-sm w-full">
+    <option value="token">with a tool (personal agent)</option>
+    <option value="web">in the web console</option>
+  </select>{% endcall %}</label>
+  <label class="flex flex-col gap-1">{% call _named("Login groups (empty: yourself)") %}<input name="groups" maxlength="512" placeholder="for example Operators" class="input input-sm w-full" />{% endcall %}</label>
+  <div id="{{ id }}-logins" class="flex flex-col items-start gap-1">
+    <button type="button" class="btn btn-sm btn-outline" hx-get="/ui/policy/explain/logins" hx-target="#{{ id }}-logins" hx-swap="innerHTML" data-policy-explain-pick>Choose a real login</button>
+  </div>
+  {% if draft is none %}
+    <label class="flex flex-col gap-1">{% call _named("Policy file (optional)") %}<input type="file" name="file" accept=".yaml,.yml,.json" class="file-input file-input-sm w-full" />{% endcall %}</label>
+  {% endif %}
+  <div><button type="submit" class="btn btn-sm btn-primary" data-policy-explain-ask>Simulate</button></div>
+</form>
+<div id="{{ id }}-result" aria-live="polite"></div>
+{% endmacro %}

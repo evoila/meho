@@ -147,8 +147,14 @@ async def seed_target(
     product: str = "acme",
     asserted: str | None = None,
     deleted: bool = False,
+    probed_product: str | None = None,
 ) -> uuid.UUID:
-    """Store a target whose last probe found *version* (``None``: not known)."""
+    """Store a target whose last probe found *version* (``None``: not known).
+
+    With *probed_product* the probe ran and named that product, even when it
+    found no version.
+    """
+    probed = {"version": version, "product": probed_product or product}
     target_id = uuid.uuid4()
     async with get_sessionmaker()() as session, session.begin():
         session.add(
@@ -159,7 +165,7 @@ async def seed_target(
                 product=product,
                 host="system.example.test",
                 version=asserted,
-                fingerprint={"version": version, "product": product} if version else None,
+                fingerprint=probed if version or probed_product else None,
                 deleted_at=datetime.now(UTC) if deleted else None,
             )
         )

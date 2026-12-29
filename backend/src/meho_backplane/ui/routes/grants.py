@@ -70,6 +70,9 @@ __all__ = ["build_grants_router"]
 
 _session = Depends(require_ui_session)
 
+# The last grant a page may start after. The list of both kinds reads every row before it.
+_MAX_OFFSET: Final = 10_000
+
 
 async def _operator(session: UISessionContext = _session) -> Operator:
     operator = await ui_roles.lift_ui_operator(session)
@@ -250,20 +253,26 @@ async def _grant_rows(
 ) -> tuple[list[dict[str, object]], bool]:
     """One page of the grants of both kinds, newest first, and whether more follow.
 
-    Each kind gives its newest rows up to the end of the page, so no grant is
-    missing between two pages. Only a tenant admin gets agent grants.
+    Only a tenant admin gets agent grants. The database cuts the page of a
+    single kind. For both kinds together, each one gives its newest rows up to
+    the end of the page, so no grant is missing between two pages.
     """
+    services = kind != "agent"
+    agents = kind != "service" and operator.effective_tenant_role == TenantRole.TENANT_ADMIN
+    skipped = 0 if services and agents else offset
+    start = offset - skipped
     window: dict[str, Any] = {
         "principal_sub": principal,
         "include_expired": include_expired,
-        "limit": offset + limit + 1,
+        "offset": skipped,
+        "limit": start + limit + 1,
     }
     found: list[AgentGrantRead | ServiceGrantRead] = []
-    if kind != "agent":
+    if services:
         found += await ServicePrincipalGrantService().list_(
             tenant_id, include_revoked=include_revoked, **window
         )
-    if kind != "service" and operator.effective_tenant_role == TenantRole.TENANT_ADMIN:
+    if agents:
         found += await AgentGrantService().list_(tenant_id, **window)
     # The order of both queries, with the id for grants of the same moment.
     found.sort(key=lambda grant: (as_utc(grant.created_at), grant.id.hex), reverse=True)
@@ -271,9 +280,9 @@ async def _grant_rows(
         await _agent_row(grant, tenant_id)
         if isinstance(grant, AgentGrantRead)
         else await _service_row(grant, tenant_id)
-        for grant in found[offset : offset + limit]
+        for grant in found[start : start + limit]
     ]
-    return rows, len(found) > offset + limit
+    return rows, len(found) > start + limit
 
 
 async def _index(
@@ -282,7 +291,7 @@ async def _index(
     principal: str | None = Query(default=None, max_length=512),
     include_expired: bool = Query(default=False),
     include_revoked: bool = Query(default=False),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=_MAX_OFFSET),
     limit: int = Query(default=100, ge=1, le=500),
     session: UISessionContext = _session,
     operator: Operator = Depends(_operator),
@@ -311,6 +320,7 @@ async def _index(
         "offset": offset,
         "limit": limit,
         "has_next": has_next,
+        "next_page": has_next and offset + limit <= _MAX_OFFSET,
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(request, "grants/index.html", context)

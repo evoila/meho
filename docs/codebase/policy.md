@@ -1338,7 +1338,11 @@ text as the import refusal. The entries are data: no call reads them
 `/ui/policy` (`ui/routes/policy/page.py`) is for a tenant admin (a Platform
 Admin counts as one); anyone else gets 403. `/ui/policy/risk-levels` has the
 same checks. It shows what an agent's call does at each risk level, the lowest
-role that approves it, and the risk-level edits. When a stored policy cannot be
+role that approves it, and the risk-level edits of the install and of the
+current tenant. A Platform Admin sees no edit of another tenant there; the
+override report (`/ui/connectors/overrides`) lists them all with their tenant.
+The role comes from the approve rule itself, so a mistake in another part of
+the policy never shows a lower one. When a stored policy cannot be
 read, every level there says "waits". Besides the fixed rules the policy page
 shows:
 

@@ -1230,7 +1230,8 @@ class ServicePrincipalGrantService:
                 select(model)
                 .where(model.tenant_id == tenant_id)
                 .order_by(model.created_at.desc(), model.id.desc())
-                .limit(limit + offset)
+                .limit(limit)
+                .offset(offset)
             )
             if principal_sub is not None:
                 stmt = stmt.where(model.principal_sub == principal_sub)
@@ -1241,9 +1242,7 @@ class ServicePrincipalGrantService:
                 stmt = stmt.where(or_(model.expires_at.is_(None), model.expires_at > now))
             result = await session.execute(stmt)
             entries = [_grant_read(row) for row in result.scalars().all()]
-            entries.sort(key=lambda entry: entry.created_at, reverse=True)
-            page = entries[offset : offset + limit]
-            return await classify_orphaned_grants(session, tenant_id, page)
+            return await classify_orphaned_grants(session, tenant_id, entries)
 
 
 # ---------------------------------------------------------------------------

@@ -4,8 +4,10 @@
 
   The "Risk levels" page (``GET /ui/policy/risk-levels``). It only reads.
 
-    * ``grid``, ``grid_levels``, ``approver_choices`` -- as on the Policy page.
-    * ``rows`` -- list[OperationOverrideRow]: the risk-level edits.
+    * ``grid``, ``grid_levels`` -- as on the Policy page.
+    * ``approvers`` -- dict: risk level to the lowest role that approves it.
+    * ``rows`` -- list[OperationOverrideRow]: the risk-level edits of the
+                  install and of this tenant only.
     * ``policy_not_readable`` -- str: the stored policy that cannot be read, else empty.
 -#}
 {% extends "base.html" %}
@@ -35,15 +37,13 @@
         <th scope="col">Lowest role that approves</th>
       </tr></thead>
       <tbody>
-        {% set approvers = {} %}
-        {% for choice in approver_choices %}{% set _ = approvers.update({choice.level: choice.chosen or choice.lowest}) %}{% endfor %}
-        {% for level in ("safe", "caution", "dangerous", "destructive") %}
+        {% for level in approvers %}
           <tr data-risk-level="{{ level }}">
             <th scope="row" class="font-mono">{{ level }}</th>
             {% for _column, cells, _limit in grid %}
               <td>{{ cell("wait" if policy_not_readable or level == "destructive" else "run" if level == "safe" else cells[grid_levels.index(level)]) }}</td>
             {% endfor %}
-            <td>{{ "Platform Admin" if policy_not_readable else approvers.get(level, "unknown") }}</td>
+            <td>{{ approvers[level] }}</td>
           </tr>
         {% endfor %}
       </tbody>

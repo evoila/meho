@@ -30,12 +30,13 @@ from fastapi.testclient import TestClient
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import TenantPolicy
+from meho_backplane.db.models import OperationPolicyOverride, TenantPolicy
 from meho_backplane.main import app as console_app
 from meho_backplane.policy import fixed_rules
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
 from meho_backplane.ui.routes.policy import POLICY_NEEDS_ADMIN, build_policy_router
+from meho_backplane.ui.routes.policy import page as page_route
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests.test_ui_auth_flow import (
     _mock_oidc_metadata,
@@ -197,6 +198,45 @@ def test_the_admin_of_another_tenant_sees_no_risk_level_edit(
     assert "touches shared storage" not in other.text and _OP_ID not in other.text
 
 
+def test_a_platform_admin_sees_only_the_risk_level_edits_of_the_current_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Platform Admin may read every tenant, but the page says "this tenant"."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    edits = {None: "for the install", _TENANT_A: "for tenant a", _TENANT_B: "for tenant b"}
+
+    async def _store() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            for tenant_id, reason in edits.items():
+                session.add(
+                    OperationPolicyOverride(
+                        tenant_id=tenant_id,
+                        product="vmware",
+                        version="9.0",
+                        impl_id="vmware-rest",
+                        op_id="GET:/made-up",
+                        safety_level="dangerous",
+                        reason=reason,
+                        set_by_sub="fixture",
+                    )
+                )
+
+    asyncio.run(_store())
+    for mine, other in ((_TENANT_A, _TENANT_B), (_TENANT_B, _TENANT_A)):
+        with _signed_in(
+            monkeypatch, TenantRole.TENANT_ADMIN, platform_admin=True, tenant_id=mine
+        ) as (client, _csrf):
+            page = client.get(_RISK_LEVELS)
+        assert page.status_code == 200, page.text
+        rows = re.findall(r"<tr data-policy-risk-edit data-op-id.*?</tr>", page.text, re.S)
+        assert len(rows) == 2
+        for row in rows:
+            assert ("whole install" in row) == (edits[None] in row)
+            assert ("this tenant" in row) == (edits[mine] in row)
+        assert edits[other] not in page.text
+
+
 @pytest.mark.parametrize(
     "role", [TenantRole.READ_ONLY, TenantRole.OPERATOR], ids=["reader", "operator"]
 )
@@ -354,7 +394,36 @@ def test_first_line_names_the_parts_and_says_an_import_waits(
     assert old_line not in words
 
 
+@pytest.mark.parametrize("damaged", ["tenant", "install"])
+def test_a_mistake_in_another_part_of_the_policy_never_lowers_who_approves(
+    monkeypatch: pytest.MonkeyPatch, damaged: str
+) -> None:
+    """The page names the role the approve rule asks for, whatever else cannot be read."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    stricter = {"approvals": {"levels": {"caution": "Admin", "dangerous": "Platform Admin"}}}
+    if damaged == "tenant":
+        _store_tenant_policy({**stricter, "agents": "damaged"})
+    else:
+        _store_tenant_policy(stricter)
+        monkeypatch.setattr(
+            "meho_backplane.policy.service.builtin_install_document", lambda: {"limits": "damaged"}
+        )
+        monkeypatch.setattr(page_route, "builtin_install_document", lambda: {"limits": "damaged"})
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
+        page = client.get(_RISK_LEVELS)
+    assert page.status_code == 200, page.text
+    shown = [
+        re.sub(r"<[^>]+>", "", _level_row(page.text, level).rsplit("<td>", 1)[1]).strip()
+        for level in ("safe", "caution", "dangerous", "destructive")
+    ]
+    assert shown == ["Operator", "Admin", "Platform Admin", "Admin"]
+
+
 def _store_a_policy_that_cannot_be_read() -> None:
+    _store_tenant_policy({"approvals": {"levels": {"dangerous": 42}}})
+
+
+def _store_tenant_policy(document: dict[str, object]) -> None:
     """Write the tenant's stored policy row by hand: no route can store a part MEHO cannot read."""
 
     async def _do() -> None:
@@ -362,7 +431,7 @@ def _store_a_policy_that_cannot_be_read() -> None:
             session.add(
                 TenantPolicy(
                     tenant_id=_TENANT_A,
-                    document={"approvals": {"levels": {"dangerous": 42}}},
+                    document=document,
                     set_by_sub="fixture",
                 )
             )

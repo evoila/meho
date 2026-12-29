@@ -7,6 +7,7 @@
     * ``rows`` -- list[dict]: one page, newest first. ``allows`` is what the
                   grant decides, ``effect`` whether it counts now.
     * ``has_next``, ``offset``, ``limit`` -- the page.
+    * ``next_page`` -- bool: older grants follow and the list goes that far.
     * ``kind``, ``principal``, ``include_expired``, ``include_revoked`` -- the filter.
     * ``can_write`` -- bool: a tenant admin. Others get no agent grants.
 -#}
@@ -91,11 +92,14 @@
       </tbody>
     </table>
   </div>
+  {% if has_next and not next_page %}
+    {{ notice("There are older grants, but the list ends here. Filter by agent or login to see them.", "warning", title="Not all grants are shown") }}
+  {% endif %}
   {% if offset > 0 or has_next %}
     <nav class="flex items-center justify-end gap-2" aria-label="Grant pages">
       <span class="text-sm text-muted">{% if rows %}{{ offset + 1 }} to {{ offset + rows | length }}, newest first{% endif %}</span>
       {% if offset > 0 %}{{ button("Previous", variant="default", href=page_url([offset - limit, 0] | max)) }}{% endif %}
-      {% if has_next %}{{ button("Next", variant="default", href=page_url(offset + limit)) }}{% endif %}
+      {% if next_page %}{{ button("Next", variant="default", href=page_url(offset + limit)) }}{% endif %}
     </nav>
   {% endif %}
 </section>

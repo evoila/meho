@@ -46,6 +46,7 @@ from meho_backplane.main import app
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.flow import clear_discovery_cache
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
+from meho_backplane.ui.routes import grants as grants_route
 from tests import _install_limits_helpers as h
 from tests._oidc_jwt_helpers import (
     AUDIENCE,
@@ -347,7 +348,7 @@ def test_a_second_tenant_sees_no_rule_grant_edit_or_block(signed_in: _Open) -> N
 @pytest.mark.parametrize("size", _SIZES)
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_every_page_of_the_hub_fits_and_is_readable(
-    signed_in: _Open, theme: str, size: str
+    signed_in: _Open, monkeypatch: pytest.MonkeyPatch, theme: str, size: str
 ) -> None:
     with signed_in(theme=theme) as console:
         page = console.page
@@ -358,6 +359,14 @@ def test_every_page_of_the_hub_fits_and_is_readable(
             _looks_right(page, f"{path.replace('/', '-')}_{theme}", size)
             text = page.locator("main").inner_text()
             assert not re.search(r"\d{2}:\d{2}:\d{2}[.+]", text), path  # no raw time
+        page.set_viewport_size({"width": 1280, "height": 800})
+        with monkeypatch.context() as patch:
+            patch.setattr(grants_route, "_MAX_OFFSET", 5)
+            console.open("/ui/grants?limit=5&offset=5")
+        expect(page.get_by_text("Not all grants are shown")).to_be_visible()
+        expect(page.get_by_role("link", name="Next")).to_have_count(0)
+        _looks_right(page, f"grants-cut_{theme}", size)
+        console.open("/ui/policy")
         page.set_viewport_size({"width": 1280, "height": 800})
         _build_a_rule(page)
         expect(page.locator("[data-policy-draft-simulate]")).to_be_visible()

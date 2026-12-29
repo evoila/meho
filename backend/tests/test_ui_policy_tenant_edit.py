@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import logging
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.datastructures import FormData
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import TenantRole
@@ -32,7 +34,7 @@ from meho_backplane.db.models import (
     TenantOperationSetting,
     TenantPolicy,
 )
-from meho_backplane.policy.document import canonical_sha256
+from meho_backplane.policy.document import MAX_POLICY_BYTES, canonical_sha256
 from meho_backplane.policy.service import INSTALL_POLICY_UNREADABLE
 from meho_backplane.policy.tenant_edit import (
     CHANGED_SINCE_PAGE,
@@ -47,6 +49,7 @@ from meho_backplane.policy.tenant_edit import (
     without_operation,
     without_rule,
 )
+from meho_backplane.ui.routes.policy import edit
 from meho_backplane.ui.routes.policy.tenant_edit import _UNKNOWN_OPERATION
 from tests import _install_limits_helpers as h
 from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the autouse fixture applies by import
@@ -502,6 +505,29 @@ def test_a_broken_draft_gives_no_answer(
     assert says in answer
     assert "data-policy-explain-answer" not in answer
     assert "data-policy-explain-with-file" not in answer
+
+
+def test_a_draft_that_is_too_large_is_refused_before_it_is_decoded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoded: list[int] = []
+    real = base64.b64decode
+
+    def record(text: str, **options: Any) -> bytes:
+        decoded.append(len(text))
+        return real(text, **options)
+
+    monkeypatch.setattr(edit.base64, "b64decode", record)
+    largest = base64.b64encode(b"#" * MAX_POLICY_BYTES).decode()
+    assert edit._previewed_file(FormData({"file_b64": largest})) == b"#" * MAX_POLICY_BYTES
+    assert decoded == [len(largest)]
+    # One byte more has the same length in base64, so only decoding can tell.
+    one_more = base64.b64encode(b"#" * (MAX_POLICY_BYTES + 1)).decode()
+    assert edit._previewed_file(FormData({"file_b64": one_more})) == edit._TOO_LARGE
+    decoded.clear()
+    for text in (largest + "AAAA", "%" * (len(largest) + 1)):
+        assert edit._previewed_file(FormData({"file_b64": text})) == edit._TOO_LARGE
+    assert decoded == []
 
 
 def test_a_draft_is_simulated_with_the_operations_of_the_own_tenant(

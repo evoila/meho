@@ -9,7 +9,7 @@ import asyncio
 import html
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -21,6 +21,8 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, ServicePrincipalGrant, Target
+from meho_backplane.operations.service_grants import ServicePrincipalGrantService
+from meho_backplane.ui.routes import grants as grants_route
 from tests._oidc_jwt_helpers import mint_token
 from tests.test_ui_agent_grants import (
     _OP_A,
@@ -451,7 +453,20 @@ def test_the_kind_filter_gives_an_operator_no_agent_grants() -> None:
     assert all("Read-only access" in page and agent[1] not in page for page in asked)
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=501", "offset=-1", "kind=person", "offset=x"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "limit=0",
+        "limit=501",
+        "offset=-1",
+        "kind=person",
+        "offset=x",
+        "offset=10001",
+        "offset=9223372036854775807",
+        "offset=9223372036854775808&kind=service",
+        "offset=99999999999999999999999999&kind=agent",
+    ],
+)
 def test_a_wrong_filter_is_refused(query: str) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     client, mock, _ = _admin_client()
@@ -460,6 +475,61 @@ def test_a_wrong_filter_is_refused(query: str) -> None:
     finally:
         mock.stop()
     assert answer.status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["agent", "service"])
+def test_the_pages_of_one_kind_lose_and_repeat_no_grant(kind: str) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    now = datetime.now(UTC)
+    mine = set()
+    for tenant_id in (_TENANT_A, _TENANT_B):
+        for number in range(5):
+            service = _seed_service(tenant_id, op_id=f"GET:/{number}", created_at=now)
+            agent = _seed_grant(tenant_id=tenant_id, op_pattern=f"{number}.*", created_at=now)
+            if tenant_id == _TENANT_A:
+                mine.add((kind, str(agent if kind == "agent" else service)))
+    pages = _get_pages(*(f"?kind={kind}&limit=2&offset={offset}" for offset in (0, 2, 4, 6)))
+    rows = [_shown(page) for page in pages]
+    assert [len(page) for page in rows] == [2, 2, 1, 0]
+    assert {row for page in rows for row in page} == mine
+    assert [">Next<" in re.sub(r"\s+", "", page) for page in pages] == [True, True, False, False]
+
+
+def test_the_database_cuts_the_page_of_one_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the list of both kinds reads the rows before the page, and at most 10,000."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    asked: list[tuple[str, int, int]] = []
+
+    def record(kind: str) -> Callable[..., Awaitable[list[object]]]:
+        async def list_(*_args: object, limit: int, offset: int = 0, **_kw: object) -> list[object]:
+            asked.append((kind, offset, limit))
+            return []
+
+        return list_
+
+    monkeypatch.setattr(AgentGrantService, "list_", record("agent"))
+    monkeypatch.setattr(ServicePrincipalGrantService, "list_", record("service"))
+    _get_pages("?kind=agent&offset=10000&limit=5", "?kind=service&offset=10000&limit=5")
+    _get_pages("?offset=10000&limit=5", operator=True)
+    assert asked == [("agent", 10000, 6), ("service", 10000, 6), ("service", 10000, 6)]
+    asked.clear()
+    _get_pages("?offset=10000&limit=5")
+    assert asked == [("service", 0, 10006), ("agent", 0, 10006)]
+
+
+def test_the_last_page_says_that_older_grants_are_not_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No link leads past the last page the route takes, and the page says the list is cut."""
+    monkeypatch.setattr(grants_route, "_MAX_OFFSET", 2)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    for number in range(5):
+        _seed_service(_TENANT_A, op_id=f"GET:/{number}")
+    first, last, end = _get_pages("?limit=2", "?limit=2&offset=2", "?limit=4&offset=2")
+    assert "offset=2" in first and "Not all grants are shown" not in first
+    assert "offset=4" not in last and "Not all grants are shown" in last
+    assert "Not all grants are shown" not in end
 
 
 def test_times_are_utc_and_an_ended_agent_grant_says_expired() -> None:

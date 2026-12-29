@@ -44,12 +44,18 @@ def _connector_id(impl_id: str, version: str) -> str:
 
 
 async def load_override_rows(
-    operator: Operator, *, reduced_approval: bool
+    operator: Operator, *, reduced_approval: bool, this_tenant_only: bool = False
 ) -> list[OperationOverrideRow]:
-    """Return the override rows *operator* may see. Shared with the console page."""
+    """Return the override rows *operator* may see. Shared with the console pages.
+
+    With *this_tenant_only*, a platform admin gets no row of another tenant.
+    """
     async with get_sessionmaker()() as session:
         rows = await list_overrides(
-            session, operator=operator, reduced_approval_only=reduced_approval
+            session,
+            operator=operator,
+            reduced_approval_only=reduced_approval,
+            this_tenant_only=this_tenant_only,
         )
     return [
         OperationOverrideRow(

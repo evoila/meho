@@ -92,6 +92,8 @@ POLICY_NEEDS_ADMIN = "The policy page needs the tenant_admin role."
 
 _require_operator_dep = Depends(require_ui_operator)
 _MAX_FORM_PART_BYTES: Final[int] = MAX_POLICY_BYTES * 4 // 3 + 1024
+#: The longest base64 text of a file that is not too large.
+_MAX_ENCODED: Final[int] = (MAX_POLICY_BYTES + 2) // 3 * 4
 _NO_FILE: Final[str] = "Choose a policy file first."
 _TOO_LARGE: Final[str] = f"The file is larger than {MAX_POLICY_BYTES // 1024} KiB."
 
@@ -141,6 +143,8 @@ def _previewed_file(form: FormData) -> bytes | str:
         return NO_PREVIEW
     if not isinstance(encoded, str):
         return _NO_FILE
+    if len(encoded) > _MAX_ENCODED:
+        return _TOO_LARGE
     try:
         return _sized(base64.b64decode(encoded, validate=True))
     except ValueError:

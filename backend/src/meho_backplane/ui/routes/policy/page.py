@@ -4,8 +4,9 @@
 """``GET /ui/policy`` -- the tenant's policy, and the forms that change it.
 
 ``GET /ui/policy/risk-levels`` shows, with the same checks, what a call at each
-risk level does and who approves it, and the risk-level edits: the same rows as
-the override report (:func:`~meho_backplane.api.v1.operation_overrides.load_override_rows`,
+risk level does and who approves it, and the risk-level edits of the install and
+of this tenant, for a Platform Admin too. The rows are those of the override report
+(:func:`~meho_backplane.api.v1.operation_overrides.load_override_rows`,
 which calls :func:`~meho_backplane.operations.op_policy.list_overrides`).
 
 The policy page shows:
@@ -58,9 +59,11 @@ from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import TenantPolicy
 from meho_backplane.operations.approval_queue import load_approve_policy
+from meho_backplane.operations.attribute_rules import LEVELS
 from meho_backplane.policy import fixed_rules
 from meho_backplane.policy.agent_rules import read_rules_from_document
 from meho_backplane.policy.approvals_part import APPROVER_ROLES
+from meho_backplane.policy.approve_rule import roles_that_may_approve
 from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.install_limits import (
     InstallPolicyNotReadableError,
@@ -133,16 +136,24 @@ async def _risk_levels_page(
 ) -> HTMLResponse:
     """Render what each risk level means here, and the risk-level edits."""
     operator = await resolve_policy_admin(request, session_ctx)
+    # The files the approve rule itself reads, so a mistake in another part of
+    # the policy never shows a lower role than the one MEHO asks for.
+    policy = await load_approve_policy(operator.tenant_id)
+    stricter = policy.stricter("")
     return get_templates().TemplateResponse(
         request,
         "policy/risk_levels.html",
         {
             **await _stored_policy(operator),
             "active_surface": "risk-levels",
-            "rows": await load_override_rows(operator, reduced_approval=False),
-            "policy_not_readable": (
-                await load_approve_policy(operator.tenant_id)
-            ).not_readable_in(),
+            "approvers": {
+                level: roles_that_may_approve(level, relation="other_person", stricter=stricter)[0]
+                for level in LEVELS
+            },
+            "rows": await load_override_rows(
+                operator, reduced_approval=False, this_tenant_only=True
+            ),
+            "policy_not_readable": policy.not_readable_in(),
         },
     )
 

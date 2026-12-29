@@ -5384,6 +5384,9 @@ its field, the same way as on the agent-grants page. The service table reads onl
 history filters remain explicit, and `kind` keeps one kind. Both kinds are one
 list, newest first, with one pager (`_grant_rows`): each service gives its
 newest rows up to the end of the page, so no grant is missing between two pages.
+With one kind, the database cuts the page. A page starts at grant 10,000 at the
+latest (`_MAX_OFFSET`, else 422); when older grants follow, the page says so and
+asks for a filter.
 Targets of a service grant are picked by name (`static/src/app/grant-targets.js`);
 the form still sends their ids in `target_ids`. The page also
 opens the established human-only elevation modal, including its required

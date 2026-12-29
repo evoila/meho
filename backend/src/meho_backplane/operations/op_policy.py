@@ -1080,17 +1080,19 @@ async def list_overrides(
     *,
     operator: Operator,
     reduced_approval_only: bool,
+    this_tenant_only: bool = False,
 ) -> list[tuple[OperationPolicyOverride, EffectivePolicy]]:
     """Return the overrides *operator* may see, each with its effective policy.
 
     A tenant admin sees the install-wide overrides and their own tenant's.
-    A platform admin sees every tenant's too. The effective policy of a row
+    A platform admin sees every tenant's too, unless ``this_tenant_only``
+    asks for the current tenant alone. The effective policy of a row
     is what applies in the row's scope: the classification plus every
     override visible there. ``reduced_approval_only`` keeps only the
     overrides that turned approval off and where approval is really off.
     """
     stmt = select(OperationPolicyOverride)
-    if not operator.platform_admin:
+    if this_tenant_only or not operator.platform_admin:
         stmt = stmt.where(_visible_scope(operator.tenant_id))
     if reduced_approval_only:
         stmt = stmt.where(OperationPolicyOverride.requires_approval.is_(False))

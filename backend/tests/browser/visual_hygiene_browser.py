@@ -710,6 +710,43 @@ def test_approvals_modal_dense_visual_hygiene(
 
 
 @pytest.mark.parametrize("theme", _THEMES)
+def test_command_palette_visual_hygiene(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Open the command palette over a dense page: the first list, then a search with long names."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        palette = page.locator("#meho-palette")
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(console, "/ui/approvals", width, height)
+            page.keyboard.press("ControlOrMeta+k")
+            expect(palette).to_contain_text("Waiting approvals")
+            for name, text, shown in (
+                ("start", "", "Overview"),
+                ("found", "cluster", "namespace-management"),
+            ):
+                palette.get_by_role("combobox").fill(text)
+                expect(palette).to_contain_text(shown)
+                expect(palette.locator("#meho-palette-status")).not_to_have_text("Searching…")
+                capture_snapshot(page, f"palette_{name}_{theme}_{vp_name}")
+                assert_layout_clean(
+                    page,
+                    surface=f"palette-{name} ({theme}, {vp_name})",
+                    root="dialog[open]",
+                )
+            # Requests that differ only at the end of a long operation can be told apart.
+            cut = palette.locator('[data-palette-option="approvals"] .truncate').evaluate_all(
+                "all => all.filter(e => e.scrollWidth > e.clientWidth).map(e => e.innerText)"
+            )
+            assert cut == []
+            page.keyboard.press("Escape")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
 def test_approvals_list_timestamp_gate(
     browser: Browser,
     console_env: tuple[str, uuid.UUID],

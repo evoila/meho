@@ -32,6 +32,7 @@ shard_2=(
   tests/browser/web_smoke_browser.py
   tests/browser/pickers_browser.py
   tests/browser/ui_kit_browser.py
+  tests/browser/palette_browser.py
   tests/browser/visual_hygiene_browser.py
 )
 tests=("${shard_1[@]}" "${shard_2[@]}")

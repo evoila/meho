@@ -56,6 +56,19 @@ _WRITES: dict[str, tuple[str, str, dict[str, str] | None]] = {
         "/ui/connectors/create",
         {"name": "new-target", "product": "vmware", "host": "new.example.test"},
     ),
+    "target-wizard": ("GET", "/ui/connectors/target-form/new", None),
+    "target-wizard-secrets": ("GET", "/ui/connectors/target-form/secrets", None),
+    "target-wizard-add": (
+        "POST",
+        "/ui/connectors/target-form/new",
+        {
+            "name": "wizard-target",
+            "product": "vmware",
+            "host": "new.example.test",
+            "login": "later",
+            "auth_model": "shared_service_account",
+        },
+    ),
     "target-edit-modal": ("GET", f"/ui/connectors/target/{_TARGET}/edit", None),
     "target-edit": ("PATCH", f"/ui/connectors/target/{_TARGET}", {"host": "moved.example.test"}),
     "target-delete-modal": ("GET", f"/ui/connectors/target/{_TARGET}/delete", None),
@@ -85,6 +98,7 @@ _WRITES: dict[str, tuple[str, str, dict[str, str] | None]] = {
 #: The gated pages a person opens without writing anything.
 _PERSON_PAGES = (
     "target-create-modal",
+    "target-wizard",
     "target-edit-modal",
     "target-delete-modal",
     "target-import-page",

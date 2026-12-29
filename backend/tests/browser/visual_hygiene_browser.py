@@ -81,6 +81,7 @@ _THEMES = ("dark", "light")
 _CORE_PAGES: tuple[tuple[str, str], ...] = (
     ("dashboard", "/ui/"),
     ("connectors", "/ui/connectors"),
+    ("add-target", "/ui/connectors/target-form/new"),
     ("policy", "/ui/policy"),
     ("audit", "/ui/audit"),
     ("memory", "/ui/memory"),

@@ -89,6 +89,7 @@ from meho_backplane.ui.auth.flow import (
     clear_discovery_cache,
     reset_verifier_store_for_testing,
 )
+from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.session_store import (
     create_session,
     reset_fernet_cache_for_testing,
@@ -97,7 +98,10 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.connectors import build_router as build_connectors_router
-from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from meho_backplane.ui.routes.connectors.operator import (
+    lift_person_admin,
+    resolve_operator_or_403,
+)
 from meho_backplane.ui.routes.connectors.review_drawer import REVIEW_EDIT_REFUSED_HEADER
 from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
@@ -2784,10 +2788,14 @@ def _dependency_calls(dependant: Dependant) -> Iterator[Any]:
         yield from _dependency_calls(sub)
 
 
+#: The person check, and the shared admin check that starts with it.
+_PERSON_CHECKS = {ensure_ui_human.__name__, lift_person_admin.__name__}
+
+
 def _checks_for_a_person(call: Any) -> bool:
-    """True for a dependency that calls the person check, itself or through a shared one."""
+    """True for a dependency that calls the person check, itself or through the shared one."""
     names = getattr(getattr(call, "__code__", None), "co_names", ())
-    return "ensure_ui_human" in names
+    return not _PERSON_CHECKS.isdisjoint(names)
 
 
 def test_every_admin_route_of_the_connector_pages_checks_for_a_person() -> None:
@@ -2810,7 +2818,9 @@ def test_every_admin_route_of_the_connector_pages_checks_for_a_person() -> None:
         if resolve_operator_or_403 in _dependency_calls(route.dependant)
     ]
 
+    assert ensure_ui_human.__name__ in lift_person_admin.__code__.co_names
     assert ("POST", "/ui/connectors/target/{name}/probe") in checked
+    assert ("POST", "/ui/connectors/target-form/new") in checked
     assert ("GET", "/ui/connectors/registry/ingest/jobs/{job_id}") in checked
     assert role_only == []
     assert {path for _method, path in changes - checked} == _CHECKED_IN_THE_HANDLER

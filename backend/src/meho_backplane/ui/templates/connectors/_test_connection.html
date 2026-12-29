@@ -5,7 +5,8 @@
   "Test connection" card of the target page. Tenant admin only.
 
   Rendered two ways:
-    * Included by ``detail.html`` with no ``check``: the button only.
+    * Included by ``detail.html`` and ``_target_wizard_test.html`` with no
+      ``check``: the button only. With ``autostart`` the check starts by itself.
     * Returned by ``POST /ui/connectors/target/{name}/test-connection`` with
       ``check``: the three steps (credential, product and version, first
       read), each ok or failed, plus the result of the read or the list of
@@ -31,8 +32,10 @@
         hx-target="#test-connection-card"
         hx-swap="outerHTML"
         hx-disabled-elt="this"
+        {% if check is not defined and autostart is defined and autostart %}hx-trigger="load, click"{% endif %}
         aria-label="Test connection of {{ _name }}"
       >
+        <span class="htmx-indicator loading loading-spinner loading-xs hidden in-[.htmx-request]:inline-block" aria-hidden="true"></span>
         Test connection
       </button>
     </header>

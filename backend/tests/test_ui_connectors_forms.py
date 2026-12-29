@@ -391,7 +391,7 @@ def test_create_modal_rejects_operator_role_with_403() -> None:
 
 
 def test_list_shows_create_button_for_tenant_admin_only() -> None:
-    """The list page renders the "Create target" button only for tenant_admin."""
+    """The list page shows the "Add target" button (the wizard) only to a tenant_admin."""
     _seed_tenant(_TENANT_A, "tenant-a")
     admin_client, admin_mock, _ = _client_with_role(
         tenant_id=_TENANT_A,
@@ -403,7 +403,7 @@ def test_list_shows_create_button_for_tenant_admin_only() -> None:
     finally:
         admin_mock.stop()
     assert admin_response.status_code == 200, admin_response.text
-    assert 'hx-get="/ui/connectors/create"' in admin_response.text
+    assert 'href="/ui/connectors/target-form/new"' in admin_response.text
 
     op_client, op_mock, _ = _client_with_role(
         tenant_id=_TENANT_A,
@@ -415,7 +415,7 @@ def test_list_shows_create_button_for_tenant_admin_only() -> None:
     finally:
         op_mock.stop()
     assert op_response.status_code == 200, op_response.text
-    assert 'hx-get="/ui/connectors/create"' not in op_response.text
+    assert "/ui/connectors/target-form/new" not in op_response.text
 
 
 # ---------------------------------------------------------------------------

@@ -90,6 +90,7 @@ from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import EffectivePolicy, OpKey, effective_policy_map
 from meho_backplane.operations.role_floors import asks_for_change
 from meho_backplane.targets.schemas import TargetUpdate
+from meho_backplane.ui.formatters import format_utc
 from meho_backplane.ui.routes.connectors.credential_plan import (
     StoredStatus,
     plan_credential_card,
@@ -183,7 +184,7 @@ def _secret_failure(
 
 def _stored_step(stored: StoredStatus, path: str) -> Step:
     if stored.state == "stored":
-        when = f", changed {stored.changed_at}" if stored.changed_at else ""
+        when = f", changed {format_utc(stored.changed_at)}" if stored.changed_at else ""
         return Step(
             _TITLE_CREDENTIAL,
             "ok",

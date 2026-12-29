@@ -296,6 +296,7 @@ def test_card_shows_the_ways_and_their_fields(monkeypatch: pytest.MonkeyPatch) -
     body = response.text
     assert f"secret/tenants/{_TENANT_A}/web-1" in body
     assert "version 3" in body
+    assert "2026-11-20 10:00" in body
     assert "Replace credential" in body
     assert "Private key" in body
     assert "Password" in body

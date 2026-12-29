@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The console navigation: eight workspaces, Settings, and the tabs of each.
+"""The console navigation: seven workspaces, Settings, and the tabs of each.
 
 The browser tests (``tests/browser/console_roles_browser.py``) check that every
 role reaches its pages by clicking. Here: no page got lost on the way from the
@@ -96,13 +96,25 @@ def _render(**context: Any) -> str:
     return get_jinja_env().get_template("base.html").render(ready=True, **context)
 
 
-def test_eight_workspaces_and_settings_hold_every_old_page_once() -> None:
+def test_seven_workspaces_and_settings_hold_every_old_page_once() -> None:
     assert len(_OLD_MENU) == 31
     assert [w.key for w in WORKSPACES if w.pinned] == ["settings"]
-    assert len(WORKSPACES) == 9
+    assert len(WORKSPACES) == 8
     pages = [page for workspace in WORKSPACES for page in workspace.pages]
     assert sorted(page.href for page in pages) == sorted(_OLD_MENU + _NEW_TABS)
     assert len({page.key for page in pages}) == len(pages)
+
+
+def test_the_activity_hub_holds_the_timeline_the_broadcast_and_the_runs() -> None:
+    for page in ("audit", "broadcast", "operations", "runbooks"):
+        hub = workspace_of(page)
+        assert hub is not None and hub.key == "activity"
+        assert [p.label for p in hub.pages] == [
+            "Audit timeline",
+            "Live broadcast",
+            "Run operation",
+            "Runbooks",
+        ]
 
 
 def test_every_page_of_the_navigation_has_a_route() -> None:
@@ -121,7 +133,7 @@ def test_each_page_marks_its_tab_and_its_workspace(workspace: Any) -> None:
     for page in workspace.pages:
         html = _render(active_surface=page.key, session_menu_role=ADMIN)
         menu, tabs = _links(html, "meho-nav"), _links(html, "meho-tabs")
-        assert len(menu) == 9
+        assert len(menu) == 8
         assert [href for href, current in menu.items() if current] == [
             workspace.landing(ADMIN).href
         ]

@@ -1937,6 +1937,7 @@
   "tests/test_ui_memory_create_promote.py": 73.37,
   "tests/test_ui_memory_expiry_bulk.py": 28.3,
   "tests/test_ui_memory_list.py": 60.4,
+  "tests/test_ui_operation_param_form.py": 60.0,
   "tests/test_ui_operation_run_lock_js.py": 3.46,
   "tests/test_ui_operation_run_refusal_js.py": 3.0,
   "tests/test_ui_operations.py": 186.94,

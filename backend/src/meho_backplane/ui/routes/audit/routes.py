@@ -117,6 +117,7 @@ from meho_backplane.audit_query.approval_payload import approval_payload_view
 from meho_backplane.auth.client_identity import via_label
 from meho_backplane.db.engine import get_raw_session, get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, Tenant
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.flight_recorder import load_trace
 from meho_backplane.operations._audit import payload_session_from_client
 from meho_backplane.ui import roles as ui_roles
@@ -489,6 +490,8 @@ def _project_rows(result: AuditQueryResult, *, is_admin: bool) -> list[dict[str,
                 "id": str(row.id),
                 "ts": row.ts.isoformat(),
                 "ts_human": _format_ts_human(row.ts),
+                "day": f"{as_utc(row.ts):%A, %Y-%m-%d}",
+                "clock": f"{as_utc(row.ts):%H:%M} UTC",
                 "duration_label": _format_duration_ms(row.duration_ms),
                 "tenant_label": _tenant_label(row.tenant_name, row.tenant_id),
                 "principal_sub": row.principal_sub,
@@ -934,6 +937,7 @@ async def _results_handler(
     agent_session_id: uuid.UUID | None = Query(default=None),
     event_class: str = Query(default="", max_length=32),
     partial: str = Query(default=""),
+    after_day: str = Query(default="", max_length=32),
     session: UISessionContext = _require_operator,
 ) -> HTMLResponse:
     """``GET /ui/audit/results`` -- the filter-submit + pager fragment.
@@ -942,6 +946,9 @@ async def _results_handler(
     page's rows plus an out-of-band pager re-render; any other value
     renders the full ``audit/_results.html`` console block. A foreign
     ``partial`` value is rejected (422) rather than silently coerced.
+
+    ``after_day`` is the day of the last row the list already shows, so the
+    appended rows do not repeat its heading. It changes nothing else.
 
     ``?agent_session_id=<id>`` is the T3 replay over-cap pivot's flat
     filter: it has no form field but threads to ``query_audit`` so the
@@ -970,6 +977,7 @@ async def _results_handler(
         include_counts=partial != _RESULTS_PARTIAL_ROWS,
         work_ref_error=work_ref_error,
     )
+    context["after_day"] = after_day
     template = (
         "audit/_results_rows_oob.html"
         if partial == _RESULTS_PARTIAL_ROWS and work_ref_error is None
@@ -1078,7 +1086,7 @@ async def _page_handler(
         work_ref_error=work_ref_error,
     )
     csrf_token = mint_csrf_token(str(session.session_id))
-    context["page_title"] = "Audit"
+    context["page_title"] = "Audit timeline"
     context["active_surface"] = "audit"
     context["csrf_token"] = csrf_token
     context["drawer"] = await _resolve_deep_link_drawer(

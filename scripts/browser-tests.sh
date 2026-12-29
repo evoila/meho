@@ -41,6 +41,7 @@ tests=(
   tests/browser/pickers_browser.py
   tests/browser/ui_kit_browser.py
   tests/browser/visual_hygiene_browser.py
+  tests/browser/activity_hub_browser.py
 )
 if [ "$#" -eq 0 ]; then
   # Run the main-thread 50 ms longtask freeze check alone after the parallel

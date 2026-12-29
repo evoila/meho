@@ -37,7 +37,6 @@ import uuid
 import warnings
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -86,7 +85,7 @@ from meho_backplane.ui.auth.session_store import (
     reset_fernet_cache_for_testing,
 )
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
-from meho_backplane.ui.paths import static_root_dir
+from meho_backplane.ui.paths import static_root_dir, templates_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.operations import routes as operations_routes
 from meho_backplane.ui.routes.operations.routes import operations_page_path
@@ -2146,32 +2145,12 @@ def test_operations_ui_run_modal_destructive_has_preview_step_and_red_banner() -
     assert "Safe — read or non-impacting" not in drawer.text
 
 
-class _FormFieldAttrs(HTMLParser):
-    """Collect the attributes of every ``input`` / ``textarea`` / ``button`` by name or action."""
+def test_operations_ui_run_modal_destructive_edit_clears_the_preview() -> None:
+    """#5015: the target and the params sit in the parts whose edit drops a preview.
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.fields: dict[str, dict[str, str | None]] = {}
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag not in {"input", "textarea", "button"}:
-            return
-        attr_map = dict(attrs)
-        key = attr_map.get("name") or attr_map.get("data-action")
-        if key:
-            self.fields[key] = attr_map
-
-
-def test_operations_ui_run_modal_destructive_edit_aborts_pending_preview() -> None:
-    """#5015: editing the target or the params cancels a preview still in flight.
-
-    Scenario: the person clicks Preview, then edits before the response
-    arrives. Without the abort, the late response fills the region with the
-    old preview and its hidden hash, and the next Run sends changed values
-    with that stale hash. The input handler must send ``htmx:abort`` to the
-    Preview button (htmx drops an aborted request, nothing is swapped) BEFORE
-    it clears the region. There is no browser in this suite, so the test
-    checks the handler the template renders.
+    ``operation-params.js`` stops the request in flight and then clears the
+    preview for every edit inside ``data-clears-preview``.
+    ``tests/browser/activity_hub_browser.py`` checks that in a browser.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _register_recording_gh_connector()
@@ -2182,25 +2161,14 @@ def test_operations_ui_run_modal_destructive_edit_aborts_pending_preview() -> No
     with mock:
         modal = client.get(f"/ui/operations/run/{desc_id}")
     assert modal.status_code == 200, modal.text
-    parser = _FormFieldAttrs()
-    parser.feed(modal.text)
-    fields = parser.fields
-    # The Preview button is the element that owns the in-flight request, so
-    # it is the element the abort event must be sent to.
-    assert fields["run-preview"]["hx-post"] == "/ui/operations/preview"
-    for name in ("target", "params"):
-        handler = fields[name].get("hx-on:input")
-        assert handler, f"{name} has no input handler"
-        assert "data-clears-preview" in fields[name]
-        abort_at = handler.find("htmx:abort")
-        clear_at = handler.find("replaceChildren")
-        assert abort_at >= 0, handler
-        assert clear_at >= 0, handler
-        assert abort_at < clear_at, "abort the pending preview before clearing the region"
-        assert "[data-action=run-preview]" in handler
-        assert "operations-run-preview-region" in handler
-    # The work ref is not part of the previewed call, so editing it keeps the preview.
-    assert "hx-on:input" not in fields["work_ref"]
+    body = modal.text
+    # The Preview button owns the request in flight; the script aborts it by this mark.
+    assert re.search(r'data-action="run-preview"\s+hx-post="/ui/operations/preview"', body)
+    clears = [body.index("data-clears-preview"), body.rindex("data-clears-preview")]
+    assert clears[0] < body.index('name="target"') < clears[1] < body.index('name="params"')
+    # The change ticket is not part of the previewed call: it comes after both.
+    assert body.index('name="params"') < body.index('name="work_ref"')
+    assert "operation-params.js" in (templates_dir() / "base.html").read_text()
 
 
 def test_operations_ui_run_modal_non_destructive_has_no_preview_step() -> None:

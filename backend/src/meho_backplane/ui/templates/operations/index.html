@@ -22,16 +22,16 @@
 
 {% from "_icons.html" import icon %}
 
-{% block page_title %}Operations &middot; MEHO Operator Console{% endblock %}
+{% block page_title %}Run operation &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section class="space-y-5">
   <header class="flex flex-wrap items-center justify-between gap-4">
     <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Operations{% include "_maturity_badge.html" %}</h1>
+      <h1 class="flex items-center gap-2 text-2xl font-semibold">Run operation{% include "_maturity_badge.html" %}</h1>
       <p class="text-sm text-muted">
-        Pick a connector, browse its operation groups, and search for a
-        runnable operation across the catalog.
+        Pick a connector, find the operation, and fill in its form. Every run
+        is a row of the <a href="/ui/audit" class="link link-primary">audit timeline</a>.
       </p>
     </div>
   </header>

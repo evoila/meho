@@ -25,6 +25,7 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import pytest
 import respx
@@ -58,7 +59,18 @@ from tests._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+from tests.browser._activity_records import (
+    CONNECTOR,
+    FAILED_ROW_ID,
+    RUN_OP,
+    RUN_OP_ID,
+    SECRET,
+    activity_records,
+    announcement_stream,
+    record_failed_trace,
+)
 from tests.browser._console import Console, open_console, serve_console
+from tests.browser._contrast import page_text, too_low
 from tests.browser._layout_audit import (
     VIEWPORTS,
     assert_layout_clean,
@@ -481,6 +493,7 @@ async def _seed_realistic_estate(access_token: str) -> uuid.UUID:
         )
 
         _add_overview_and_approval_rows(session, mapped_targets, now)
+        session.add_all(activity_records(_TENANT, now))
 
         made = await create_session(
             session,
@@ -492,7 +505,8 @@ async def _seed_realistic_estate(access_token: str) -> uuid.UUID:
             can_switch_tenant=True,
             tenant_admin=True,
         )
-        return uuid.UUID(str(made.id))
+    await record_failed_trace(_TENANT, now)
+    return uuid.UUID(str(made.id))
 
 
 def _add_overview_and_approval_rows(
@@ -725,6 +739,80 @@ def test_approvals_list_timestamp_gate(
                 capture_snapshot(console.page, f"{surface}_{theme}_{vp_name}")
                 assert_layout_clean(console.page, surface=f"{surface} ({theme}, {vp_name})")
         console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_activity_hub_visual_hygiene(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """The run form (empty, filled in, refused), the detail, the audit drawer, the live feed."""
+    base_url, session_id = console_env
+    failures: list[str] = []
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        dialog = page.locator("dialog[open]")
+        stream = announcement_stream(_TENANT, datetime.now(UTC))
+        page.route(
+            "**/ui/broadcast/stream*",
+            lambda route: route.fulfill(content_type="text/event-stream", body=stream),
+        )
+
+        def check(vp_name: str, name: str, root: str) -> None:
+            capture_snapshot(page, f"activity_{name}_{theme}_{vp_name}")
+            defects = audit_page_layout(page, root=root)
+            low = too_low(page_text(page))
+            page.set_viewport_size(dict(zip(("width", "height"), VIEWPORTS[vp_name], strict=True)))
+            failures.extend(f"{name} ({theme}, {vp_name}): {d}" for d in [*defects, *low])
+
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(
+                console,
+                f"/ui/operations?connector_id={CONNECTOR}&op={quote(RUN_OP, safe='')}",
+                width,
+                height,
+            )
+            expect(dialog).to_contain_text("admin_password")
+            check(vp_name, "run_form", "dialog[open]")
+            dialog.locator("[name='p:/organisation']").fill("example-organisation-with-a-long-name")
+            dialog.locator("[name='p:/body/admin_password']").fill(SECRET)
+            dialog.locator("[name='p:/body/networks']").fill("front\nback\nstorage\nbackup")
+            dialog.locator("[name='p:/body/cpu_count']").fill("many")
+            dialog.locator("[name='p:/body/metadata']").scroll_into_view_if_needed()
+            check(vp_name, "run_form_filled", "dialog[open]")
+            dialog.locator("button[data-action='run']").click()
+            expect(dialog).to_contain_text("body.cpu_count: Enter a whole number")
+            check(vp_name, "run_form_refused", "dialog[open]")
+            dialog.get_by_role("radio", name="JSON").check()
+            check(vp_name, "run_json", "dialog[open]")
+
+            _open_at_viewport(console, "/ui/operations", width, height)
+            page.evaluate(
+                "id => htmx.ajax('GET', `/ui/operations/descriptor/${id}`,"
+                " '#operations-drawer-container')",
+                str(RUN_OP_ID),
+            )
+            expect(dialog).to_contain_text("What it is")
+            check(vp_name, "detail", "dialog[open]")
+
+            _open_at_viewport(console, f"/ui/audit?op_id={quote(RUN_OP)}", width, height)
+            check(vp_name, "timeline", "body")
+            page.locator(f"button[hx-get='/ui/audit/show/{FAILED_ROW_ID}']").first.click()
+            drawer = page.get_by_role("dialog", name="Audit row detail drawer")
+            expect(drawer).to_contain_text("Operation error")
+            check(vp_name, "audit_drawer", "#audit-drawer")
+            drawer.get_by_role("tab", name="Flight Recorder").click()
+            expect(drawer).to_contain_text("Captured")
+            check(vp_name, "audit_trace", "#audit-drawer")
+
+            _open_at_viewport(console, "/ui/broadcast", width, height)
+            expect(page.locator("#broadcast-feed li")).to_have_count(24)
+            check(vp_name, "live_broadcast", "body")
+        # The refused form is the one answer with an error status.
+        console.problems[:] = [p for p in console.problems if not p.startswith("HTTP 400: ")]
+        console.assert_clean()
+    assert not failures, "Visual hygiene defects found:\n  - " + "\n  - ".join(failures)
 
 
 @pytest.mark.parametrize("theme", _THEMES)

@@ -183,6 +183,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Final
@@ -194,10 +195,15 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationRun, OperationRunOrigin
 from meho_backplane.no_store import answer_scope, set_no_store
-from meho_backplane.operations._lookup import enabled_for_tenant_clause, parse_connector_id
+from meho_backplane.operations._lookup import (
+    enabled_for_tenant_clause,
+    lookup_descriptor,
+    parse_connector_id,
+)
 from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
 from meho_backplane.operations.meta_tools import (
@@ -214,6 +220,7 @@ from meho_backplane.operations.operation_run_service import (
     get_operation_run_service,
     run_result_visible_to,
 )
+from meho_backplane.operations.switch_params import visible_parameter_schema
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
@@ -226,6 +233,12 @@ from meho_backplane.ui.routes.approvals.render import parked_request_chain
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
+)
+from meho_backplane.ui.routes.operations.param_form import (
+    ParamFormError,
+    param_form,
+    param_problems,
+    params_from_form,
 )
 from meho_backplane.ui.routes.operations.run_view import (
     ANSWER_WAIT_SECONDS,
@@ -283,8 +296,8 @@ _MAX_OP_ID_LENGTH: Final[int] = 512
 _MAX_TARGET_LENGTH: Final[int] = 256
 
 #: Maximum raw ``params`` JSON length accepted on the preview / call form.
-#: The params editor is a free-form JSON textarea; 64 KiB is a comfortable
-#: ceiling for a real op's arguments while bounding the body parse against
+#: The fields of the form count together against the same limit. 64 KiB is a
+#: comfortable ceiling for a real op's arguments while bounding the body parse against
 #: an oversized paste. The CSRF middleware already caps the buffered body
 #: at 256 KiB; this is the surface-specific, friendlier-error bound.
 _MAX_PARAMS_LENGTH: Final[int] = 64 * 1024
@@ -713,7 +726,7 @@ async def _render_index(
     context["connectors"] = await _list_connectors(operator)
     context["open_run"] = await _open_run(operator, connector_id, op, target)
     context["active_surface"] = "operations"
-    context["page_title"] = "Operations"
+    context["page_title"] = "Run operation"
     return get_templates().TemplateResponse(request, "operations/index.html", context)
 
 
@@ -753,6 +766,7 @@ async def _render_drawer(
     csrf_token = mint_csrf_token(str(session.session_id))
     context: dict[str, Any] = {
         "descriptor": descriptor,
+        "param_form": param_form(descriptor.op_id, descriptor.parameter_schema),
         "is_tenant_admin": role_probe.is_tenant_admin,
         # Gate the per-op agent prompt server-side: only a tenant_admin
         # render carries it. A plain operator's body never contains the
@@ -784,8 +798,8 @@ async def _render_preview(
 ) -> HTMLResponse:
     """Render the read-only request-preview fragment for the drawer.
 
-    Parses the free-form ``params`` JSON textarea server-side (a malformed
-    body is a typed inline error, not a 422), forwards the ``target`` name to
+    Reads the parameters server-side, from the fields of the form or from the
+    JSON view (a wrong value is a typed inline error, not a 422), forwards the ``target`` name to
     the meta-tool's bare-string shape, then calls :func:`preview_operation`
     in-process. The structured envelope (``status`` of ``"ok"`` / ``"error"``
     / ``"unavailable"``) is surfaced verbatim; the one ``ValueError`` the
@@ -802,9 +816,11 @@ async def _render_preview(
     operator = await ui_roles.lift_ui_operator(session)
 
     try:
-        parsed_params = _parse_params_field(params)
+        parsed_params = await _submitted_params(request, operator, connector_id, op_id, params)
     except ValueError as exc:
-        return _render_preview_form_error(request, connector_id, op_id, target, params, str(exc))
+        return _render_preview_form_error(
+            request, connector_id, op_id, target, params, str(exc), problems=_problems_of(exc)
+        )
     # The ticket id of the form, as the call checks it. One that breaks the
     # rule is a ``422`` with the rule text, which the page swaps in
     # (``work-ref-refused.js``).
@@ -844,8 +860,16 @@ async def _render_preview(
             request, connector_id, op_id, target, params, resolution_error
         )
 
+    # The preview masks a secret it finds in a text. A value under a name like
+    # ``password`` is hidden here, as the form hides it while it is typed.
+    for part in ("query", "redacted_body"):
+        if envelope.get(part):
+            shown, _ = scrub_secret_named_values(envelope[part], hide_numbers=True)
+            envelope = {**envelope, part: shown}
+
     context: dict[str, Any] = {
         "envelope": envelope,
+        "problems": param_problems(envelope),
         "error_message": None,
         "connector_id": connector_id,
         "op_id": op_id,
@@ -864,6 +888,44 @@ def _form_target(target: str) -> str | None:
     that does need one still answers ``target_required`` for ``None``.
     """
     return target.strip() or None
+
+
+async def _submitted_params(
+    request: Request, operator: Operator, connector_id: str, op_id: str, params: str
+) -> dict[str, Any]:
+    """The ``params`` of the submitted form: from its fields, or from its JSON text.
+
+    ``params_mode`` says which view was open. The fields are read against the
+    operation as the caller's tenant sees it now, never against what the page
+    sent. Raises :class:`ValueError` with a sentence for the person.
+    """
+    form = await request.form()
+    mode = form.get("params_mode", "json")
+    if mode == "json":
+        return _parse_params_field(params)
+    if mode != "form":
+        raise ValueError("MEHO did not send the call: the form is not complete.")
+    answers = [(name, value) for name, value in form.multi_items() if isinstance(value, str)]
+    if sum(len(name) + len(value) for name, value in answers) > _MAX_PARAMS_LENGTH:
+        raise ValueError("MEHO did not send the call: the parameters are too long.")
+    product, version, impl_id = parse_connector_id(connector_id)
+    row = await lookup_descriptor(
+        tenant_id=operator.tenant_id,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=op_id,
+    )
+    if row is None:
+        raise ValueError("MEHO did not send the call: this operation is not available any more.")
+    return params_from_form(
+        param_form(op_id, visible_parameter_schema(row.parameter_schema)).fields, answers
+    )
+
+
+def _problems_of(exc: ValueError) -> list[dict[str, str]]:
+    """What is wrong with each field, when the form was refused for its fields."""
+    return exc.problems if isinstance(exc, ParamFormError) else []
 
 
 def _parse_params_field(params: str) -> dict[str, Any]:
@@ -925,6 +987,8 @@ def _render_preview_form_error(
     target: str,
     params: str,
     message: str,
+    *,
+    problems: Sequence[Mapping[str, str]] = (),
 ) -> HTMLResponse:
     """Render the preview fragment with an inline form error (HTTP 400).
 
@@ -937,6 +1001,7 @@ def _render_preview_form_error(
     context: dict[str, Any] = {
         "envelope": None,
         "error_message": message,
+        "problems": problems,
         "connector_id": connector_id,
         "op_id": op_id,
         "target": target,
@@ -989,6 +1054,7 @@ async def _render_run_modal(
     requires_confirmation = descriptor.safety_level != "safe" or descriptor.requires_approval
     context: dict[str, Any] = {
         "descriptor": descriptor,
+        "param_form": param_form(descriptor.op_id, descriptor.parameter_schema),
         # The dispatchable connector id the confirm POST posts back; the
         # descriptor's natural key round-trips ``parse_connector_id``.
         "connector_id": f"{descriptor.impl_id}-{descriptor.version}",
@@ -1047,12 +1113,12 @@ async def _render_call_result(
 ) -> HTMLResponse:
     """Dispatch the op in-process and render the ``OperationResult`` inline (T3).
 
-    Parses the free-form ``params`` JSON server-side (a malformed body is a
-    typed inline error, not a 422), threads an optional ``work_ref``, then
-    calls :func:`call_operation` in-process. The dispatcher's contract is
-    "always return a structured result": ``ok`` / ``error`` / ``denied`` /
-    ``awaiting_approval`` all come back INSIDE the envelope (HTTP 200), never
-    as 4xx. The one ``ValueError`` the meta-tool raises (a missing target
+    Reads the parameters server-side, from the fields of the form or from the
+    JSON view (a wrong value is a typed inline error, not a 422), threads an
+    optional ``work_ref``, then calls :func:`call_operation` in-process. The
+    dispatcher's contract is "always return a structured result": ``ok`` /
+    ``error`` / ``denied`` / ``awaiting_approval`` all come back INSIDE the
+    envelope (HTTP 200), never as 4xx. The one ``ValueError`` the meta-tool raises (a missing target
     name -- the empty-string / dict-without-name case) is mapped to an inline
     ``400`` form error, replicating the REST route's ``try/except ValueError``.
 
@@ -1066,9 +1132,11 @@ async def _render_call_result(
     operator = await ui_roles.lift_ui_operator(session)
 
     try:
-        parsed_params = _parse_params_field(params)
+        parsed_params = await _submitted_params(request, operator, connector_id, op_id, params)
     except ValueError as exc:
-        return _render_call_form_error(request, connector_id, op_id, str(exc))
+        return _render_call_form_error(
+            request, connector_id, op_id, str(exc), problems=_problems_of(exc)
+        )
 
     form = _CallForm(
         connector_id, op_id, _form_target(target), parsed_params, work_ref, preview_hash
@@ -1185,6 +1253,7 @@ async def _render_call_envelope(
 
     context: dict[str, Any] = {
         "envelope": envelope,
+        "problems": param_problems(envelope),
         "error_message": None,
         "connector_id": connector_id,
         "op_id": op_id,
@@ -1275,6 +1344,7 @@ async def _render_run_state(
             code = status.HTTP_400_BAD_REQUEST
         else:
             context["envelope"] = envelope
+            context["problems"] = param_problems(envelope)
             context["chain"] = await parked_request_chain(operator.tenant_id, envelope)
     return get_templates().TemplateResponse(
         request, "operations/_run_state.html", context, status_code=code
@@ -1288,6 +1358,7 @@ def _render_call_form_error(
     message: str,
     *,
     holds_secret: bool = False,
+    problems: Sequence[Mapping[str, str]] = (),
 ) -> HTMLResponse:
     """Render the result fragment with an inline form error (HTTP 400).
 
@@ -1300,6 +1371,7 @@ def _render_call_form_error(
     context: dict[str, Any] = {
         "envelope": None,
         "error_message": message,
+        "problems": problems,
         "connector_id": connector_id,
         "op_id": op_id,
         "chain": None,

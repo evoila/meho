@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The console's navigation: eight workspaces, and Settings at the bottom.
+"""The console's navigation: seven workspaces, and Settings at the bottom.
 
 The side menu has one link for each workspace. The pages of a workspace are the
 tabs above its content. ``base.html`` draws both from :data:`WORKSPACES`, so a
@@ -92,8 +92,10 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         "Activity",
         "radio-tower",
         (
-            NavPage("broadcast", "/ui/broadcast", "Broadcast"),
-            NavPage("audit", "/ui/audit", "Audit"),
+            NavPage("audit", "/ui/audit", "Audit timeline"),
+            NavPage("broadcast", "/ui/broadcast", "Live broadcast"),
+            NavPage("operations", "/ui/operations", "Run operation"),
+            NavPage("runbooks", "/ui/runbooks", "Runbooks"),
         ),
     ),
     Workspace(
@@ -118,15 +120,6 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
             NavPage("connectors", "/ui/connectors", "Targets"),
             NavPage("topology", "/ui/topology/estate", "Topology"),
             NavPage("connectors-registry", "/ui/connectors/registry", "Connectors"),
-        ),
-    ),
-    Workspace(
-        "operations",
-        "Operations",
-        "terminal",
-        (
-            NavPage("operations", "/ui/operations", "Operations"),
-            NavPage("runbooks", "/ui/runbooks", "Runbooks"),
         ),
     ),
     Workspace(

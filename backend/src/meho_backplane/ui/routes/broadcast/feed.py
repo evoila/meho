@@ -341,7 +341,7 @@ async def _render_page(
     seed = await _fetch_live_seed(db_session, session_ctx, principal=principal, target=target)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
-        "page_title": "Broadcast",
+        "page_title": "Live broadcast",
         "active_surface": "broadcast",
         "operator_sub": session_ctx.operator_sub,
         "tenant_id": str(session_ctx.tenant_id),

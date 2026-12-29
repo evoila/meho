@@ -185,8 +185,8 @@ stores the product and version on the target.
 | It says | What to do |
 |---|---|
 | "Pick one of the reads below. MEHO runs it on this target." | Not a failure. Click **Run** next to one of the reads. |
-| "This connector has no read to test with. Steps 1 and 2 still count." | Not a failure. Run any operation on the page **Operations** to finish. |
-| "This read waits for approval, so it did not run." or "MEHO's policy refused this read." | A rule of your tenant holds the read back. Ask the Admin who made the rule, or run another read on the page **Operations**. |
+| "This connector has no read to test with. Steps 1 and 2 still count." | Not a failure. Run any operation on the page **Run operation** to finish. |
+| "This read waits for approval, so it did not run." or "MEHO's policy refused this read." | A rule of your tenant holds the read back. Ask the Admin who made the rule, or run another read on the page **Run operation**. |
 | "The system did not answer in time." | Check the address and the network, then test again. |
 | "The system refused the login." | Store the credential again (Step 4). |
 
@@ -198,7 +198,7 @@ often as you like.
 All three parts say "ok"? Then MEHO can work with your system, and **Get
 started** shows Steps 2 to 5 as "done".
 
-- Run more operations on the page **Operations**:
+- Run more operations on the page **Run operation**:
   [Run your first operations](first-operations.md) explains how they are
   grouped and what the risk levels mean.
 - Connect your AI agent: [Connect clients](../clients/index.md).

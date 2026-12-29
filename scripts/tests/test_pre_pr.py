@@ -14,6 +14,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "pre-pr.sh"
+UI_VISUAL_SCRIPT = REPO_ROOT / "scripts" / "ui-visual-check.sh"
 PRIVATE_CHECK = REPO_ROOT / "scripts" / "ci" / "check_private_names.py"
 
 
@@ -325,6 +326,144 @@ class PrePrScriptTests(unittest.TestCase):
                 1,
                 f"expected exit 1 when {failing_tool} fails",
             )
+
+    def test_ui_change_runs_visual_gate_propagates_failure_missing_and_skip_warn(
+        self,
+    ) -> None:
+        ui_tpl = (
+            self.repo
+            / "backend"
+            / "src"
+            / "meho_backplane"
+            / "ui"
+            / "templates"
+            / "a.html"
+        )
+        ui_tpl.parent.mkdir(parents=True)
+        ui_tpl.write_text("<p>hello</p>\n", encoding="utf-8")
+        _git(self.repo, "add", str(ui_tpl))
+        _git(self.repo, "commit", "-s", "-m", "feat(ui): add template")
+
+        venv_bin = self.repo / "backend" / ".venv" / "bin"
+        for tool in ("python", "ruff", "mypy", "pytest"):
+            _write_exe(venv_bin / tool, "#!/usr/bin/env bash\nexit 0\n")
+
+        # 1. Missing ui-visual-check.sh must fail closed on a UI diff.
+        missing = _run_pre_pr(self.repo, "--base", "base-ref")
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("ui-visual-check.sh is missing or not executable", missing.stderr)
+
+        # 2. Stub ui-visual-check.sh runs and passes.
+        marker = Path(self._tmp.name) / "ui-visual.ran"
+        _write_exe(
+            self.repo / "scripts" / "ui-visual-check.sh",
+            (
+                "#!/usr/bin/env bash\n"
+                f'echo "ran" > "{marker}"\n'
+                'if [ "${FAIL_UI_VISUAL:-0}" = "1" ]; then exit 1; fi\n'
+            ),
+        )
+        ok = _run_pre_pr(self.repo, "--base", "base-ref")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertTrue(marker.exists())
+        self.assertIn("ui-visual", ok.stdout)
+
+        # 3. Non-zero exit from ui-visual-check.sh fails pre-pr.sh.
+        failed = _run_pre_pr(
+            self.repo,
+            "--base",
+            "base-ref",
+            env_extra={"FAIL_UI_VISUAL": "1"},
+        )
+        self.assertEqual(failed.returncode, 1)
+
+        # 4. --skip-ui-visual warns explicitly and skips running the visual gate.
+        marker.unlink()
+        skipped = _run_pre_pr(self.repo, "--base", "base-ref", "--skip-ui-visual")
+        self.assertEqual(skipped.returncode, 0, skipped.stderr)
+        self.assertFalse(marker.exists())
+        self.assertIn("UI visual layout & screenshot check skipped", skipped.stderr)
+
+    def test_ui_visual_check_fail_closed_guards(self) -> None:
+        # Stage a mini repo copy with real ui-visual-check.sh + stubbed tailwindcss & uv.
+        shutil.copy2(UI_VISUAL_SCRIPT, self.repo / "scripts" / "ui-visual-check.sh")
+        (
+            self.repo / "backend" / "src" / "meho_backplane" / "ui" / "static" / "src"
+        ).mkdir(parents=True)
+        (
+            self.repo
+            / "backend"
+            / "src"
+            / "meho_backplane"
+            / "ui"
+            / "static"
+            / "src"
+            / "styles.css"
+        ).write_text("/* css */\n", encoding="utf-8")
+
+        stub_bin = Path(self._tmp.name) / "stub-bin"
+        stub_bin.mkdir()
+        fake_tw = stub_bin / "tailwindcss"
+        _write_exe(fake_tw, "#!/usr/bin/env bash\nexit 0\n")
+        _write_exe(
+            stub_bin / "uv",
+            (
+                "#!/usr/bin/env bash\n"
+                'if [ "${WRITE_PNG:-0}" = "1" ] && [ -n "${MEHO_UI_SNAPSHOT_DIR:-}" ]; then\n'
+                '  printf "png" > "${MEHO_UI_SNAPSHOT_DIR}/sample.png"\n'
+                "fi\n"
+                "exit 0\n"
+            ),
+        )
+        env = dict(os.environ)
+        env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+        env["TAILWIND_BIN"] = str(fake_tw)
+
+        def run_visual(
+            *args: str, extra: dict[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            run_env = dict(env)
+            if extra:
+                run_env.update(extra)
+            return subprocess.run(
+                ["bash", str(self.repo / "scripts" / "ui-visual-check.sh"), *args],
+                cwd=self.repo,
+                env=run_env,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        # 1. Custom --out directory with existing PNGs is refused without deleting files.
+        custom_out = Path(self._tmp.name) / "existing-snaps"
+        custom_out.mkdir()
+        keep = custom_out / "keep.png"
+        keep.write_bytes(b"keep")
+        refused = run_visual("--out", str(custom_out))
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("refusing to overwrite existing PNGs", refused.stderr)
+        self.assertTrue(keep.exists())
+
+        # 2. Non-executable TAILWIND_BIN fails closed instead of falling back silently.
+        bad_tw = Path(self._tmp.name) / "not-exec-tw"
+        bad_tw.write_text("#!/bin/sh\n", encoding="utf-8")
+        bad_env = run_visual("--no-snapshots", extra={"TAILWIND_BIN": str(bad_tw)})
+        self.assertEqual(bad_env.returncode, 1)
+        self.assertIn("TAILWIND_BIN is not executable", bad_env.stderr)
+
+        # 3. Expected snapshot run that writes 0 PNGs fails closed.
+        empty_out = Path(self._tmp.name) / "zero-snaps"
+        zero = run_visual("--out", str(empty_out), "--surface", "approvals")
+        self.assertEqual(zero.returncode, 1)
+        self.assertIn("found 0", zero.stderr)
+
+        # 4. Snapshot run writing a PNG succeeds and reports the saved count.
+        good_out = Path(self._tmp.name) / "good-snaps"
+        good = run_visual(
+            "--out", str(good_out), "--surface", "approvals", extra={"WRITE_PNG": "1"}
+        )
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn("saved 1 PNG screenshot(s)", good.stdout)
 
 
 if __name__ == "__main__":

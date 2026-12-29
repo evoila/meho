@@ -93,6 +93,7 @@ _REVIEWED: dict[str, str] = {
         "Names the usable targets in a target_required answer. "
         "The rows go through rows_in_view first."
     ),
+    "operations/_connector_guides.py::_targets": "The rows go through rows_in_view first.",
     "operations/approval_context.py::_resolve_target": (
         "Names the target of an approval request for a reader of that request. "
         "The request was made with that target."

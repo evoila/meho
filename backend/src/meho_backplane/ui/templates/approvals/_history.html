@@ -10,7 +10,8 @@
   identical markup.
 
   Status tabs / pager wiring:
-    * Each status tab is an ``hx-get /ui/approvals/list?tab=<key>`` that
+    * The status tabs show only on the History page (``history``); the
+      Pending page has one status. Each status tab is an ``hx-get /ui/approvals/list?tab=<key>`` that
       swaps ``#approvals-history`` in place. ``hx-include`` carries the
       live work_ref box so switching tabs preserves the filter.
     * The work_ref input fires the same fetch on a debounced ``keyup``.
@@ -44,7 +45,8 @@
                           created_at / decided_at / expires_at)
     status_pill_class -- dict[str, str]: status -> DaisyUI badge modifier
     active_tab        -- str: the selected tab key
-    tabs              -- list[str]: ordered tab keys
+    history           -- bool: any tab but Pending
+    tabs              -- list[str]: the ordered status tabs of the history
     work_ref          -- str: the current work_ref filter ("" when unset)
     offset            -- int: current page offset
     page_size         -- int: rows per page
@@ -64,6 +66,7 @@
     one_touch         -- bool: also show "Approve this change", which opens
                          the list that one passkey touch approves
 -#}
+{% from "_ui_kit.html" import empty_state %}
 {%- set order_q = "&order=" ~ order_choice if order_choice else "" -%}
 <div
   id="approvals-history"
@@ -101,16 +104,17 @@
     </div>
   {% endif %}
 
-  {# ---------- Status tabs ---------- #}
-  {#- ``tabs`` wraps its tabs (flex-wrap), so on a phone (#6000) the six
-      status tabs take two lines instead of pushing the page sideways. -#}
-  <div role="tablist" class="tabs tabs-boxed w-fit max-w-full" aria-label="Filter by status">
+  {# ---------- Status filter of the history ---------- #}
+  {#- ``flex-wrap``: on a phone (#6000) the six filters take more lines
+      instead of pushing the page sideways. -#}
+  {% if history %}
+  <div role="tablist" class="flex flex-wrap gap-1" aria-label="Filter by status">
     {% for tab in tabs %}
       <button
         type="button"
         role="tab"
-        class="tab{% if tab == active_tab %} tab-active{% endif %}"
-        {% if tab == active_tab %}aria-selected="true"{% endif %}
+        class="btn btn-sm {{ 'btn-soft btn-primary' if tab == active_tab else 'btn-ghost text-muted' }}"
+        aria-selected="{{ 'true' if tab == active_tab else 'false' }}"
         hx-get="/ui/approvals/list?tab={{ tab }}"
         hx-target="#approvals-history"
         hx-swap="outerHTML"
@@ -121,46 +125,58 @@
       </button>
     {% endfor %}
   </div>
+  {% endif %}
 
-  {# ---------- work_ref filter ---------- #}
-  <label class="form-control w-full max-w-sm">
-    <div class="label">
-      <span class="label-text text-xs">Change ticket (work_ref)</span>
-    </div>
-    <input
-      type="search"
-      name="work_ref"
-      value="{{ work_ref }}"
-      placeholder="e.g. gh:evoila/meho#1"
-      class="input input-bordered input-sm w-full"
-      aria-label="Filter by change ticket"
-      autocomplete="off"
-      hx-get="/ui/approvals/list?tab={{ active_tab }}{{ order_q }}"
-      hx-target="#approvals-history"
-      hx-swap="outerHTML"
-      hx-trigger="keyup changed delay:300ms, search"
-      hx-push-url="/ui/approvals?tab={{ active_tab }}{{ order_q }}{% if work_ref %}&work_ref={{ work_ref | urlencode }}{% endif %}"
-    />
-  </label>
-
-  {# ---------- Sort order toggle (#3596) ---------- #}
-  <div class="join" role="group" aria-label="Sort order">
-    {% for value, label in [("oldest", "Oldest first"), ("newest", "Newest first")] %}
-      <button
-        type="button"
-        class="btn btn-sm join-item{% if value == order %} btn-active{% endif %}"
-        aria-pressed="{{ 'true' if value == order else 'false' }}"
-        data-approval-order="{{ value }}"
-        hx-get="/ui/approvals/list?tab={{ active_tab }}&order={{ value }}"
+  <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+    {# ---------- work_ref filter ---------- #}
+    <label class="flex w-full max-w-sm flex-col gap-1">
+      <span class="text-sm font-medium">Change ticket</span>
+      <input
+        type="search"
+        name="work_ref"
+        value="{{ work_ref }}"
+        placeholder="e.g. gh:evoila/meho#1"
+        class="input input-sm w-full"
+        aria-label="Filter by change ticket"
+        autocomplete="off"
+        hx-get="/ui/approvals/list?tab={{ active_tab }}{{ order_q }}"
         hx-target="#approvals-history"
         hx-swap="outerHTML"
-        hx-include="[name='work_ref']"
-        hx-push-url="/ui/approvals?tab={{ active_tab }}&order={{ value }}{% if work_ref %}&work_ref={{ work_ref | urlencode }}{% endif %}"
-      >
-        {{ label }}
-      </button>
-    {% endfor %}
+        hx-trigger="keyup changed delay:300ms, search"
+        hx-push-url="/ui/approvals?tab={{ active_tab }}{{ order_q }}{% if work_ref %}&work_ref={{ work_ref | urlencode }}{% endif %}"
+      />
+    </label>
+
+    {# ---------- Sort order toggle (#3596) ---------- #}
+    <div class="join" role="group" aria-label="Sort order">
+      {% for value, label in [("oldest", "Oldest first"), ("newest", "Newest first")] %}
+        <button
+          type="button"
+          class="btn btn-sm join-item{% if value == order %} btn-soft btn-primary{% endif %}"
+          aria-pressed="{{ 'true' if value == order else 'false' }}"
+          data-approval-order="{{ value }}"
+          hx-get="/ui/approvals/list?tab={{ active_tab }}&order={{ value }}"
+          hx-target="#approvals-history"
+          hx-swap="outerHTML"
+          hx-include="[name='work_ref']"
+          hx-push-url="/ui/approvals?tab={{ active_tab }}&order={{ value }}{% if work_ref %}&work_ref={{ work_ref | urlencode }}{% endif %}"
+        >
+          {{ label }}
+        </button>
+      {% endfor %}
+    </div>
   </div>
+
+  {# ---------- The other tab, with the same change ticket ---------- #}
+  {% if work_ref and not work_ref_error %}
+    <p class="text-sm">
+      <a
+        class="link"
+        href="/ui/approvals?tab={{ 'pending' if history else 'all' }}&work_ref={{ work_ref | urlencode }}"
+        data-approvals-other-tab
+      >{{ "Waiting requests" if history else "The whole history" }} of this change ticket</a>
+    </p>
+  {% endif %}
 
   {# ---------- Approve group in order (#3597) ---------- #}
   {% if in_order_work_ref %}
@@ -212,34 +228,17 @@
     {% include "approvals/_history_pager.html" %}
   {% else %}
     {# ---------- Empty state (per active tab) ---------- #}
-    <div class="card bg-base-100 border-base-300 border border-dashed shadow-sm">
-      <div class="card-body items-center py-10 text-center">
-        {% if work_ref %}
-          <p class="text-base text-subtle">
-            No {{ active_tab if active_tab != "all" else "" }} requests for
-            <span class="font-mono">{{ work_ref }}</span>.
-          </p>
-          <p class="text-sm text-subtle">Clear the change-ticket filter or pick another tab.</p>
-        {% elif active_tab == "pending" %}
-          <p class="text-base text-subtle">No pending approvals</p>
-          <p class="text-sm text-subtle">
-            New requests appear here the moment an agent action needs your sign-off.
-          </p>
-        {% elif active_tab == "outcome_unknown" %}
-          <p class="text-base text-subtle">No approved changes with an unknown outcome</p>
-          <p class="text-sm text-subtle">
-            An approved change shows here when MEHO does not know if it happened. Someone then checks the target.
-          </p>
-        {% elif active_tab == "all" %}
-          <p class="text-base text-subtle">No approval requests yet</p>
-          <p class="text-sm text-subtle">
-            Requests appear here once an agent action requires approval.
-          </p>
-        {% else %}
-          <p class="text-base text-subtle">No {{ active_tab }} requests</p>
-          <p class="text-sm text-subtle">Nothing has been {{ active_tab }} in this tenant yet.</p>
-        {% endif %}
-      </div>
-    </div>
+    {% set wanted = "" if active_tab == "all" else active_tab ~ " " %}
+    {% if work_ref %}
+      {{ empty_state("No " ~ wanted | replace("_", " ") ~ "requests for " ~ work_ref, "Clear the change ticket, or look at another status.") }}
+    {% elif active_tab == "pending" %}
+      {{ empty_state("No pending approvals", "New requests appear here the moment an agent action needs your sign-off.") }}
+    {% elif active_tab == "outcome_unknown" %}
+      {{ empty_state("No approved changes with an unknown outcome", "An approved change shows here when MEHO does not know if it happened. Someone then checks the target.") }}
+    {% elif active_tab == "all" %}
+      {{ empty_state("No approval requests yet", "Requests appear here once an agent action requires approval.") }}
+    {% else %}
+      {{ empty_state("No " ~ active_tab ~ " requests", "Nothing has been " ~ active_tab ~ " in this tenant yet.") }}
+    {% endif %}
   {% endif %}
 </div>

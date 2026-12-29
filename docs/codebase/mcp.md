@@ -1082,6 +1082,13 @@ Every other result has an `outcome` field:
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
     test install (see the pull request of #4712).
+- **Connector guides in the group listing.** The first page of
+  `list_operation_groups` (no `cursor`, no `group`) has `agent_guide` when
+  a how-to guide that ships with the connector fits the caller. The MCP
+  resource `meho://connectors/{connector_id}/guide` gives the same guides.
+  REST and `meho operation groups --json` carry `agent_guide` too. How a
+  guide is chosen, the size limits and the errors are in "Connector guides"
+  in `connector-packages.md`.
 - **Operations in the group listing (#4713).** `list_operation_groups`
   lets a model walk down without a search query: connector, group,
   operation, contract (`search_operations` with `op_id`), call (MCP, REST
@@ -1319,6 +1326,7 @@ How it works:
   | `meho://retrieve/{query}` | `search_knowledge` and `search_memory` | every known profile |
   | `meho://tenant/{tenant_id}/feed` | `meho_broadcast_recent` | profiles that start from `operate` |
   | `meho://docs/...` | `search_docs` | none |
+  | `meho://connectors/{connector_id}/guide` | `list_operation_groups` | every known profile; one with a connector list only for its connectors |
 
   A read outside the profile is refused with `reason: not_in_profile`, the
   handler does not run, and the refusal is audited as a 403. A new resource

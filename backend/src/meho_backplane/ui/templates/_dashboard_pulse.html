@@ -1,0 +1,53 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The pulse of the Overview page: four counts of what needs a person now.
+  Part of ``dashboard.html``, and the answer of ``GET /ui/dashboard/pulse``.
+  ``recent-ops-refresh.js`` fetches it again every ``data-refresh-seconds``
+  and after an approval decision.
+
+  The words of a tile carry its state; the dot only repeats it.
+
+  Context: ``pulse`` (list of ``PulseTile``), ``pulse_url``,
+  ``pulse_refresh_seconds``, ``pulse_updated_at``.
+-#}
+{%- set _dots = {
+      "quiet": "bg-success",
+      "attention": "bg-warning",
+      "problem": "bg-error",
+      "unknown": "bg-base-content/40",
+    } -%}
+<section
+  id="dashboard-pulse"
+  class="space-y-2.5"
+  aria-labelledby="dashboard-pulse-title"
+  data-meho-error-bar="off"
+  data-recent-ops-refresh
+  data-refresh-url="{{ pulse_url }}"
+  data-refresh-seconds="{{ pulse_refresh_seconds }}"
+>
+  <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-0.5">
+    <h2 id="dashboard-pulse-title" class="meho-overline">Right now</h2>
+    <p class="text-xs text-subtle" data-refresh-status>
+      Updated <time datetime="{{ pulse_updated_at | utc_iso }}" class="tabular-nums">{{ (pulse_updated_at | format_utc(seconds=true))[11:] }}</time>
+    </p>
+  </div>
+  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    {% for tile in pulse %}
+      <a
+        href="{{ tile.href }}"
+        class="meho-card group flex min-w-0 flex-col gap-1 p-4 transition-colors hover:border-primary/40"
+        data-pulse="{{ tile.key }}"
+        data-tone="{{ tile.tone }}"
+      >
+        <span class="text-sm text-muted">{{ tile.label }}</span>
+        <span class="font-display text-3xl font-semibold leading-tight tabular-nums">{{ tile.value }}</span>
+        <span class="mt-auto flex items-baseline gap-2 text-xs text-subtle">
+          <span class="inline-block size-2 shrink-0 rounded-full {{ _dots[tile.tone] }}" aria-hidden="true"></span>
+          <span class="min-w-0 wrap-anywhere">{{ tile.detail }}</span>
+        </span>
+      </a>
+    {% endfor %}
+  </div>
+</section>

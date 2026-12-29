@@ -276,6 +276,12 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   `scripts/acceptance/web-smoke.sh`, which opens every menu page of a deployed
   console ([web-smoke.md](../acceptance/web-smoke.md)). It must pass on the
   production app, and fail on a stand-in console on which one thing is broken.
+- **Visual layout, data hygiene and screenshots.** `visual_hygiene_browser.py`
+  (also run via `./scripts/ui-visual-check.sh`) tests the layout and data
+  hygiene detectors in `_layout_audit.py` on failing markup, opens core console
+  pages plus dense approval modals and topology drawers at `1280×800` and
+  `1440×900` in both light and dark themes, and writes PNG snapshots to
+  `.ui-snapshots/` for visual review.
 - **Search fields.** `pickers_browser.py` uses the
   [search fields](ui-conventions.md#search-fields-nobody-copies-an-id) of the
   forms with the keyboard and the mouse, checks what each form sends, and opens
@@ -825,7 +831,7 @@ URL would be looked up inside `css/` and 404.
 
 **A timer is not a person.** The console refreshes a dozen fragments on
 a timer, and three more things poll without ever saying `every Ns`:
-`recent-ops-refresh.js` on its two cards, and the shell's single
+`recent-ops-refresh.js` on its three cards, and the shell's single
 five-second timer in `approvals-bell.js`, which fires
 `meho:approval-badge-poll`. The approvals badge listens for that event
 directly, and `run-notices.js` listens for the same one and asks for
@@ -1247,9 +1253,9 @@ bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
 
 | Workspace | Tabs |
 | --- | --- |
-| Home | Dashboard, Get started |
+| Home | Overview, Get started |
 | Activity | Broadcast, Audit |
-| Approvals | Approvals, Run approvals, Grants |
+| Approvals | Pending, Run approvals, History, Chat channels (Admin only), Grants |
 | Systems | Targets, Topology, Connectors |
 | Operations | Operations, Runbooks |
 | Monitoring | Checks, Sensors, Runners |
@@ -1381,8 +1387,8 @@ One person can work in several tenants, so these pages name the tenant:
 - **Audit detail drawer** (`audit/_drawer.html`): a "Tenant" line. The
   drawer reads the row's tenant name from the `tenant` table, with the
   id as fallback.
-- **Approvals page** (`approvals/index.html`): the heading text names
-  the current tenant from `session_tenant` (`name → slug → id`).
+- **Pending and History tabs of the approvals** (`approvals/index.html`):
+  the line under the heading names the current tenant from `session_tenant` (`name → slug → id`).
 
 The pages still show only the rows of the current tenant.
 
@@ -2283,8 +2289,18 @@ safety net surfaces a "session token expired — refresh the page and retry"
 banner when a real browser hits this `403` (keyed on the
 `x-csrf-rejection-reason` header), instead of leaving a dead control.
 
-The dashboard view (`GET /ui/`, `ui/routes/dashboard.py`) shows:
+The Overview page (`GET /ui/`, `ui/routes/dashboard.py`) shows:
 
+* The pulse (`_dashboard_pulse.html`, `ui/routes/dashboard_pulse.py`): four
+  counts of what needs a person now, each a link to its records. They are
+  the requests and the run approvals that wait, the operations that failed
+  in the last 24 hours ("100+" when there are more), and the check
+  dashboards that are not OK, those without an answer too.
+  `recent-ops-refresh.js` fetches `GET /ui/dashboard/pulse` every 15 seconds
+  while the page is visible, and at once after an approval decision. The
+  counts need the `operator` role: a `read_only` session does not see them,
+  and the fragment answers `403 operator_required`. A count that MEHO cannot
+  read says "unknown", never 0, and the other three stay.
 * A grid of `card` tiles, one per entry of `_SURFACE_TILES` (10 today:
   Broadcast, Knowledge, Docs Corpus, Retrieval, Topology, Targets,
   Memory, Agents, Runbooks, Approvals), and a Deploy card with the

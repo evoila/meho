@@ -3736,9 +3736,14 @@ same tenant that is not revoked.</p>
   older runner gets none, and its checks turn <code>unknown</code> until you update it.</li>
 <li>Only an operation the runner can run unattended is allowed: a <code>safe</code> read
   with a handler on the runner that needs no approval. Create and edit refuse
-  any other operation (<code>sensor_runner_op_unsupported</code>). When an operator
+  any other operation (<code>sensor_runner_op_unsupported</code>). An operation made
+  from an API file has no handler on the runner, so it is refused with "a
+  runner can run only typed operations". When an operator
   later makes the operation wait for approval, MEHO takes the check off the
   runner's list.</li>
+<li>The schedule is an interval in seconds. Create, edit and the dashboard file
+  import refuse a cron schedule (<code>sensor_runner_needs_interval</code>). A check that
+  already has a cron schedule keeps it until you change the schedule.</li>
 <li>The runner sends the answer of the operation, also a list. MEHO reads the
   sensor's rule on that answer and sets the state. The runner never sends a
   state.</li>
@@ -3777,6 +3782,16 @@ shows <code>runner_name</code>.</p>
 a runner.</p>
 <p>The hand-written list (<code>PUT /api/v1/checks/assignment/{runner}</code>) still works.
 Prefer sensors with a <code>runner_name</code>.</p>
+<p>To see what a runner does, an operator uses two commands:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>runner-principal<span class="w"> </span>checks<span class="w"> </span>edge-dc-a
+meho<span class="w"> </span>runner-principal<span class="w"> </span>results<span class="w"> </span>edge-dc-a
+</code></pre></div>
+<p><code>checks</code> lists the hand-written items first, then the sensors of the runner,
+also the paused ones. <code>results</code> shows the last stored results, newest first:
+which check ran, whether the call worked, and the class of the error. It does
+not show the answer of the target. <code>--check &lt;check ref&gt;</code> keeps the results of
+one check. For the state and value of a sensor, use
+<code>meho sensor results &lt;sensor_id&gt;</code>.</p>
 <p>While the switch is on, MEHO keeps the raw rows of runner results for 7 days
 (<code>RUNNER_CHECK_RESULTS_RETENTION_DAYS</code>; <code>0</code> keeps them). With the switch off,
 the clean-up job deletes none of them.</p>
@@ -3983,8 +3998,10 @@ meho<span class="w"> </span>runner-principal<span class="w"> </span>show<span cl
 with <code>PUT /api/v1/checks/assignment/{runner}</code>. Each check names a
 target, a <code>safe</code> operation of a typed connector, and its params. The
 list also takes a cadence in seconds, but the runner does not use it yet:
-it runs every check on every 60-second loop. There is no CLI verb for it. The satellite picks up its list
-on its next poll. MEHO stores the results per runner; they do not feed
+it runs every check on every 60-second loop. An operation made from an API
+file is refused (<code>assignment_op_not_typed</code>), and then nothing of the list is
+saved. There is no CLI verb to set the list; <code>meho runner-principal checks
+edge-dc-a</code> shows it. The satellite picks up its list on its next poll. MEHO stores the results per runner; they do not feed
 sensors or dashboards.</p>
 <h2 id="liveness-and-the-kill-switch">Liveness and the kill switch<a class="headerlink" href="#liveness-and-the-kill-switch" title="Permanent link">&para;</a></h2>
 <p>A satellite that dies or loses its uplink must not leave its checks

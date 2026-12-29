@@ -8371,6 +8371,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#meho-runner-principal-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho runner-principal checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-runner-principal-list" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -8386,6 +8397,17 @@
     <span class="md-ellipsis">
       
         meho runner-principal register
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-runner-principal-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho runner-principal results
       
     </span>
   </a>
@@ -16206,6 +16228,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#meho-runner-principal-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho runner-principal checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-runner-principal-list" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -16221,6 +16254,17 @@
     <span class="md-ellipsis">
       
         meho runner-principal register
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#meho-runner-principal-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho runner-principal results
       
     </span>
   </a>
@@ -22412,9 +22456,17 @@
 <li><code>--work-ref</code> — optional external change-ticket reference the run executes under; inherited by every operation_call step's audit row</li>
 </ul>
 <h2 id="meho-runner-principal"><code>meho runner-principal</code><a class="headerlink" href="#meho-runner-principal" title="Permanent link">&para;</a></h2>
-<p>Manage runner principals (register / list / show / revoke)</p>
+<p>Manage runner principals (register / list / show / checks / results / revoke)</p>
 <div class="highlight"><pre><span></span><code>meho runner-principal
 </code></pre></div>
+<h3 id="meho-runner-principal-checks"><code>meho runner-principal checks</code><a class="headerlink" href="#meho-runner-principal-checks" title="Permanent link">&para;</a></h3>
+<p>List the checks one runner runs (operator)</p>
+<div class="highlight"><pre><span></span><code>meho runner-principal checks &lt;name&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--json</code> — emit the checks as JSON ({items, next_cursor}) instead of the human table</li>
+</ul>
 <h3 id="meho-runner-principal-list"><code>meho runner-principal list</code><a class="headerlink" href="#meho-runner-principal-list" title="Permanent link">&para;</a></h3>
 <p>List runner principals in your tenant</p>
 <div class="highlight"><pre><span></span><code>meho runner-principal list [flags]
@@ -22432,6 +22484,17 @@
 <li><code>--backplane</code> — backplane URL (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
 <li><code>--json</code> — emit raw JSON instead of the human summary; it holds the runner and its one-time enrollment code</li>
 <li><code>--owner-sub</code> — OIDC sub of the kill-switch owner (defaults to the caller's sub)</li>
+</ul>
+<h3 id="meho-runner-principal-results"><code>meho runner-principal results</code><a class="headerlink" href="#meho-runner-principal-results" title="Permanent link">&para;</a></h3>
+<p>Show the last results one runner sent (operator)</p>
+<div class="highlight"><pre><span></span><code>meho runner-principal results &lt;name&gt; [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--check</code> — show only the results of the check with this check ref</li>
+<li><code>--cursor</code> — where the next page starts (use the cursor the page before printed)</li>
+<li><code>--json</code> — emit the raw {items, next_cursor} JSON instead of the human table</li>
+<li><code>--limit</code> — max results per page (1..500, server default 50 when omitted)</li>
 </ul>
 <h3 id="meho-runner-principal-revoke"><code>meho runner-principal revoke</code><a class="headerlink" href="#meho-runner-principal-revoke" title="Permanent link">&para;</a></h3>
 <p>Revoke a runner principal — kill switch (tenant_admin)</p>

@@ -6043,6 +6043,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.54.0</strong></td>
+<td>MEHO now refuses a check that a runner cannot run when you save it. An operation made from an API file is refused with HTTP 422 in the list of a runner (<code>PUT /api/v1/checks/assignment/{runner}</code>, code <code>assignment_op_not_typed</code>); such a list item never ran before. A sensor with a <code>runner_name</code> refuses a cron schedule (<code>sensor_runner_needs_interval</code>); a check that already has one keeps running. The 422 of a sensor that a runner cannot run now holds a list with the reason (<code>msg</code>) and the code (<code>type</code>), as other 422 answers do; before, <code>detail</code> was only the code. New commands: <code>meho runner-principal checks &lt;name&gt;</code> and <code>meho runner-principal results &lt;name&gt;</code>.</td>
+<td>Run <code>meho runner-principal checks &lt;name&gt;</code> for each runner. If its hand-written list has an operation made from an API file, take that item out before you send the list again, and check that system with a sensor that has no runner. A script that compares <code>detail</code> with <code>sensor_runner_unknown</code> or <code>sensor_runner_op_unsupported</code> must read <code>detail[0].type</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.54.0</strong></td>
 <td>A satellite runner can read the passwords of its site from a folder at that site. The target's <code>secret_ref</code> is <code>local:&lt;name&gt;</code>, and the runner reads the file <code>&lt;name&gt;</code> from the folder that <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> names. The central MEHO stores only the name. A runner without this setting works as before.</td>
 <td>Nothing, unless a check at a site needs a password. Then upgrade the central MEHO first and the runner after it, put the password file at the site, and set <code>MEHO_RUNNER_LOCAL_SECRETS_DIR</code> on the runner. The steps are at https://evoila.github.io/meho/latest/guides/satellite-gateway/#passwords-kept-at-the-site.</td>
 </tr>

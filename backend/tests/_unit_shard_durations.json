@@ -463,7 +463,6 @@
   "tests/test_checks_sensor_results.py": 2.37,
   "tests/test_checks_watchdog.py": 2.89,
   "tests/test_child_call_request_owner.py": 3.37,
-  "tests/test_ci_browser_test_shards.py": 3.0,
   "tests/test_ci_coverage_shards.py": 2.05,
   "tests/test_ci_integration_in_merge_queue.py": 4.76,
   "tests/test_ci_integration_on_pull_request.py": 7.43,

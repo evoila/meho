@@ -3218,6 +3218,8 @@ def test_modal_confirm_posts_to_existing_routes_no_new_endpoints() -> None:
         ("/ui/approvals/badge", frozenset({"GET"})),
         ("/ui/approvals/list", frozenset({"GET"})),
         ("/ui/approvals", frozenset({"GET"})),
+        # The History tab: the same page with all statuses.
+        ("/ui/approvals/history", frozenset({"GET"})),
         ("/ui/approvals/{request_id}", frozenset({"GET"})),
         # The script block's page links of a long ``linux.script.run`` script.
         ("/ui/approvals/{request_id}/script", frozenset({"GET"})),

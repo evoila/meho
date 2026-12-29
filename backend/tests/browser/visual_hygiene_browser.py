@@ -499,13 +499,15 @@ def _add_overview_and_approval_rows(
     session: AsyncSession, targets: list[Target], now: datetime
 ) -> None:
     """Rows for the Overview page and the four approval pages, with long names."""
+    # Not on ``cluster-apps-01``: long paths there also make its topology drawer
+    # wider than the page. That is part of the drawer defect its own test locks in.
     for idx in range(24):
         session.add(
             AuditLog(
                 id=uuid.uuid4(),
                 tenant_id=_TENANT,
                 operator_sub=f"service-account-nightly-automation-{idx % 3}",
-                target_id=targets[idx % 4].id,
+                target_id=targets[1 + idx % 3].id,
                 method="DISPATCH",
                 path=f"GET:/api/vcenter/namespace-management/software/clusters/{idx}/upgrade",
                 status_code=(200, 200, 500, 202, 403)[idx % 5],

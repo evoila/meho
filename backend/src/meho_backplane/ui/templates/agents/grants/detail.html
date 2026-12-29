@@ -10,6 +10,7 @@
   HTMX wiring: the page-level ``hx-headers`` directive echoes the CSRF
   token for the revoke state-changing request.
 -#}
+{% from "_ui_kit.html" import copy_id %}
 {% extends "base.html" %}
 
 {% block page_title %}Grant {{ grant.id }} &middot; MEHO Operator Console{% endblock %}
@@ -20,11 +21,9 @@
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
   <nav class="text-sm" aria-label="Breadcrumb">
-    <a href="/ui/agents" class="link link-hover">Agents</a>
+    <a href="/ui/agents/grants" class="link link-hover">Agent grants</a>
     <span aria-hidden="true">/</span>
-    <a href="/ui/agents/grants" class="link link-hover">Grants</a>
-    <span aria-hidden="true">/</span>
-    <span class="font-mono">{{ grant.id }}</span>
+    {{ copy_id(grant.id, name="grant id") }}
   </nav>
 
   {# Body slot -- full grant projection. #}

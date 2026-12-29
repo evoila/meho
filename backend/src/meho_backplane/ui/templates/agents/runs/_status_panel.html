@@ -32,7 +32,7 @@
 >
   {# ---------- Lifecycle card ---------- #}
   <div class="card bg-base-100 border-base-300 border shadow-sm">
-    <div class="card-body">
+    <div class="card-body p-4">
       <h2 class="card-title text-base flex items-center gap-3">
         <span class="badge {{ run.status_badge }}">{{ run.status }}</span>
         {% if not run.is_terminal %}
@@ -45,7 +45,7 @@
       {% if run.is_awaiting_approval %}
         {# Parked on a policy-gated tool call -- deep-link to the approvals
            queue so an operator can decide it (T7). #}
-        <div class="alert alert-warning text-sm">
+        <div class="alert alert-soft alert-warning border border-warning/40 text-sm text-base-content">
           <span>
             This run is paused awaiting approval of a policy-gated tool call.
           </span>
@@ -68,11 +68,11 @@
 
   {# ---------- Output / error card ---------- #}
   <div class="card bg-base-100 border-base-300 border shadow-sm">
-    <div class="card-body">
+    <div class="card-body p-4">
       <h2 class="card-title text-base">Result</h2>
       {% if run.error %}
-        <div class="alert alert-error text-sm">
-          <span class="font-mono whitespace-pre-wrap">{{ run.error }}</span>
+        <div class="alert alert-soft alert-error border border-error/40 text-sm text-base-content">
+          <span class="min-w-0 wrap-anywhere font-mono whitespace-pre-wrap">{{ run.error }}</span>
         </div>
       {% elif output_json %}
         <pre class="bg-base-200 rounded p-3 text-xs overflow-x-auto">{{ output_json }}</pre>

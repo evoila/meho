@@ -153,7 +153,7 @@ def _register_context(csrf_token: str) -> dict[str, object]:
     """Build the bare register-modal template context (no errors / values)."""
     return {
         "page_title": "Agent principals",
-        "active_surface": "agents",
+        "active_surface": "agent-principals",
         "csrf_token": csrf_token,
         "errors": {},
         "banner": None,
@@ -380,7 +380,7 @@ async def render_revoke_modal(
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "page_title": "Agent principals",
-        "active_surface": "agents",
+        "active_surface": "agent-principals",
         "csrf_token": csrf_token,
         "principal": {
             "name": principal.name,
@@ -416,7 +416,7 @@ def _render_revoke_with_error(
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "page_title": "Agent principals",
-        "active_surface": "agents",
+        "active_surface": "agent-principals",
         "csrf_token": csrf_token,
         "principal": {"name": name, "keycloak_client_id": keycloak_client_id},
         "banner": banner,

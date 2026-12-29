@@ -4,10 +4,9 @@
 """``GET /ui/pickers/{kind}``: what a form field of the console offers to pick from.
 
 A form that needs a target, an operation, a connector, an agent, an agent
-principal, a sensor, a check dashboard or a time zone lets the person search for
-it, so nobody copies an id by hand. The
-browser half is ``static/src/app/picker.js``; ``_picker.html`` turns it on for a
-field.
+principal, a login, a sensor, a check dashboard or a time zone lets the person search
+for it, so nobody copies an id by hand. The browser half is
+``static/src/app/picker.js``; ``_picker.html`` turns it on for a field.
 
 Each kind offers what the caller may already read on its own page or REST route:
 
@@ -16,12 +15,14 @@ Each kind offers what the caller may already read on its own page or REST route:
 * **operations** and **connectors**: what a call of this tenant can find now;
 * **agents**: the agent definitions of the tenant;
 * **principals**: the agent principals that are not revoked;
+* **people**: the people in the role groups of the tenant, read from Keycloak. Only
+  an admin who is a person gets them, as on the page "People and roles";
 * **sensors** and **dashboards**: those of the tenant;
 * **timezones**: the names that this server knows, with the offset of now.
 
 An answer has an id, a name and one line of detail, never a host, a secret path or a
 prompt. It has at most :data:`MAX_OPTIONS` options and says when it left some out.
-When the database cannot answer, the route says 503, never an empty list.
+When the database or Keycloak cannot answer, the route says 503, never an empty list.
 """
 
 from __future__ import annotations
@@ -39,7 +40,8 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
+from meho_backplane.auth.tenant_people import PeopleNotReadError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentDefinition,
@@ -57,6 +59,7 @@ from meho_backplane.operations._lookup import (
     parse_connector_id,
     visible_scope_clause,
 )
+from meho_backplane.policy.explain_logins import list_logins
 from meho_backplane.policy.tenant_edit import rule_connector_choices
 from meho_backplane.scheduler.cron import resolve_timezone
 from meho_backplane.topology.visibility import read_node_visibility
@@ -89,6 +92,7 @@ class PickerKind(StrEnum):
     CONNECTORS = "connectors"
     AGENTS = "agents"
     PRINCIPALS = "principals"
+    PEOPLE = "people"
     SENSORS = "sensors"
     DASHBOARDS = "dashboards"
     TIMEZONES = "timezones"
@@ -243,6 +247,23 @@ async def _principals(operator: Operator, text: str, limit: int, _: str) -> list
     ]
 
 
+async def _people(operator: Operator, text: str, limit: int, _: str) -> list[PickerOption]:
+    admin = operator.effective_tenant_role == TenantRole.TENANT_ADMIN
+    if not (admin and is_human_principal(operator)):
+        raise HTTPException(403, "picker_people_need_an_admin", headers=NO_STORE_HEADERS)
+    known = await list_logins(operator)
+    if known.people_not_read:
+        raise PeopleNotReadError
+    words = _words(text.casefold())
+    found = [
+        PickerOption(id=p.id, name=p.label, detail=p.role.value.replace("_", " ") if p.role else "")
+        for p in known.people
+        # A form that comes back with an error asks for the name of the id it holds.
+        if p.id == text or all(word in p.label.casefold() for word in words)
+    ]
+    return found[: limit + 1]
+
+
 async def _sensors(operator: Operator, text: str, limit: int, _: str) -> list[PickerOption]:
     row = Sensor
     stmt = sa.select(row.id, row.name, row.connector_id, row.op_id).where(
@@ -298,6 +319,7 @@ _READERS: Final[
     PickerKind.CONNECTORS: _connectors,
     PickerKind.AGENTS: _agents,
     PickerKind.PRINCIPALS: _principals,
+    PickerKind.PEOPLE: _people,
     PickerKind.SENSORS: _sensors,
     PickerKind.DASHBOARDS: _dashboards,
     PickerKind.TIMEZONES: _timezones,
@@ -329,7 +351,7 @@ def build_pickers_router() -> APIRouter:
             # The full login: a service login may have a read scope.
             operator = await lift_ui_operator(session_ctx)
             found = await _READERS[kind](operator, q.strip(), limit, connector_id.strip())
-        except UNREADABLE as exc:
+        except (*UNREADABLE, PeopleNotReadError) as exc:
             # The error text can hold the search text, so only its class is logged.
             _log.warning(
                 "ui_picker_unavailable",
@@ -349,6 +371,6 @@ def build_pickers_router() -> APIRouter:
         methods=["GET"],
         name="ui_picker",
         response_model=PickerPage,
-        responses={503: {"description": "The database cannot answer. Nothing is known."}},
+        responses={503: {"description": "The records cannot be read. Nothing is known."}},
     )
     return router

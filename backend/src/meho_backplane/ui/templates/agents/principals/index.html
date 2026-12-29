@@ -9,8 +9,6 @@
   kill switch.
 
   Layout (top-down):
-    * Breadcrumb back to the Agents list (principals is a sub-surface of
-      the agents console; the sidebar highlights "Agents").
     * Header -- title + principal count + "Register principal" button
       (tenant_admin only) + an ``include_revoked`` toggle. The Register
       button opens the HTMX-loaded modal into the dedicated
@@ -24,6 +22,8 @@
   HTMX wiring: the page-level ``hx-headers`` directive echoes the CSRF
   token for any state-changing request triggered from this page.
 -#}
+{% from "_components.html" import button %}
+{% from "_ui_kit.html" import page_header %}
 {% extends "base.html" %}
 
 {% block page_title %}Agent principals &middot; MEHO Operator Console{% endblock %}
@@ -33,50 +33,31 @@
   class="space-y-4"
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
-  <nav class="text-sm" aria-label="Breadcrumb">
-    <a href="/ui/agents" class="link link-hover">Agents</a>
-    <span aria-hidden="true">/</span>
-    <span>Principals</span>
-  </nav>
-
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="text-2xl font-semibold">Agent principals</h1>
-      <p class="text-sm text-muted">
-        Registered agent identities and the Keycloak kill switch. Each
-        principal is an OAuth client; revoking one blocks all new token
-        grants for that identity.
-      </p>
-    </div>
-    <div class="flex items-center gap-3">
-      <label class="label cursor-pointer gap-2 text-sm">
-        <input
-          type="checkbox"
-          class="toggle toggle-sm"
-          name="include_revoked"
-          {% if include_revoked %}checked{% endif %}
-          hx-get="/ui/agents/principals?include_revoked={{ 'false' if include_revoked else 'true' }}"
-          hx-target="#principals-table"
-          hx-swap="outerHTML"
-          aria-label="Show revoked principals"
-        />
-        <span class="text-muted">Show revoked</span>
-      </label>
-      {% if can_write %}
-      <button
-        type="button"
-        class="btn btn-sm btn-primary"
-        hx-get="/ui/agents/principals/register"
-        hx-target="#principals-modal-container"
-        hx-swap="innerHTML"
-        data-action="open-register-modal"
-        aria-label="Register principal"
-      >
-        + Register principal
-      </button>
-      {% endif %}
-    </div>
-  </header>
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {% call page_header(
+       "Agent principals",
+       "The logins that agents act as. A revoked login gets no new token, so every agent that uses it stops.",
+       badge=maturity) %}
+    <label class="label cursor-pointer gap-2 text-sm">
+      <input
+        type="checkbox"
+        class="toggle toggle-sm"
+        name="include_revoked"
+        value="true"
+        {% if include_revoked %}checked{% endif %}
+        hx-get="/ui/agents/principals"
+        hx-target="#principals-table"
+        hx-swap="outerHTML"
+        aria-label="Show revoked principals"
+      />
+      <span class="text-muted">Show revoked</span>
+    </label>
+    {% if can_write %}
+      {{ button("+ Register principal", variant="primary", extra={
+           "hx-get": "/ui/agents/principals/register", "hx-target": "#principals-modal-container",
+           "hx-swap": "innerHTML", "data-action": "open-register-modal", "aria-label": "Register principal"}) }}
+    {% endif %}
+  {% endcall %}
 
   {# Mount point for HTMX-loaded modals (register / revoke). The empty
      wrapper persists across HTMX swaps so the modal markup always has a

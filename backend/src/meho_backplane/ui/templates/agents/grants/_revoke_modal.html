@@ -34,7 +34,7 @@
 
     <p class="py-2 text-sm text-muted">
       Revoke
-      <span class="font-mono break-all">{{ grant.op_pattern }}</span>
+      <span class="font-mono wrap-anywhere">{{ grant.op_pattern }}</span>
       (<span class="font-mono">{{ grant.verdict }}</span>)
       for principal
       {{ subject(grant.subject) }}?
@@ -55,6 +55,7 @@
       class="space-y-2"
       aria-labelledby="grants-revoke-modal-title"
     >
+      {% if agent %}<input type="hidden" name="agent" value="{{ agent }}" />{% endif %}
       <div class="modal-action">
         <button
           type="button"

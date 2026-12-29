@@ -364,6 +364,13 @@ def test_an_admin_finds_every_page_of_the_navigation_in_its_order(_bff_env: None
 
 def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
     _save()
+    assert _links(_ask("infrastructure")) == [
+        "/ui/connectors",
+        "/ui/topology/estate",
+        "/ui/connectors/registry",
+        "/ui/runners",
+        "/ui/pairing",
+    ]
     # Event sources and the add-on have no tab of their own, and are found too.
     assert _links(_ask("automation")) == [
         "/ui/automation",
@@ -373,11 +380,11 @@ def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
         "/ui/event-sources",
     ]
     assert _links(_ask("event sources")) == ["/ui/event-sources"]
-    assert _links(_ask("SYSTEMS topo")) == ["/ui/topology/estate"]
+    assert _links(_ask("INFRASTRUCTURE topo")) == ["/ui/topology/estate"]
     # A page with that name comes before the others of the workspace.
     assert _links(_ask("agents"))[0] == "/ui/agents"
     # Only the pages that open: Policy, Blocked people and Settings file are for an Admin.
-    assert _links(_ask("settings")) == ["/ui/roles", "/ui/keycloak", "/ui/vault", "/ui/pairing"]
+    assert _links(_ask("settings")) == ["/ui/roles", "/ui/keycloak", "/ui/vault"]
     assert _links(_ask("settings", role=TenantRole.READ_ONLY)) == []
     assert _links(_ask("knowledge", role=TenantRole.READ_ONLY)) == ["/ui/memory"]
 

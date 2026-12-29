@@ -222,6 +222,7 @@ tests.
 ```bash
 ./scripts/browser-tests.sh             # all browser tests
 ./scripts/browser-tests.sh -k dense    # more pytest options go at the end
+./scripts/browser-tests.sh --shard 1/2 # one half of the test files, as in CI
 ```
 
 On a computer that is not Linux on x86-64, set `TAILWIND_BIN` to a Tailwind
@@ -230,6 +231,10 @@ CLI of the pinned version (see "Local dev workflow").
 No file there starts with `test_`, so the normal test jobs collect none of
 them. The workflow `topology-browser.yml` runs them on a pull request that
 changes the console, the topology code, the approval rules or the harness.
+Two jobs run at the same time, one for `--shard 1/2` and one for `--shard 2/2`,
+each with a limit of 25 minutes. Every file is in exactly one of the two lists
+in the script; `tests/test_ci_browser_test_shards.py` fails when a file is in
+none or in both.
 Nothing is skipped: a missing browser or a missing CSS file is a failure.
 
 - **Data.** `tests/fixtures/topology_estate_10k.py` builds a made-up estate of
@@ -300,7 +305,7 @@ Nothing is skipped: a missing browser or a missing CSS file is a failure.
   once with no clipboard. `MEHO_UI_SNAPSHOT_DIR=<folder>` saves the pictures.
 
 To test another page, add a file next to `topology_browser.py`, name it in
-`scripts/browser-tests.sh`, and add its paths to the workflow.
+`shard_2` in `scripts/browser-tests.sh`, and add its paths to the workflow.
 
 ## Session storage (Task #864)
 

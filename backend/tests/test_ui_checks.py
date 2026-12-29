@@ -258,7 +258,7 @@ def test_list_renders_for_operator() -> None:
         mock.stop()
     assert response.status_code == 200, response.text
     body = response.text
-    assert "Checks" in body
+    assert "Health &amp; Sensors" in body
     assert "prod-health" in body
     assert "critical" in body  # the rolled-up state badge
 
@@ -286,7 +286,7 @@ def test_list_htmx_request_returns_fragment_not_full_page() -> None:
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
-    assert 'id="checks-table-body"' in response.text
+    assert 'id="health-overview"' in response.text
     assert "<!doctype html>" not in response.text.lower()
 
 

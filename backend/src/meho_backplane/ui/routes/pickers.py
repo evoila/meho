@@ -3,8 +3,9 @@
 
 """``GET /ui/pickers/{kind}``: what a form field of the console offers to pick from.
 
-A form that needs a target, an operation, a connector, an agent or an agent
-principal lets the person search for it, so nobody copies an id by hand. The
+A form that needs a target, an operation, a connector, an agent, an agent
+principal, a sensor, a check dashboard or a time zone lets the person search for
+it, so nobody copies an id by hand. The
 browser half is ``static/src/app/picker.js``; ``_picker.html`` turns it on for a
 field.
 
@@ -14,7 +15,9 @@ Each kind offers what the caller may already read on its own page or REST route:
   a service login (:func:`~meho_backplane.topology.visibility.read_node_visibility`);
 * **operations** and **connectors**: what a call of this tenant can find now;
 * **agents**: the agent definitions of the tenant;
-* **principals**: the agent principals that are not revoked.
+* **principals**: the agent principals that are not revoked;
+* **sensors** and **dashboards**: those of the tenant;
+* **timezones**: the names that this server knows, with the offset of now.
 
 An answer has an id, a name and one line of detail, never a host, a secret path or a
 prompt. It has at most :data:`MAX_OPTIONS` options and says when it left some out.
@@ -25,8 +28,11 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from enum import StrEnum
+from functools import cache
 from typing import Annotated, Any, Final
+from zoneinfo import available_timezones
 
 import sqlalchemy as sa
 import structlog
@@ -35,7 +41,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AgentDefinition, AgentPrincipal, EndpointDescriptor, Target
+from meho_backplane.db.models import (
+    AgentDefinition,
+    AgentPrincipal,
+    CheckDashboard,
+    EndpointDescriptor,
+    Sensor,
+    Target,
+)
 from meho_backplane.no_store import NO_STORE_HEADERS, set_no_store
 from meho_backplane.operations._code_presence import code_missing_connectors
 from meho_backplane.operations._lookup import (
@@ -45,6 +58,7 @@ from meho_backplane.operations._lookup import (
     visible_scope_clause,
 )
 from meho_backplane.policy.tenant_edit import rule_connector_choices
+from meho_backplane.scheduler.cron import resolve_timezone
 from meho_backplane.topology.visibility import read_node_visibility
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.roles import lift_ui_operator
@@ -75,6 +89,9 @@ class PickerKind(StrEnum):
     CONNECTORS = "connectors"
     AGENTS = "agents"
     PRINCIPALS = "principals"
+    SENSORS = "sensors"
+    DASHBOARDS = "dashboards"
+    TIMEZONES = "timezones"
 
 
 class PickerOption(BaseModel):
@@ -226,6 +243,52 @@ async def _principals(operator: Operator, text: str, limit: int, _: str) -> list
     ]
 
 
+async def _sensors(operator: Operator, text: str, limit: int, _: str) -> list[PickerOption]:
+    row = Sensor
+    stmt = sa.select(row.id, row.name, row.connector_id, row.op_id).where(
+        row.tenant_id == operator.tenant_id,
+        sa.or_(_contains_all(text, row.name, row.connector_id, row.op_id), _is_id(row.id, text)),
+    )
+    rows = await _rows(stmt.order_by(*_by_name(row.name, text)), limit)
+    return [
+        PickerOption(
+            id=str(r.id),
+            name=r.name,
+            detail=f"{r.connector_id} · {r.op_id}"[:_MAX_DETAIL_LENGTH],
+        )
+        for r in rows
+    ]
+
+
+async def _dashboards(operator: Operator, text: str, limit: int, _: str) -> list[PickerOption]:
+    row = CheckDashboard
+    stmt = sa.select(row.id, row.name, row.description).where(
+        row.tenant_id == operator.tenant_id,
+        sa.or_(_contains_all(text, row.name, row.description), _is_id(row.id, text)),
+    )
+    rows = await _rows(stmt.order_by(*_by_name(row.name, text)), limit)
+    return [
+        PickerOption(id=str(r.id), name=r.name, detail=(r.description or "")[:_MAX_DETAIL_LENGTH])
+        for r in rows
+    ]
+
+
+@cache
+def _timezone_names() -> tuple[str, ...]:
+    """UTC first, then by name. It reads the files of the system, so once is enough."""
+    return "UTC", *sorted(available_timezones() - {"UTC"})
+
+
+async def _timezones(_: Operator, text: str, limit: int, __: str) -> list[PickerOption]:
+    words = _words(text.lower().replace("_", " "))
+    names = [n for n in _timezone_names() if all(w in n.lower().replace("_", " ") for w in words)]
+    now = datetime.now(UTC)
+    return [
+        PickerOption(id=n, name=n, detail=now.astimezone(resolve_timezone(n)).strftime("UTC%:z"))
+        for n in names[: limit + 1]
+    ]
+
+
 #: Reads up to one option more than the limit, so the answer knows of the rest.
 _READERS: Final[
     dict[PickerKind, Callable[[Operator, str, int, str], Awaitable[list[PickerOption]]]]
@@ -235,6 +298,9 @@ _READERS: Final[
     PickerKind.CONNECTORS: _connectors,
     PickerKind.AGENTS: _agents,
     PickerKind.PRINCIPALS: _principals,
+    PickerKind.SENSORS: _sensors,
+    PickerKind.DASHBOARDS: _dashboards,
+    PickerKind.TIMEZONES: _timezones,
 }
 
 

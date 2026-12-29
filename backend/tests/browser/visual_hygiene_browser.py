@@ -58,6 +58,7 @@ from tests._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+from tests.browser._automation_rows import first_rows, other_rows
 from tests.browser._console import Console, open_console, serve_console
 from tests.browser._layout_audit import (
     VIEWPORTS,
@@ -90,6 +91,17 @@ _APPROVAL_PAGES: tuple[tuple[str, str, str], ...] = (
     ("approvals_history", "/ui/approvals/history", "withdrawn by the sender"),
     ("run_approvals", "/ui/run-approvals", "gh:example/ops#3100"),
     ("chat_channels", "/ui/approvals/notifications", "Platform on-call"),
+)
+
+#: The pages of the Automation workspace -> a text that the seeded page shows.
+_AUTOMATION_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("health", "/ui/checks", "Disk space of the backup store"),
+    ("health_sensors", "/ui/checks?q=certificate", "Certificate of the customer portal"),
+    ("health_no_match", "/ui/checks?q=nothing-like-this", "No sensor matches"),
+    ("runbooks", "/ui/runbooks", "Restart the web servers"),
+    ("schedules", "/ui/scheduler", "Monday to Friday at 06:00"),
+    ("event_sources", "/ui/event-sources", "Alerts of the monitoring"),
+    ("automation_addon", "/ui/automation", "No automation add-on is paired"),
 )
 
 
@@ -794,3 +806,86 @@ def test_topology_drawer_layout_gate(
         if codes and codes <= expected:
             raise KnownDefectError(f"Expected pre-existing drawer defects: {defects}")
         assert_layout_clean(console.page, surface="topology-drawer (dark, laptop)")
+
+
+@pytest.fixture
+def automation_rows(console_env: tuple[str, uuid.UUID]) -> None:
+    """Many Sensors, dashboards, runbooks, schedules and event sources."""
+    del console_env
+
+    async def seed() -> None:
+        now = datetime.now(UTC)
+        async with get_sessionmaker()() as session, session.begin():
+            session.add_all(first_rows(_TENANT, "Site", now))
+            await session.flush()
+            session.add_all(other_rows(_TENANT, "site", now))
+
+    asyncio.run(seed())
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_automation_pages_visual_hygiene(
+    automation_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Each tab and view of the workspace keeps the layout rules on dense data."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for surface, path, text in _AUTOMATION_PAGES:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, path, width, height)
+                expect(console.page.locator("main")).to_contain_text(text)
+                if "?" in path:
+                    console.page.locator("#sensors").evaluate("e => e.scrollIntoView()")
+                capture_snapshot(console.page, f"automation_{surface}_{theme}_{vp_name}")
+                assert_layout_clean(console.page, surface=f"{surface} ({theme}, {vp_name})")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_schedule_builder_visual_hygiene(
+    automation_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Every part of the create dialog fits, also with the options open and after a mistake."""
+    base_url, session_id = console_env
+    # What the person picks -> a text that the dialog shows when it is up to date.
+    parts = {
+        "Minutes": "Every 15 minutes",
+        "Hours": "Every hour at :00",
+        "Weekly": "Every Monday at 09:00",
+        "Monthly": "On day 1 of the month",
+        "Cron": "Enter 5 fields",
+        "Once": "Enter the time in your own time zone",
+        "When something happens": "Leave it empty for any sensor",
+    }
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(console, "/ui/scheduler", width, height)
+            page.get_by_role("button", name="New schedule or trigger").click()
+            dialog = page.get_by_role("dialog")
+            expect(dialog.locator("[data-cron-valid=true]")).to_be_visible()
+            for part, text in parts.items():
+                dialog.get_by_text(part, exact=True).click()
+                expect(dialog.get_by_text(text)).to_be_visible()
+                name = part.split()[0].lower()
+                capture_snapshot(page, f"automation_create_{name}_{theme}_{vp_name}")
+                assert_layout_clean(
+                    page, surface=f"create {part} ({theme}, {vp_name})", root="dialog[open]"
+                )
+            dialog.get_by_text("More options").click()
+            dialog.get_by_role("button", name="Create", exact=True).click()
+            expect(dialog.get_by_role("alert")).to_be_visible()
+            page.wait_for_load_state("networkidle")
+            # "When something happens" is still picked, so the schedule stays hidden.
+            expect(dialog.locator("#scheduler-cadence")).to_be_hidden()
+            capture_snapshot(page, f"automation_create_mistake_{theme}_{vp_name}")
+            assert_layout_clean(
+                page, surface=f"create mistake ({theme}, {vp_name})", root="dialog[open]"
+            )
+        console.assert_clean()

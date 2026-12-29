@@ -749,16 +749,24 @@ audit hook classifies the row, mirroring the REST route).
 
 Surface map:
 
-* `GET /ui/scheduler` — list (operator). Dual full-page / HTMX-fragment
-  table with kind + status + work_ref filters; soft-hides the
-  create / cancel affordances from non-`tenant_admin` sessions.
+* `GET /ui/scheduler` — list (operator), 50 on a page. Dual full-page /
+  HTMX-fragment table with kind + status + work_ref filters; soft-hides the
+  create / cancel affordances from non-`tenant_admin` sessions. A schedule
+  shows in words ("Every Monday at 09:00") with its cron text below. A cron
+  shape that `cadence.describe_cron` does not know for sure shows as cron only.
 * `GET /ui/scheduler/{id}` — detail (operator). Full trigger row +
   governance fields; cancel button hidden on a terminal trigger.
 * `GET`/`POST /ui/scheduler/create` — create modal + submit
-  (`tenant_admin`). Alpine kind-switch; the `cron` branch live-validates
-  via `POST /ui/scheduler/validate-cron`, which reuses
-  `is_valid_cron_expr` + `next_fire_after` to render a `next_fire_at`
-  preview before submit — no free-text cron with no feedback.
+  (`tenant_admin`). A person picks how often it runs (minutes, hours, daily,
+  weekly, monthly, or a cron expression), the days and the time.
+  `cadence.cron_of` turns that into cron on the server. `POST
+  /ui/scheduler/validate-cron` uses the same code and answers each change with
+  the schedule in words and the next three runs, so the preview is what MEHO
+  stores. Agent, sensor, dashboard and time zone are search fields.
+  After a mistake the form keeps what the person typed.
+* "Once" takes a time in the time zone of the browser.
+  `static/src/app/scheduler-create.js` sends the same moment in UTC. Without
+  it the server refuses the form.
 * `GET`/`POST /ui/scheduler/{id}/cancel` — terminal-confirm modal +
   submit (`tenant_admin`). The confirm dialog spells out that cancel is
   permanent (no un-cancel); the submit maps the service's 404

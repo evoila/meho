@@ -1,97 +1,202 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``GET /ui/checks`` -- the per-tenant Dashboard list ("is everything OK?").
+"""``GET /ui/checks`` -- the "Health & Sensors" page.
 
-Task #2506 under Initiative #2416 (parent goal #221). The anchor console
-page: one glance answers whether every composed check is healthy. The route
-serves two response shapes from one handler (the scheduler / connectors
-mould):
+From the top: how many Sensors are in each state, the check dashboards, and the
+Sensors with their filters. The worst comes first everywhere.
 
-* **Full page** (normal browser navigation) -- the ``checks/list.html`` page
-  extending ``base.html``.
-* **HTMX fragment** (``HX-Request: true``) -- the ``checks/_table_rows.html``
-  partial. The full page arms an ``hx-trigger="every 30s"`` poll that
-  re-fetches this route and swaps only the table body, so the rolled-up
-  states stay live without a manual refresh.
+::
 
-Read at ``operator`` role via the in-process
-:class:`~meho_backplane.checks.dashboard_service.CheckDashboardAdminService`
-(the same service the Bearer ``GET /api/v1/checks/dashboards`` route uses)
-rather than the REST surface, because a browser carrying only the BFF session
-cookie cannot authenticate the Bearer route. Tenant scoping is
-non-overrideable -- the service's first WHERE clause is the session's
-``tenant_id``; no query parameter carries a tenant id. The surface is
-read-only in v1 (no create / delete affordances -- REST is the single write
-path), so there is no role probe or CSRF token.
+    GET /ui/checks
+        [?q=<words> &state=critical|degraded|unknown|skip|ok
+         &status=active|paused &cadence_kind=interval|cron &composed=yes|no
+         &page=<number> &dashboards=all]
+
+A filter value that nobody knows does not filter, so an old link still opens the
+page. With ``HX-Request`` the answer is the list of Sensors plus the part above
+it (swapped out of band): a changed filter and the refresh every 30 seconds use
+it. The filter form is in neither part, so a refresh takes no text from a person
+who types.
+
+``GET /ui/sensors`` was a page of its own. It leads to this one with its filters.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Annotated, Any, Final, cast, get_args
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 
-from meho_backplane.checks.dashboard_service import CheckDashboardAdminService
+from meho_backplane.checks.assertions import CheckState
+from meho_backplane.checks.health import (
+    WORST_FIRST,
+    SensorFilter,
+    read_health,
+    read_sensors,
+)
+from meho_backplane.checks.schemas import SensorCadenceFilter, SensorStatusFilter
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.routes.checks.views import project_dashboard_to_row
+from meho_backplane.ui.routes.checks.views import project_sensor_to_row, state_badge_class
 from meho_backplane.ui.templating import get_templates
 
-__all__ = ["build_list_router"]
+__all__ = ["PAGE_SIZE", "build_list_router"]
 
-#: Hard cap on the Dashboards a single list render considers. The checks list
-#: is a glance surface; a tenant with more than this many Dashboards has a
-#: composition-sprawl problem the list view is not the place to page through.
-_LIST_LIMIT = 200
+#: Sensors on one page.
+PAGE_SIZE: Final = 50
+#: Dashboards that show at once; a link shows the others.
+_DASHBOARDS: Final = 6
+_MAX_TEXT: Final = 200
 
-#: Module-level ``Depends`` closure -- ruff B008 idiom (no function calls in
-#: default argument positions), matching the scheduler / connectors routes.
+#: State -> what the tile says, and the colour of its dot.
+_TILES: Final[dict[CheckState, tuple[str, str]]] = {
+    "critical": ("Critical", "bg-error"),
+    "degraded": ("Degraded", "bg-warning"),
+    "unknown": ("No current answer", "bg-base-content/40"),
+    "skip": ("Paused or skipped", "bg-base-content/40"),
+    "ok": ("OK", "bg-success"),
+}
+_ALLOWED: Final[dict[str, tuple[str, ...]]] = {
+    "state": WORST_FIRST,
+    "status": get_args(SensorStatusFilter),
+    "cadence_kind": get_args(SensorCadenceFilter),
+    "composed": ("yes", "no"),
+}
+
+_Text = Annotated[str, Query(max_length=_MAX_TEXT)]
 _require_operator_dep = Depends(require_ui_operator)
 
 
-def _is_htmx_request(request: Request) -> bool:
-    """Return ``True`` when HTMX issued the request (``HX-Request: true``)."""
-    return request.headers.get("hx-request", "").lower() == "true"
+def _url(params: dict[str, str], **changed: str) -> str:
+    query = urlencode({k: v for k, v in (params | changed).items() if v})
+    return f"/ui/checks?{query}" if query else "/ui/checks"
 
 
-async def _render(request: Request, *, session_ctx: UISessionContext) -> HTMLResponse:
-    """Render the list page or the table-rows fragment.
+def _is_fragment(request: Request) -> bool:
+    """htmx asks for the lists only. For a page of the browser history it wants all."""
+    headers = request.headers
+    return (
+        headers.get("hx-request", "").lower() == "true"
+        and headers.get("hx-history-restore-request", "").lower() != "true"
+    )
 
-    Both branches receive the same context shape so the fragment template and
-    the full-page template stay interchangeable.
-    """
-    service = CheckDashboardAdminService()
-    dashboards = await service.list_(session_ctx.tenant_id, limit=_LIST_LIMIT)
-    rows = [project_dashboard_to_row(d) for d in dashboards]
-    context: dict[str, object] = {
-        "page_title": "Checks",
+
+async def _context(
+    session_ctx: UISessionContext, params: dict[str, str], page: int
+) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    health = await read_health(session_ctx.tenant_id, now)
+    wanted = SensorFilter(
+        text=params["q"],
+        state=cast("CheckState | None", params["state"] or None),
+        status=params["status"] or None,
+        cadence_kind=params["cadence_kind"] or None,
+        composed=cast(Any, params["composed"] or None),
+    )
+    found = [sensor for sensor in health.sensors if wanted.matches(sensor)]
+    pages = max(1, -(-len(found) // PAGE_SIZE))
+    # A refresh of the last page after its Sensors are gone shows the new last page.
+    page = min(page, pages)
+    shown = found[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+    full = await read_sensors(session_ctx.tenant_id, [sensor.id for sensor in shown])
+    dashboards = health.dashboards
+    if not params["dashboards"]:
+        dashboards = dashboards[:_DASHBOARDS]
+    return {
+        "page_title": "Health & Sensors",
         "active_surface": "checks",
-        "rows": rows,
-        # Shared "now" so the relative-time macro stays consistent across
-        # rows within one render.
-        "now_utc": datetime.now(UTC),
+        "read_at": now,
+        "tiles": [
+            {
+                "state": state,
+                "label": label,
+                "dot": dot,
+                "count": health.counts[state],
+                "url": _url(params, state="" if params["state"] == state else state) + "#sensors",
+            }
+            for state, (label, dot) in _TILES.items()
+        ],
+        "dashboards": [
+            {
+                "id": str(item.dashboard.id),
+                "name": item.dashboard.name,
+                "description": item.dashboard.description,
+                "state": item.dashboard.state,
+                "state_badge": state_badge_class(item.dashboard.state),
+                "member_count": item.dashboard.member_count,
+                "sensors": [(s, item.sensors[s]) for s in WORST_FIRST if item.sensors[s]],
+            }
+            for item in dashboards
+        ],
+        "dashboard_total": len(health.dashboards),
+        "all_dashboards_url": _url(params, dashboards="all"),
+        "rows": [
+            project_sensor_to_row(full[sensor.id])
+            | {
+                "state": sensor.state,
+                "state_badge": state_badge_class(sensor.state),
+                "dashboards": [(str(i), name) for i, name in sensor.dashboards],
+            }
+            for sensor in shown
+            if sensor.id in full
+        ],
+        "found": len(found),
+        "total": len(health.sensors),
+        "first": (page - 1) * PAGE_SIZE + 1,
+        "page": page,
+        "pages": pages,
+        "page_url": lambda number: _url(params, page=str(number)) + "#sensors",
+        "refresh_url": _url(params, page=str(page) if page > 1 else ""),
+        "params": params,
+        "state_choices": [(state, label) for state, (label, _) in _TILES.items()],
     }
-    template_name = "checks/_table_rows.html" if _is_htmx_request(request) else "checks/list.html"
-    return get_templates().TemplateResponse(request, template_name, context)
 
 
 def build_list_router() -> APIRouter:
-    """Construct the checks-list :class:`APIRouter`.
-
-    Factory function (not a module-level constant) so a test app can construct
-    parallel routers without sharing route state -- the chassis convention
-    every surface router follows. Registers the single ``GET /ui/checks``
-    route serving both the full page and the HTMX fragment from one handler.
-    """
+    """The route of the page, and the redirect from the old Sensor page."""
     router = APIRouter(tags=["ui-checks"])
 
     async def _handler(
         request: Request,
+        q: _Text = "",
+        state: _Text = "",
+        status: _Text = "",
+        cadence_kind: _Text = "",
+        composed: _Text = "",
+        dashboards: _Text = "",
+        page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
         session_ctx: UISessionContext = _require_operator_dep,
     ) -> HTMLResponse:
-        """Serve ``GET /ui/checks``. See module docstring for the contract."""
-        return await _render(request, session_ctx=session_ctx)
+        """Serve ``GET /ui/checks``. See the module text."""
+        raw = {
+            "state": state,
+            "status": status,
+            "cadence_kind": cadence_kind,
+            "composed": composed,
+        }
+        params = {
+            "q": q.strip(),
+            **{name: value if value in _ALLOWED[name] else "" for name, value in raw.items()},
+            "dashboards": "all" if dashboards == "all" else "",
+        }
+        fragment = _is_fragment(request)
+        context = await _context(session_ctx, params, page) | {"fragment": fragment}
+        template = "checks/_lists.html" if fragment else "checks/list.html"
+        return get_templates().TemplateResponse(request, template, context)
+
+    async def _old_sensor_page(
+        status: _Text = "",
+        cadence_kind: _Text = "",
+        session_ctx: UISessionContext = _require_operator_dep,
+    ) -> RedirectResponse:
+        """``GET /ui/sensors`` -- the Sensors are on the health page now."""
+        del session_ctx  # gate only: a Reader gets the refusal, as before.
+        params = {"status": status, "cadence_kind": cadence_kind}
+        known = {name: value for name, value in params.items() if value in _ALLOWED[name]}
+        return RedirectResponse(_url(known) + "#sensors", status_code=307)
 
     router.add_api_route(
         "/ui/checks",
@@ -99,5 +204,13 @@ def build_list_router() -> APIRouter:
         methods=["GET"],
         name="ui_checks_list",
         response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/sensors",
+        _old_sensor_page,
+        methods=["GET"],
+        name="ui_sensors_list",
+        response_class=RedirectResponse,
+        status_code=307,
     )
     return router

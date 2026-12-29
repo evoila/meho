@@ -299,14 +299,16 @@
            Links to whole pages, so a ``nav`` and not a ``tablist``. They
            wrap on a narrow screen: no tab is ever cut off. Outside
            ``main``: they are navigation, not the page. #}
-        {% if active_workspace is not none %}
+        {# One page needs no row of tabs. #}
+        {% if active_workspace is not none and active_workspace.pages | length > 1 %}
+        {% set active_tab = active_workspace.tab_of(active_surface) %}
         <nav class="meho-tabs" aria-label="{{ active_workspace.label }} pages">
           {# The padding of ``main`` minus that of a tab: each row of tabs starts
              where the heading of the page starts. #}
           <ul class="mx-auto flex w-full max-w-[1500px] flex-wrap gap-x-1 px-2 lg:px-7">
             {% for page in active_workspace.tabs(session_menu_role) %}
               <li>
-                <a href="/ui/{{ page.href[4:] }}"{% if page.key == active_surface %} aria-current="page"{% endif %}>{{ page.label }}</a>
+                <a href="/ui/{{ page.href[4:] }}"{% if page == active_tab %} aria-current="page"{% endif %}>{{ page.label }}</a>
               </li>
             {% endfor %}
           </ul>

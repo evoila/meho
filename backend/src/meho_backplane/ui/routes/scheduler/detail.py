@@ -60,6 +60,7 @@ from meho_backplane.ui.routes.scheduler.operator import (
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.scheduler.views import (
+    schedule_words,
     status_badge_class,
 )
 from meho_backplane.ui.templating import get_templates
@@ -120,6 +121,7 @@ def _build_context(
             "kind": trigger.kind.value,
             "status": trigger.status.value,
             "status_badge": status_badge_class(trigger.status.value),
+            "schedule_words": schedule_words(trigger, starts_on=starts_on),
             "cron_expr": trigger.cron_expr,
             "timezone": trigger.timezone,
             "fire_at": as_utc(trigger.fire_at),

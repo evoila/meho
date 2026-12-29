@@ -1,0 +1,71 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The top of the health page: one tile for each state, then the check dashboards,
+  the worst first. A tile filters the Sensors; a second click takes the filter away.
+  With ``fragment`` it is swapped out of band into the open page.
+-#}
+{% from "_ui_kit.html" import empty_state, timestamp %}
+<div id="health-overview" class="space-y-6" {% if fragment %}hx-swap-oob="true"{% endif %}>
+  <section class="space-y-2.5" aria-labelledby="health-now-title">
+    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <h2 id="health-now-title" class="meho-overline">Sensors now</h2>
+      <p class="text-xs text-subtle">Read at {{ timestamp(read_at) }}</p>
+    </div>
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      {% for tile in tiles %}
+        <a
+          href="{{ tile.url }}"
+          class="meho-card flex min-w-0 flex-col gap-1 p-4 transition-colors hover:border-primary/40{% if params.state == tile.state %} border-primary!{% endif %}"
+          data-state-tile="{{ tile.state }}"
+          {% if params.state == tile.state %}aria-current="true"{% endif %}
+        >
+          <span class="font-display text-3xl font-semibold leading-tight tabular-nums">{{ tile.count }}</span>
+          <span class="flex items-baseline gap-2 text-sm text-muted">
+            <span class="inline-block size-2 shrink-0 rounded-full {{ tile.dot }}" aria-hidden="true"></span>
+            {{ tile.label }}
+          </span>
+        </a>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="space-y-2.5" aria-labelledby="health-dashboards-title">
+    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <h2 id="health-dashboards-title" class="meho-overline">Dashboards</h2>
+      {% if dashboards | length < dashboard_total %}
+        <a href="{{ all_dashboards_url }}" class="link link-hover text-sm">Show all {{ dashboard_total }}</a>
+      {% endif %}
+    </div>
+    {% if dashboards %}
+      <ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {% for item in dashboards %}
+          <li class="min-w-0">
+            <a
+              href="/ui/checks/{{ item.id }}"
+              class="meho-card flex h-full min-w-0 flex-col gap-1.5 p-4 transition-colors hover:border-primary/40"
+              data-dashboard-id="{{ item.id }}"
+            >
+              <span class="flex items-start justify-between gap-3">
+                <span class="min-w-0 wrap-anywhere font-medium">{{ item.name }}</span>
+                <span class="badge {{ item.state_badge }} badge-sm shrink-0">{{ item.state }}</span>
+              </span>
+              {% if item.description %}
+                <span class="line-clamp-2 wrap-anywhere text-sm text-muted">{{ item.description }}</span>
+              {% endif %}
+              <span class="mt-auto text-xs text-subtle">
+                {{ item.member_count }} sensor{{ "" if item.member_count == 1 else "s" }}{% if item.sensors %}: {% for state, count in item.sensors %}{{ count }} {{ state }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+              </span>
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <div class="rounded-box border border-base-content/10 bg-base-100">
+        {% set create %}<code class="font-mono text-sm">meho dashboard create</code>{% endset %}
+        {{ empty_state("No dashboard yet", body="A dashboard puts sensors together and has one state for all of them.", action=create) }}
+      </div>
+    {% endif %}
+  </section>
+</div>

@@ -377,7 +377,9 @@ def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
 def test_a_page_shows_its_workspace_unless_it_has_the_same_name(_bff_env: None) -> None:
     _save()
     assert 'title="Monitoring"' in _ask("sensors").text
-    assert _ask("agents").text.count('title="Agents"') == 4  # the page, and beside three others
+    # The page, and beside the five others an Operator opens: Agent grants is for an Admin.
+    assert _ask("agents").text.count('title="Agents"') == 6
+    assert _ask("agents", role=TenantRole.TENANT_ADMIN).text.count('title="Agents"') == 7
 
 
 def test_the_read_scope_of_a_service_login_holds(_bff_env: None) -> None:

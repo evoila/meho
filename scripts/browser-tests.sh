@@ -40,6 +40,7 @@ tests=(
   tests/browser/web_smoke_browser.py
   tests/browser/pickers_browser.py
   tests/browser/ui_kit_browser.py
+  tests/browser/palette_browser.py
   tests/browser/visual_hygiene_browser.py
 )
 if [ "$#" -eq 0 ]; then

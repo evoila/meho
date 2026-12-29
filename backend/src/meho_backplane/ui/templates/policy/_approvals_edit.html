@@ -14,9 +14,9 @@
     does. A tenant can also name operations that wait for a person on every call.
   </p>
   {% if tenant_edit_error %}
-    <p role="alert" class="alert alert-error text-sm" data-policy-approvals-error>{{ tenant_edit_error }}</p>
+    <p role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-approvals-error>{{ tenant_edit_error }}</p>
   {% elif not approver_choices %}
-    <p role="alert" class="alert alert-error text-sm" data-policy-approvals-error>
+    <p role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-approvals-error>
       MEHO cannot read the whole stored policy of the install, so nobody can change the approvals of
       this tenant here. A Platform Admin must import a readable policy file for the install first.
     </p>

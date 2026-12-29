@@ -35,6 +35,7 @@ from meho_backplane.main import app as console_app
 from meho_backplane.policy import fixed_rules
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
+from meho_backplane.ui.paths import templates_dir
 from meho_backplane.ui.routes.policy import POLICY_NEEDS_ADMIN, build_policy_router
 from meho_backplane.ui.routes.policy import page as page_route
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
@@ -456,3 +457,16 @@ def test_page_says_when_the_stored_policy_cannot_be_read(monkeypatch: pytest.Mon
     assert "only a Platform Admin may approve it" in page
     assert "A Platform Admin must store the policy again" in page
     assert "data-policy-fixed-rules" in page
+
+
+@pytest.mark.parametrize("folder", ["grants", "policy", "principal_blocks", "roles"])
+def test_no_message_of_the_access_hub_is_a_solid_block_of_colour(folder: str) -> None:
+    """A solid alert outshines the whole page in the dark theme."""
+    pages = sorted((templates_dir() / folder).glob("*.html"))
+    assert pages
+    alerts = [
+        (page.name, classes)
+        for page in pages
+        for classes in re.findall(r'class="([^"]*\balert alert-[^"]*)"', page.read_text())
+    ]
+    assert [alert for alert in alerts if "alert-soft" not in alert[1]] == []

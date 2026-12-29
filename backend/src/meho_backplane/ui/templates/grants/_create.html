@@ -12,7 +12,7 @@
     <h2 id="grants-create-title" class="text-lg font-semibold">Issue permission grant</h2>
     <p class="mt-1 text-sm text-muted">Choose the principal kind first. The two grant systems have different scope and validation rules.</p>
     <form class="mt-5 space-y-5" hx-post="/ui/grants/create" hx-target="#grants-modal-container" hx-swap="innerHTML" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' hx-disabled-elt="find button[type=submit]" x-data="{ kind: '{{ values.get('kind', 'agent') }}' }" aria-describedby="grant-kind-guidance">
-      {% if errors.get('__root__') %}<div class="alert alert-error" role="alert">{{ errors['__root__'] }}</div>{% endif %}
+      {% if errors.get('__root__') %}<div class="alert alert-soft alert-error border border-error/40 text-base-content" role="alert">{{ errors['__root__'] }}</div>{% endif %}
       <label class="block space-y-1">
         <span class="text-sm font-medium">Grant kind</span>
         <select name="kind" class="select w-full" x-model="kind"><option value="agent" {% if values.get('kind', 'agent') == 'agent' %}selected{% endif %}>Agent</option><option value="service" {% if values.get('kind') == 'service' %}selected{% endif %}>Service principal</option></select>

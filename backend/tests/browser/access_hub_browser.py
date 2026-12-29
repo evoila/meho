@@ -58,6 +58,7 @@ from tests._oidc_jwt_helpers import (
 )
 from tests.browser._console import Console, open_console, serve_console
 from tests.browser._contrast import page_text, too_low
+from tests.browser._layout_audit import audit_page_layout
 from tests.browser.pickers_browser import _OTHER, _TENANT, _records, _target_id
 from tests.browser.ui_kit_browser import _STICKS_OUT
 
@@ -220,6 +221,7 @@ def _looks_right(page: Page, name: str, size: str) -> None:
         page.screenshot(path=Path(folder) / f"{name}_{size}.png")
         page.screenshot(path=Path(folder) / f"{name}_{size}_whole.png", full_page=True)
     assert page.evaluate(_STICKS_OUT) == [], f"{name} {size}"
+    assert [str(defect) for defect in audit_page_layout(page)] == [], f"{name} {size}"
     hidden = page.locator("main .overflow-x-auto").evaluate_all(
         "boxes => boxes.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.scrollWidth)"
     )
@@ -450,6 +452,16 @@ def test_every_page_of_the_hub_fits_and_is_readable(
         _is_soft(loosens.locator(".alert"))
         if folder := os.environ.get("MEHO_UI_SNAPSHOT_DIR"):
             loosens.screenshot(path=Path(folder) / f"loosening_{theme}_{size}.png")
+
+        console.open("/ui/policy")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        upload = page.locator("[data-policy-file]")
+        upload.locator("[name=file]").set_input_files(
+            {"name": "p.yaml", "mimeType": "text/yaml", "buffer": b"policy: v1\nmade_up: 1\n"}
+        )
+        upload.get_by_role("button", name="Show what changes").click()
+        expect(upload.locator(".alert.alert-soft.alert-error").first).to_be_visible()
+        _looks_right(page, f"policy-refused_{theme}", size)
         console.assert_clean()
 
 

@@ -28,18 +28,18 @@
 <span class="wrap-anywhere"><span class="font-mono">{{ rule.name }}</span>: a {{ rule.caller | replace("_", " ") }} with the role {{ rule.roles | join(" or ") }} runs up to {{ rule.up_to }} on {{ rule.get("connectors") | join(", ") if rule.get("connectors") else "every connector" }}.</span>
 {%- endmacro %}
 {% if error %}
-  <p class="alert alert-error text-sm" data-policy-file-error>{{ error }}
+  <p class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-file-error>{{ error }}
     {% if sign_in_url %}<a class="link" href="{{ sign_in_url }}" data-policy-file-sign-in>Sign in again</a>{% endif %}
   </p>
 {% elif requested %}
-  <p class="alert alert-info text-sm" data-policy-file-requested="{{ requested }}">
+  <p class="alert alert-soft alert-info border border-info/40 text-base-content text-sm" data-policy-file-requested="{{ requested }}">
     The import waits for approval. Nothing changed yet.
     <a class="link" href="/ui/approvals">Open the approvals page</a>
   </p>
 {% elif plan %}
   <div class="space-y-2" data-policy-file-plan>
     {% for mistake in plan.mistakes %}
-      <p class="alert alert-error text-sm" data-policy-file-mistake>{{ mistake }}</p>
+      <p class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-file-mistake>{{ mistake }}</p>
     {% endfor %}
     {% for warning in plan.warnings %}
       <div data-policy-file-warning>{{ notice(warning, tone="warning") }}</div>

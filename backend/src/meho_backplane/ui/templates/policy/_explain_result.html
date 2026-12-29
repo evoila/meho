@@ -27,7 +27,7 @@
   </div>
 {% endmacro %}
 {% if error %}
-  <div class="alert alert-error block text-sm" data-policy-explain-error>
+  <div class="alert alert-soft alert-error border border-error/40 text-base-content block text-sm" data-policy-explain-error>
     <p>{{ error }}</p>
     {% for mistake in mistakes %}<p data-policy-explain-mistake>{{ mistake }}</p>{% endfor %}
   </div>

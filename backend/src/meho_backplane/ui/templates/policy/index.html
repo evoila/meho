@@ -51,7 +51,7 @@
   </nav>
 
   {% if policy_not_readable %}
-    <div role="alert" class="alert alert-error text-sm" data-policy-not-readable>
+    <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-not-readable>
       <p>
         The stored policy of {{ policy_not_readable }} cannot be read. Every call
         waits for a person, and only a Platform Admin may approve it. A Platform
@@ -64,7 +64,7 @@
   <section id="policy-rules" class="scroll-mt-24 space-y-3 rounded-box border border-base-300 bg-base-100 p-5" data-policy-agent-rules>
     <h2 class="text-lg font-semibold">Rules for agents</h2>
     {% if agent_rules_error %}
-      <div role="alert" class="alert alert-error text-sm" data-policy-agent-rules-error>
+      <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-agent-rules-error>
         <p>{{ agent_rules_error }}</p>
       </div>
     {% elif agent_rules %}
@@ -97,7 +97,7 @@
               hx-swap="innerHTML" data-policy-rule-add>Add a rule</button>
       <div id="policy-rule-form" aria-live="polite"></div>
     {% elif may_edit %}
-      <p role="alert" class="alert alert-error text-sm" data-policy-tenant-edit-error>{{ tenant_edit_error }}</p>
+      <p role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-tenant-edit-error>{{ tenant_edit_error }}</p>
     {% else %}
       <p class="text-sm text-muted" data-policy-read-only>You can see the policy here. Only a person who is an Admin can change it.</p>
     {% endif %}
@@ -157,7 +157,7 @@
       {% endfor %}
     </ul>
     {% if install_limits_error %}
-      <p role="alert" class="alert alert-error text-sm" data-policy-limits-error>{{ install_limits_error }}</p>
+      <p role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-limits-error>{{ install_limits_error }}</p>
     {% elif may_edit_limits %}
       <form hx-post="/ui/policy/limits/preview" hx-target="#policy-limits-result" hx-swap="innerHTML"
             hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="flex flex-wrap items-end gap-3" data-policy-limits-form>

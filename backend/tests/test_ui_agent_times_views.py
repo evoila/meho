@@ -21,6 +21,7 @@ import pytest
 from meho_backplane.agents.grant_schemas import AgentGrantRead
 from meho_backplane.auth.agent_principals import AgentPrincipalRead
 from meho_backplane.ui.routes.agents import principals_views
+from meho_backplane.ui.routes.agents.agent_tabs import LoginAgents
 from meho_backplane.ui.routes.agents.grants import views as grant_views
 
 _NAIVE = datetime(2026, 6, 18, 9, 30, 12, 483920)
@@ -58,7 +59,7 @@ def _grant(value: datetime, *, expires_at: datetime | None) -> AgentGrantRead:
 
 
 def test_principal_row_coerces_a_naive_created_at_to_utc() -> None:
-    created = principals_views._row_context(_principal(_NAIVE))["created_at"]
+    created = principals_views._row_context(_principal(_NAIVE), LoginAgents())["created_at"]
     assert isinstance(created, datetime)
     assert created.tzinfo is UTC
     # Coercion attaches the zone; it must not shift the wall clock.
@@ -66,7 +67,7 @@ def test_principal_row_coerces_a_naive_created_at_to_utc() -> None:
 
 
 def test_principal_row_passes_an_aware_created_at_through() -> None:
-    assert principals_views._row_context(_principal(_AWARE))["created_at"] == _AWARE
+    assert principals_views._row_context(_principal(_AWARE), LoginAgents())["created_at"] == _AWARE
 
 
 @pytest.mark.parametrize("field", ["created_at", "expires_at"])

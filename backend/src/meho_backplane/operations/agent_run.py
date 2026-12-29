@@ -426,7 +426,7 @@ async def list_runs(
         offset: Rows to skip (paging). Negative offsets are clamped to 0.
 
     Returns:
-        The matching :class:`AgentRun` rows ordered ``created_at DESC``.
+        The matching :class:`AgentRun` rows, newest first (``created_at``, then ``id``).
     """
     bounded_limit = max(1, min(limit, _LIST_RUNS_MAX_LIMIT))
     bounded_offset = max(0, offset)
@@ -437,7 +437,13 @@ async def list_runs(
         stmt = stmt.where(AgentRun.status == status.value)
     if agent_definition_id is not None:
         stmt = stmt.where(AgentRun.agent_definition_id == agent_definition_id)
-    stmt = stmt.order_by(AgentRun.created_at.desc()).limit(bounded_limit).offset(bounded_offset)
+    # The id decides between runs of the same moment, so no run is lost or
+    # repeated between two pages.
+    stmt = (
+        stmt.order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+        .limit(bounded_limit)
+        .offset(bounded_offset)
+    )
     result = await session.execute(stmt)
     return list(result.scalars().all())
 

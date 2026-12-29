@@ -112,7 +112,7 @@ from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.agents import starting_grants
 from meho_backplane.ui.routes.agents.form_saves import save_create, save_edit
-from meho_backplane.ui.routes.agents.views import _fetch_agent_or_404
+from meho_backplane.ui.routes.agents.views import fetch_agent_or_404
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -204,7 +204,7 @@ async def render_edit_modal(
     for both). ``name`` renders read-only -- it is the per-tenant
     natural key and is not updatable; renaming is delete + recreate.
     """
-    agent = await _fetch_agent_or_404(session_ctx, name)
+    agent = await fetch_agent_or_404(session_ctx, name)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = _build_form_context(csrf_token, mode="edit")
     context.update(await starting_grants.pick_context(session_ctx.tenant_id))
@@ -228,7 +228,7 @@ async def render_delete_modal(
     name: str,
 ) -> HTMLResponse:
     """Render the delete-confirm modal (404 on absent / cross-tenant name)."""
-    agent = await _fetch_agent_or_404(session_ctx, name)
+    agent = await fetch_agent_or_404(session_ctx, name)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "page_title": "Agents",

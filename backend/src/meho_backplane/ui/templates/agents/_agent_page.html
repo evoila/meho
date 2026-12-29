@@ -1,0 +1,106 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The page of one agent: its header, its tabs, and one tab in the block
+  ``agent_tab_body``. The overview, the runs, the login, the grants and the run
+  console extend it, so the name, the state and the actions are always there.
+
+  Context: ``agent`` (``views.agent_context``), ``agent_tab`` (overview, runs,
+  identity, grants, or run for the run console) and ``csrf_token``.
+
+  Everyone who may open an agent sees Run. Edit, Disable, Delete and the Grants tab
+  are for a tenant admin; the routes check the role again.
+-#}
+{% from "_components.html" import button %}
+{% extends "base.html" %}
+
+{% set agent_base = "/ui/agents/" ~ (agent.name | urlencode) %}
+{% set agent_tabs = [
+     ("overview", "Overview", ""),
+     ("runs", "Runs", "/runs"),
+     ("identity", "Identity", "/identity"),
+   ] + ([("grants", "Grants", "/grants")] if agent.can_write else []) %}
+
+{% block page_title %}Agent: {{ agent.name }} &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="space-y-4" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <header class="space-y-3" data-agent-name="{{ agent.name }}">
+    <nav class="text-sm" aria-label="Breadcrumb">
+      <a href="/ui/agents" class="link link-hover">Agents</a>
+      <span aria-hidden="true">/</span>
+      <span class="font-mono wrap-anywhere">{{ agent.name }}</span>
+    </nav>
+    <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+      <div class="min-w-0 space-y-1">
+        <h1 class="wrap-anywhere font-mono text-2xl font-semibold">{{ agent.name }}</h1>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <span class="badge badge-sm {% if agent.enabled %}badge-success{% else %}badge-neutral{% endif %}"
+                data-enabled="{{ 'true' if agent.enabled else 'false' }}">
+            {%- if agent.enabled %}enabled{% else %}disabled{% endif -%}
+          </span>
+          <span class="badge badge-outline badge-sm" data-model-tier="{{ agent.model_tier }}">{{ agent.model_tier }}</span>
+          <span class="text-muted">{{ agent.turn_budget }} turn budget</span>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        {% if agent_tab != "run" %}
+          {{ button("Run", variant="primary", href=agent_base ~ "/run", extra={"data-action": "run"}) }}
+        {% endif %}
+        {% if agent.can_write %}
+          {{ button("Edit", extra={
+               "hx-get": agent_base ~ "/edit", "hx-target": "#agents-modal-container",
+               "hx-swap": "innerHTML", "data-action": "edit"}) }}
+          {% if agent.enabled %}
+            {{ button("Disable", extra={"data-action": "disable", "data-open-dialog": "agent-disable-modal"}) }}
+          {% else %}
+            {{ button("Enable", extra={
+                 "hx-post": agent_base ~ "/toggle", "hx-vals": '{"enabled": "true"}',
+                 "hx-target": "body", "hx-swap": "none", "data-action": "enable"}) }}
+          {% endif %}
+          {{ button("Delete", variant="danger-quiet", extra={
+               "hx-get": agent_base ~ "/delete", "hx-target": "#agents-modal-container",
+               "hx-swap": "innerHTML", "data-action": "delete"}) }}
+        {% endif %}
+      </div>
+    </div>
+    <nav class="tabs tabs-border border-b border-base-300" aria-label="Pages of this agent">
+      {% for key, label, path in agent_tabs %}
+        {%- set open = key == agent_tab or (key == "runs" and agent_tab == "run") %}
+        <a class="tab {% if open %}tab-active{% else %}text-muted!{% endif %}" href="{{ agent_base }}{{ path }}"
+           {% if open %}aria-current="{{ "page" if key == agent_tab else "true" }}"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+  </header>
+
+  {% block agent_tab_body %}{% endblock %}
+
+  {# Where the edit and delete dialogs land. A refused edit answers 422; the
+     hx-on handler swaps that answer in, but only MEHO's own form (an HTML answer).
+     A JSON 422 from the field length check is not swapped, so the open form and
+     its text stay. #}
+  <div id="agents-modal-container" hx-on::before-swap="if (event.detail.requestConfig && ['post', 'patch'].includes(event.detail.requestConfig.verb) && event.detail.xhr.status === 422 && (event.detail.xhr.getResponseHeader('Content-Type') || '').startsWith('text/html')) { event.detail.shouldSwap = true; event.detail.isError = false; }"></div>
+
+  {% if agent.can_write and agent.enabled %}
+    <dialog id="agent-disable-modal" class="modal" aria-labelledby="agent-disable-modal-title">
+      <div class="modal-box">
+        <h3 class="wrap-anywhere text-lg font-semibold" id="agent-disable-modal-title">Disable agent
+          <span class="font-mono">{{ agent.name }}</span>?</h3>
+        <p class="py-2 text-sm text-muted">
+          A disabled agent stays defined but cannot be run. Re-enable it
+          any time from this page.
+        </p>
+        <div class="modal-action">
+          {{ button("Cancel", extra={"data-close-dialog": ""}) }}
+          {{ button("Disable", variant="warning", extra={
+               "hx-post": agent_base ~ "/toggle", "hx-vals": '{"enabled": "false"}',
+               "hx-target": "body", "hx-swap": "none", "data-action": "confirm-disable",
+               "data-close-dialog": ""}) }}
+        </div>
+      </div>
+      <form method="dialog" class="modal-backdrop"><button>close</button></form>
+    </dialog>
+  {% endif %}
+</section>
+{% endblock %}

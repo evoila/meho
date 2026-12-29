@@ -34,6 +34,7 @@ __all__ = [
     "LiveGrants",
     "load_live_grants",
     "read_live_grants",
+    "read_target_names",
 ]
 
 #: The most grants one answer lists.
@@ -87,7 +88,7 @@ async def read_live_grants(
     rows = list(result.scalars().all())
     truncated = len(rows) > MAX_LIVE_GRANTS
     rows = rows[:MAX_LIVE_GRANTS]
-    names = await _target_names(session, tenant_id, [row.target_scope for row in rows])
+    names = await read_target_names(session, tenant_id, [row.target_scope for row in rows])
     grants = [
         LiveGrant(
             id=row.id,
@@ -108,7 +109,7 @@ async def load_live_grants(tenant_id: uuid.UUID, principal_sub: str) -> LiveGran
         return await read_live_grants(session, tenant_id, principal_sub)
 
 
-async def _target_names(
+async def read_target_names(
     session: AsyncSession, tenant_id: uuid.UUID, scopes: list[str]
 ) -> dict[str, str]:
     """Map each target id in *scopes* to its name, within *tenant_id*."""

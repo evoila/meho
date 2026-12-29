@@ -73,7 +73,14 @@ _OLD_MENU = [
 _MOVED = "/ui/sensors"
 
 #: Tabs that came later.
-_NEW_TABS = ["/ui/approvals/history", "/ui/approvals/notifications", "/ui/policy/risk-levels"]
+_NEW_TABS = [
+    "/ui/approvals/history",
+    "/ui/approvals/notifications",
+    "/ui/policy/risk-levels",
+    "/ui/agents/runs",
+    "/ui/agents/principals",
+    "/ui/agents/grants",
+]
 
 READER, OPERATOR, ADMIN = MenuRole.READER, MenuRole.OPERATOR, MenuRole.ADMIN
 
@@ -191,7 +198,7 @@ def test_the_access_hub_holds_the_pages_about_rules_grants_and_people() -> None:
 
 
 @pytest.mark.parametrize("role", [None, READER, OPERATOR, ADMIN])
-def test_only_an_admin_sees_the_tabs_of_the_blocked_people_and_the_chat_channels(
+def test_only_an_admin_sees_the_tabs_for_admins(
     role: MenuRole | None,
 ) -> None:
     known = {} if role is None else {"session_menu_role": role}
@@ -201,6 +208,9 @@ def test_only_an_admin_sees_the_tabs_of_the_blocked_people_and_the_chat_channels
     tabs = _links(_render(active_surface="approvals", **known), "meho-tabs")
     assert ("/ui/approvals/notifications" in tabs) is (role is ADMIN)
     assert "/ui/approvals/history" in tabs
+    tabs = _links(_render(active_surface="agents", **known), "meho-tabs")
+    assert ("/ui/agents/grants" in tabs) is (role is ADMIN)
+    assert list(tabs)[:3] == ["/ui/agents", "/ui/agents/runs", "/ui/agents/principals"]
 
 
 @pytest.mark.parametrize(

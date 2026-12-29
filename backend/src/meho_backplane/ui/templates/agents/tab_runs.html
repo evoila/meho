@@ -1,0 +1,12 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The Runs tab of an agent: its runs only, newest first, one page at a time.
+-#}
+{% extends "agents/_agent_page.html" %}
+
+{% block agent_tab_body %}
+  {% set one_agent = true %}
+  {% include "agents/runs/_runs_table.html" %}
+{% endblock %}

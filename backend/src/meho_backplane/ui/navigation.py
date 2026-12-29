@@ -177,7 +177,17 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
             ),
         ),
     ),
-    Workspace("agents", "Agents", "bot", (NavPage("agents", "/ui/agents", "Agents"),)),
+    Workspace(
+        "agents",
+        "Agents",
+        "bot",
+        (
+            NavPage("agents", "/ui/agents", "Agents"),
+            NavPage("agent-runs", "/ui/agents/runs", "Runs"),
+            NavPage("agent-principals", "/ui/agents/principals", "Principals"),
+            NavPage("agent-grants", "/ui/agents/grants", "Agent grants", _ADMIN, True),
+        ),
+    ),
     Workspace(
         "knowledge",
         "Knowledge",

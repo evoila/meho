@@ -22,6 +22,7 @@ Two halves:
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -36,6 +37,10 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.checks import health
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
+    AgentDefinition,
+    AgentPermission,
+    AgentPrincipal,
+    AgentRun,
     ApprovalChatopsChannel,
     ApprovalRequest,
     AuditEventClass,
@@ -48,6 +53,8 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.main import app
+from meho_backplane.session_store.hosted_runs import HOSTED_RUN_APP
+from meho_backplane.session_store.models import AgentSessionEvent, AgentSessionRecord
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.flow import clear_discovery_cache
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
@@ -98,6 +105,29 @@ _AUTOMATION_PAGES: tuple[tuple[str, str, str], ...] = (
     ("schedules", "/ui/scheduler", "Monday to Friday at 06:00"),
     ("event_sources", "/ui/event-sources", "Alerts of the monitoring"),
     ("automation_addon", "/ui/automation", "No automation add-on is paired"),
+)
+
+
+_AGENT = "nightly-capacity-and-certificate-review-of-all-clusters"
+_FAILED_RUN = uuid.UUID("44444444-4444-4444-8444-000000000001")
+_WAITING_RUN = uuid.UUID("44444444-4444-4444-8444-000000000002")
+_ELEVATION = uuid.UUID("44444444-4444-4444-8444-000000000003")
+
+#: The pages of the Agents workspace -> a text that the seeded page shows.
+_AGENT_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("agents", "/ui/agents", _AGENT),
+    ("agent_runs", "/ui/agents/runs", "Runs 1 to 50"),
+    ("agent_principals", "/ui/agents/principals?include_revoked=true", "and 2 more"),
+    ("agent_grants", "/ui/agents/grants?include_expired=true", "cluster-apps-01"),
+    ("agent_tab_overview", f"/ui/agents/{_AGENT}", "System prompt"),
+    ("agent_tab_runs", f"/ui/agents/{_AGENT}/runs", "Runs 1 to 50"),
+    ("agent_tab_identity", f"/ui/agents/{_AGENT}/identity", "certificate-watch"),
+    ("agent_tab_identity_revoked", "/ui/agents/stopped/identity", "is revoked"),
+    ("agent_tab_grants", f"/ui/agents/{_AGENT}/grants", "cluster-apps-01"),
+    ("agent_run_console", f"/ui/agents/{_AGENT}/run", "New run"),
+    ("agent_run_detail", f"/ui/agents/runs/{_FAILED_RUN}", "unfinished"),
+    ("agent_run_detail_waiting", f"/ui/agents/runs/{_WAITING_RUN}", "paused awaiting approval"),
+    ("agent_grant_detail", f"/ui/agents/grants/{_ELEVATION}", "elevation"),
 )
 
 
@@ -489,6 +519,7 @@ async def _seed_realistic_estate(access_token: str) -> uuid.UUID:
         )
 
         _add_overview_and_approval_rows(session, mapped_targets, now)
+        await _add_agent_rows(session, mapped_targets, now)
 
         made = await create_session(
             session,
@@ -594,6 +625,163 @@ def _add_overview_and_approval_rows(
     for name in ("Core network", "Backup jobs"):
         session.add(
             CheckDashboard(id=uuid.uuid4(), tenant_id=_TENANT, name=name, created_by_sub="x")
+        )
+
+
+async def _add_agent_rows(session: AsyncSession, targets: list[Target], now: datetime) -> None:
+    """Agents that share a login, a revoked login, two pages of runs, long grants."""
+    login = f"agent:{_AGENT}"
+    owner = "7d1f4c1e-52a1-4b0e-9d0c-1f6f3f0f8a11"
+    for client_id, revoked in ((login, False), ("agent:stopped", True), ("agent:idle", False)):
+        session.add(
+            AgentPrincipal(
+                tenant_id=_TENANT,
+                name=client_id.removeprefix("agent:"),
+                keycloak_client_id=client_id,
+                keycloak_internal_id="made-up-internal-id",
+                owner_sub=owner,
+                created_by_sub=owner,
+                revoked=revoked,
+            )
+        )
+    agents = [
+        AgentDefinition(
+            id=uuid.uuid4(),
+            tenant_id=_TENANT,
+            name=name,
+            identity_ref="agent:stopped" if name == "stopped" else login,
+            model_tier=("standard", "fast", "deep")[idx % 3],
+            system_prompt="You review the capacity of every cluster each night.\n" * 6,
+            toolset={"operations": ["k8s.*"], "limits": {"calls": 20}},
+            turn_budget=25,
+            enabled=name != "stopped",
+            created_by_sub=owner,
+        )
+        for idx, name in enumerate(
+            (_AGENT, "certificate-watch", "disk-watch", "patch-plan", "backup-report", "stopped")
+        )
+    ]
+    session.add_all(agents)
+    await session.flush()
+    states = ("succeeded", "running", "failed", "awaiting_approval", "cancelled")
+    for idx in range(130):
+        started = now - timedelta(minutes=41 * idx + 3, microseconds=844448)
+        state = states[idx % 5]
+        done = state in ("succeeded", "failed", "cancelled")
+        session.add(
+            AgentRun(
+                id=uuid.uuid4(),
+                agent_definition_id=agents[0 if idx % 2 else idx % 5].id,
+                tenant_id=_TENANT,
+                identity_sub=owner,
+                trigger=("direct", "scheduled", "agent-invoked")[idx % 3],
+                model_tier="standard",
+                provider="anthropic",
+                model="claude-sonnet-5-6",
+                status=state,
+                turns=idx % 25,
+                work_ref=f"gh:example/ops#{4000 + idx}" if idx % 3 else None,
+                created_at=started,
+                started_at=started,
+                ended_at=started + timedelta(seconds=47 * (idx % 9 + 1)) if done else None,
+            )
+        )
+    path = "/api/vcenter/namespace-management/software/clusters"
+    for idx in range(9):
+        session.add(
+            AgentPermission(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                principal_sub=login,
+                op_pattern=f"PATCH:{path}/{idx}/upgrade" if idx % 2 else f"k8s.{idx}.*",
+                target_scope="*" if idx % 3 == 0 else str(targets[(idx - 1) % 4].id),
+                verdict=("auto-execute", "needs-approval", "deny")[idx % 3],
+                created_by_sub=owner,
+                expires_at=None if idx % 4 else now + timedelta(hours=idx - 1),
+            )
+        )
+    session.add(
+        AgentPermission(
+            id=_ELEVATION,
+            tenant_id=_TENANT,
+            # Of another login, so the counts on the pages of the agent stay.
+            principal_sub="agent:idle",
+            op_pattern=f"PATCH:{path}/{{cluster}}/workload-networks/primary/address-ranges",
+            target_scope=str(uuid.uuid4()),
+            verdict="needs-approval",
+            created_by_sub=owner,
+            expires_at=now + timedelta(hours=3),
+        )
+    )
+    await _add_run_details(session, agents[0].id, path, now)
+
+
+async def _add_run_details(
+    session: AsyncSession, agent_id: uuid.UUID, path: str, now: datetime
+) -> None:
+    """A failed run with a long error and saved events, and a run that waits."""
+    started = now - timedelta(days=9, microseconds=844448)
+    for run_id, state, error in (
+        (
+            _FAILED_RUN,
+            "failed",
+            f"PATCH {path}/domain-c1001/upgrade answered 502: "
+            + "upstream-connect-error-or-disconnect-before-headers;" * 4,
+        ),
+        (_WAITING_RUN, "awaiting_approval", None),
+    ):
+        session.add(
+            AgentRun(
+                id=run_id,
+                agent_definition_id=agent_id,
+                tenant_id=_TENANT,
+                # A person reads the error and the events only of an own run.
+                identity_sub="visual-admin",
+                trigger="direct",
+                model_tier="standard",
+                provider="anthropic",
+                model="claude-sonnet-5-6",
+                status=state,
+                turns=12,
+                error=error,
+                created_at=started,
+                started_at=started,
+                ended_at=started + timedelta(minutes=4) if error else None,
+            )
+        )
+    session.add(
+        AgentSessionRecord(
+            id=_FAILED_RUN,
+            tenant_id=_TENANT,
+            session_id=str(_FAILED_RUN),
+            uploaded_by_sub="visual-admin",
+            project="agents",
+            app=HOSTED_RUN_APP,
+            state="unfinished",
+            files={},
+            upload_count=0,
+            created_at=started,
+            last_seen_at=started,
+        )
+    )
+    await session.flush()
+    for seq in range(1, 13):
+        kind = ("turn", "tool_call", "tool_result")[seq % 3]
+        session.add(
+            AgentSessionEvent(
+                record_id=_FAILED_RUN,
+                seq=seq,
+                tenant_id=_TENANT,
+                kind=kind,
+                data={
+                    "tool_name": "call_operation",
+                    "op_id": f"PATCH:{path}/{seq}/upgrade",
+                    "content": "The cluster has 3 control plane nodes and 41 workers. " * 4,
+                },
+                quarantined=False,
+                redactions=0,
+                created_at=started + timedelta(seconds=17 * seq, microseconds=5),
+            )
         )
 
 
@@ -769,6 +957,87 @@ def test_approvals_list_timestamp_gate(
                 expect(console.page.locator("main")).to_contain_text(text)
                 capture_snapshot(console.page, f"{surface}_{theme}_{vp_name}")
                 assert_layout_clean(console.page, surface=f"{surface} ({theme}, {vp_name})")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_agents_hub_visual_hygiene(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """The lists and each tab of an agent keep the layout rules, with long names."""
+    base_url, session_id = console_env
+    failures: list[str] = []
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for surface, path, text in _AGENT_PAGES:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, path, width, height)
+                expect(console.page.locator("main")).to_contain_text(text)
+                capture_snapshot(console.page, f"{surface}_{theme}_{vp_name}")
+                failures += [
+                    f"{surface} ({theme}, {vp_name}): {d}" for d in audit_page_layout(console.page)
+                ]
+                # A table that scrolls sideways hides its last columns: the buttons.
+                hidden = console.page.locator("main .overflow-x-auto").evaluate_all(
+                    "boxes => boxes.some(box => box.scrollWidth > box.clientWidth + 1)"
+                )
+                if hidden:
+                    failures.append(f"{surface} ({theme}, {vp_name}): a table hides columns")
+        console.assert_clean()
+    assert not failures, "Visual hygiene defects found:\n  - " + "\n  - ".join(failures)
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_agents_hub_grant_form_and_run_filter(
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Nobody types a login: the grant form knows it, and the run filter searches."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(console, f"/ui/agents/{_AGENT}/grants", width, height)
+            page.get_by_role("button", name="New grant").click()
+            dialog = page.get_by_role("dialog", name="Create grant").or_(
+                page.locator("dialog[open]")
+            )
+            principal = dialog.get_by_label("Principal", exact=True)
+            expect(principal).to_have_value(f"agent:{_AGENT}")
+            expect(principal).to_have_attribute("readonly", "")
+            dialog.get_by_label("Op pattern").fill(f"vault.{vp_name}.*")
+            dialog.get_by_label("Expires at").fill("tomorrow")
+            dialog.get_by_role("button", name="Create grant").click()
+            # The refused form comes back with the error and with what was typed.
+            expect(page.locator("dialog[open] [data-error-for=expires_at]")).to_be_visible()
+            expect(dialog.get_by_label("Op pattern")).to_have_value(f"vault.{vp_name}.*")
+            capture_snapshot(page, f"agent_grant_form_{theme}_{vp_name}")
+            assert_layout_clean(
+                page, surface=f"agent-grant-form ({theme}, {vp_name})", root="dialog[open]"
+            )
+            dialog.get_by_label("Expires at").fill("")
+            dialog.get_by_role("button", name="Create grant").click()
+            expect(page.locator("[data-live-grant]")).to_have_count(
+                9 if vp_name == next(iter(VIEWPORTS)) else 10
+            )
+            assert page.url.endswith(f"/ui/agents/{_AGENT}/grants")
+
+            _open_at_viewport(console, "/ui/agents/runs", width, height)
+            page.get_by_label("Filter by agent").fill("disk")
+            page.get_by_role("option", name="disk-watch").click()
+            expect(page).to_have_url(re.compile("agent=disk-watch"))
+            expect(page.locator("[data-run-id]")).to_have_count(13)
+            expect(page.locator("[data-run-id]").first).to_contain_text("disk-watch")
+
+            _open_at_viewport(console, f"/ui/agents/{_AGENT}", width, height)
+            page.get_by_role("button", name="Disable").first.click()
+            expect(page.locator("#agent-disable-modal")).to_be_visible()
+            page.get_by_role("button", name="Cancel").click()
+            expect(page.locator("#agent-disable-modal")).to_be_hidden()
+        # The browser writes the refused answer (422) into its log.
+        console.problems[:] = [p for p in console.problems if "422" not in p]
         console.assert_clean()
 
 

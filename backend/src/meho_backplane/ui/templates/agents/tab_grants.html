@@ -1,0 +1,75 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The Grants tab of an agent: what its login may do now. Admins only.
+
+  The buttons name the agent, so the form knows the principal: nobody types or
+  copies it. After a change the browser comes back to this tab.
+-#}
+{% from "_components.html" import button %}
+{% from "_ui_kit.html" import empty_state, notice, timestamp %}
+{% extends "agents/_agent_page.html" %}
+
+{% block component_scripts %}
+  <script src="/ui/static/src/app/grant-form-refused.js" defer></script>
+{% endblock %}
+
+{% macro grant_button(label, mode, variant) -%}
+{{ button(label, variant=variant, extra={
+     "hx-get": "/ui/agents/grants/" ~ mode ~ "?agent=" ~ (agent.name | urlencode),
+     "hx-target": "#grants-modal-container", "hx-swap": "innerHTML",
+     "data-action": "open-" ~ mode ~ "-modal"}) }}
+{%- endmacro %}
+
+{% block agent_tab_body %}
+  <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+    <p class="min-w-0 max-w-prose text-sm text-muted">
+      What <span class="font-mono wrap-anywhere">{{ agent.identity_ref }}</span> may do now. An
+      operation without a grant follows the policy for its risk level.
+      <a class="link link-primary" href="/ui/agents/grants?principal_sub={{ agent.identity_ref | urlencode }}&amp;include_expired=true">Also show ended grants</a>
+    </p>
+    <div class="flex flex-wrap gap-2">
+      {{ grant_button("Elevate", "elevate", "quiet") }}
+      {{ grant_button("New grant", "create", "primary") }}
+    </div>
+  </div>
+
+  <div id="grants-modal-container"></div>
+
+  {% if live.truncated %}
+    {{ notice("The agent has more grants than this list shows. The page Agent grants has all of them.", tone="warning") }}
+  {% endif %}
+  <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+    {% if live.grants %}
+      <table class="table table-sm">
+        <thead>
+          <tr><th>Operations</th><th>Target</th><th>Verdict</th><th>Ends</th><th><span class="sr-only">Actions</span></th></tr>
+        </thead>
+        <tbody>
+          {% for grant in live.grants %}
+            <tr data-live-grant="{{ grant.id }}">
+              <td class="font-mono text-xs wrap-anywhere">{{ grant.op_pattern }}</td>
+              <td class="text-xs wrap-anywhere">
+                {%- if grant.target_scope == "*" %}<span class="text-muted">every target</span>
+                {%- elif grant.target_name %}<span class="font-mono" title="{{ grant.target_scope }}">{{ grant.target_name }}</span>
+                {%- else %}<span class="text-muted" title="{{ grant.target_scope }}">a target that no longer exists</span>{% endif -%}
+              </td>
+              <td><span class="badge badge-sm whitespace-nowrap {{ verdict_badge_class(grant.verdict) }}" data-verdict-badge="{{ grant.verdict }}">{{ grant.verdict }}</span></td>
+              <td class="text-xs">{% if grant.expires_at %}{{ timestamp(grant.expires_at, class="whitespace-nowrap") }}{% else %}<span class="text-muted">never</span>{% endif %}</td>
+              <td class="whitespace-nowrap text-right">
+                {{ button("View", size="xs", href="/ui/agents/grants/" ~ grant.id) }}
+                {{ button("Revoke", variant="danger-quiet", size="xs", extra={
+                     "hx-get": "/ui/agents/grants/" ~ grant.id ~ "/revoke?agent=" ~ (agent.name | urlencode),
+                     "hx-target": "#grants-modal-container", "hx-swap": "innerHTML",
+                     "data-action": "revoke", "aria-label": "Revoke the grant for " ~ grant.op_pattern}) }}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      {{ empty_state("This agent has no live grants", "Each of its calls follows the policy for the risk level of the operation.") }}
+    {% endif %}
+  </div>
+{% endblock %}

@@ -55,9 +55,9 @@ _WHOLE_TENANT_PLACES: dict[str, str] = {
 
 #: ``<file>::<function>`` -> why this read needs no view of the caller.
 _REVIEWED: dict[str, str] = {
-    "agents/live_grants.py::_target_names": (
-        "Names the targets that the live grants of an agent already name, for the "
-        "person who reads that agent's grants."
+    "agents/live_grants.py::read_target_names": (
+        "Names the targets that the grants of an agent already name, in the tenant of the "
+        "caller, for the person who reads that agent's grants or, as an admin, the grants page."
     ),
     "connectors/azure/_subscription_set.py::_live_targets": (
         "The rows go through rows_in_view first."

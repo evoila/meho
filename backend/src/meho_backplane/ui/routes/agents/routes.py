@@ -18,6 +18,8 @@ Read (operator-or-above; soft role probe for the affordance hints):
 
 * ``GET /ui/agents`` -- list page or HTMX card-list fragment.
 * ``GET /ui/agents/{name}`` -- detail page or HTMX body fragment.
+* ``GET /ui/agents/{name}/runs``, ``/identity`` and ``/grants`` -- the other
+  tabs of an agent (:mod:`~meho_backplane.ui.routes.agents.agent_tabs`).
 
 Write (a tenant_admin who is a person; server-side 403 via
 ``resolve_human_admin_or_403``, so an agent, service or runner login gets
@@ -50,6 +52,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.routes.agents.agent_tabs import register_agent_tab_routes
 from meho_backplane.ui.routes.agents.forms import (
     IDENTITY_REF_MAX,
     NAME_MAX,
@@ -142,9 +145,10 @@ async def _run_console_handler(
 
     ``?run=<id>`` shows that run: its saved events, then the live ones.
     """
-    del role_probe  # the operator role floor is checked by the session dependency.
     validate_name(name)
-    return await render_run_console(request, session_ctx, name=name, run_id=run)
+    return await render_run_console(
+        request, session_ctx, name=name, can_write=role_probe.is_tenant_admin, run_id=run
+    )
 
 
 async def _run_submit_handler(
@@ -623,6 +627,7 @@ def build_agents_router() -> APIRouter:
     _register_principals_routes(router)
     register_live_grants_route(router)
     _register_read_routes(router)
+    register_agent_tab_routes(router)
     _register_run_routes(router)
     _register_write_routes(router)
     return router

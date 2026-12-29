@@ -4,34 +4,17 @@
 
   Agent-runs table-rows fragment (Task #1830).
 
-  Rendered in two contexts:
-    * As a partial ``{% include %}``d by ``list.html`` on the initial
-      full-page render.
-    * As a standalone fragment ``GET /ui/agents/runs`` returns when the
-      ``HX-Request`` header is set (filter change). HTMX outerHTML-swaps
-      it into the existing ``#agent-runs-table-body`` element.
-
-  The ``Created`` column renders a relative string ("3 h ago") with a
-  tooltip carrying the full ISO timestamp; ``Duration`` renders the
+  Included by ``_runs_table.html``. With ``one_agent`` set there is no Agent
+  column. The ``Created`` column says "3 h ago", with the UTC time in the hint;
+  ``Duration`` renders the
   ended-minus-started span for a finished run (em-dash while a run has not
   ended). Pure server-side; no JS, no client date library. All timestamps
   are tz-aware UTC (coerced in the view projection).
 -#}
 
 {% from "_components.html" import badge %}
-{% macro _ago(ts) -%}
-  {#- Past-relative renderer ("X ago"). Input is a tz-aware UTC datetime
-      (coerced in the projection); the tooltip carries the exact ISO
-      timestamp for operators needing precision. -#}
-  {%- set ago = (now_utc - ts).total_seconds() | int -%}
-  {%- if ago < 0 -%}just now
-  {%- elif ago < 60 -%}just now
-  {%- elif ago < 3600 -%}{{ (ago // 60) }} min ago
-  {%- elif ago < 86400 -%}{{ (ago // 3600) }} h ago
-  {%- elif ago < 604800 -%}{{ (ago // 86400) }} d ago
-  {%- else -%}{{ ts.strftime("%Y-%m-%d") }}
-  {%- endif -%}
-{%- endmacro %}
+{% from "_ui_kit.html" import timestamp %}
+{% set one_agent = one_agent | default(false) %}
 {% macro _duration(started, ended) -%}
   {#- Human span between two tz-aware instants. Only rendered when both are
       present (a run that has started and ended). -#}
@@ -61,25 +44,26 @@
             <a href="/ui/approvals" class="link link-primary text-xs ml-1" aria-label="Review pending approval">review &rarr;</a>
           {% endif %}
         </td>
-        <td class="text-xs">
-          {% if row.agent_name %}
-            <span class="font-medium">{{ row.agent_name }}</span>
-          {% else %}
-            {# Ad-hoc run, or the producing definition was deleted after the
-               run: no agent back-link to render (#2472). #}
-            <span class="text-subtle">—</span>
-          {% endif %}
-        </td>
-        <td>{{ badge(row.trigger, variant="quiet") }}</td>
+        {% if not one_agent %}
+          <td class="min-w-32 text-xs">
+            {% if row.agent_name %}
+              <a href="/ui/agents/{{ row.agent_name | urlencode }}" class="link link-hover font-medium wrap-anywhere">{{ row.agent_name }}</a>
+            {% else %}
+              {# Ad-hoc run, or the producing definition was deleted after the
+                 run: no agent back-link to render (#2472). #}
+              <span class="text-subtle">—</span>
+            {% endif %}
+          </td>
+        {% endif %}
+        <td>{{ badge(row.trigger, variant="quiet", class="whitespace-nowrap") }}</td>
         <td class="text-xs">
           {% if row.model %}
             <span class="font-mono">{{ row.model }}</span>
-            <span class="text-subtle block">{{ row.provider or "—" }} · {{ row.model_tier }}</span>
+            <span class="block text-muted">{{ row.provider or "—" }} · {{ row.model_tier }}</span>
           {% else %}
             <span class="text-subtle">{{ row.model_tier }}</span>
           {% endif %}
         </td>
-        <td class="text-xs">{{ row.turns }}</td>
         <td>
           {% if row.work_ref %}
             {{ badge(row.work_ref, variant="outline", size="xs", class="font-mono") }}
@@ -87,21 +71,16 @@
             <span class="text-subtle">—</span>
           {% endif %}
         </td>
-        <td>
-          {% if row.created_at %}
-            <span class="text-xs" title="{{ row.created_at.isoformat() }}">{{ _ago(row.created_at) }}</span>
-          {% else %}
-            <span class="text-subtle">—</span>
-          {% endif %}
-        </td>
+        <td class="text-xs">{{ timestamp(row.created_at, relative=true, class="whitespace-nowrap") }}</td>
         <td class="text-xs">
           {% if row.started_at and row.ended_at %}
             {{ _duration(row.started_at, row.ended_at) }}
           {% else %}
             <span class="text-subtle">—</span>
           {% endif %}
+          <span class="block whitespace-nowrap text-muted">{{ row.turns }} {{ "turn" if row.turns == 1 else "turns" }}</span>
         </td>
-        <td>
+        <td class="text-right">
           <a
             href="/ui/agents/runs/{{ row.run_id }}"
             class="btn btn-ghost btn-xs"
@@ -113,18 +92,18 @@
       </tr>
     {% endfor %}
   {% else %}
-    {% if work_ref_error %}
-      <tr>
-        <td colspan="10" class="py-6">
-          <div role="alert" class="alert alert-error text-sm" data-work-ref-refused>{{ work_ref_error }}</div>
-        </td>
-      </tr>
-    {% else %}
-      <tr>
-        <td colspan="10" class="text-center text-sm text-subtle py-6">
-          No agent runs match the current filter.
-        </td>
-      </tr>
-    {% endif %}
+    <tr>
+      <td colspan="{{ 8 if one_agent else 9 }}" class="py-6">
+        {% if work_ref_error | default(none) %}
+          <div role="alert" class="alert alert-soft alert-error border border-error/40 text-sm text-base-content" data-work-ref-refused>{{ work_ref_error }}</div>
+        {% else %}
+          <p class="text-center text-sm text-muted">
+            {%- if newer_href %}No older runs.
+            {%- elif one_agent %}This agent has no runs yet. Start one with Run.
+            {%- else %}No agent runs match the current filter.{% endif -%}
+          </p>
+        {% endif %}
+      </td>
+    </tr>
   {% endif %}
 </tbody>

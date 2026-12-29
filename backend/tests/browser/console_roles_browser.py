@@ -126,9 +126,10 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
             "/ui/connectors",
             "Targets",
             OPERATOR,
-            {"View": OPERATOR, "Create target": ADMIN, "Bulk import": ADMIN},
+            {"View": OPERATOR, "Add target": ADMIN, "Bulk import": ADMIN},
         ),
         PageRule("/ui/connectors/create", "", ADMIN, refusal_only=_FRAGMENT),
+        PageRule("/ui/connectors/target-form/new", "Add target", ADMIN, {"Next: login": ADMIN}),
         PageRule("/ui/connectors/import", "Bulk import targets", ADMIN, {"Preview import": ADMIN}),
         PageRule("/ui/connectors/overrides", "Operations running with reduced approval", ADMIN),
         PageRule(

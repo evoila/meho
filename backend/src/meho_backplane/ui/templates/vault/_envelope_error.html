@@ -23,6 +23,9 @@
       rendered as a clear "outside your tenant scope" message rather than
       the raw connector-error envelope.
 
+  The boxes look like ``notice`` of ``_ui_kit.html``: soft, readable in both
+  themes.
+
   Macro contract: ``vault_envelope_error(error, envelope, mount, path)``
   returns the rendered alert when a non-ok branch applies, or nothing
   when the envelope is ``status="ok"`` (the caller renders the success
@@ -32,7 +35,7 @@
 
 {%- macro vault_envelope_error(error, envelope, mount="", path="") -%}
   {%- if error == "no_vault_connector" -%}
-    <div role="alert" class="alert alert-warning" data-vault-error="no_vault_connector">
+    <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content" data-vault-error="no_vault_connector">
       <div>
         <h4 class="text-sm font-semibold">No Vault connector available</h4>
         <p class="text-xs">
@@ -43,15 +46,15 @@
   {%- elif envelope is none -%}
     {#- Defensive: a render reached the error macro with neither a typed
         error nor an envelope. Surface a generic fault rather than a blank. -#}
-    <div role="alert" class="alert alert-error" data-vault-error="unknown">
+    <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content" data-vault-error="unknown">
       <div><p class="text-xs">Could not complete the Vault request.</p></div>
     </div>
   {%- else -%}
-    {%- set extras = envelope.get("extras") or {} -%}
+    {%- set extras = envelope.get("extras") if envelope.get("extras") is mapping else {} -%}
     {%- set exc_class = extras.get("exception_class") -%}
     {%- if envelope.status == "awaiting_approval" -%}
       {%- set approval_id = extras.get("approval_request_id") -%}
-      <div role="alert" class="alert alert-info items-start" data-vault-error="awaiting_approval">
+      <div role="alert" class="alert alert-soft alert-info border border-info/40 text-base-content items-start" data-vault-error="awaiting_approval">
         {{ icon("clock", class="size-5 shrink-0") }}
         <div>
           <h4 class="text-sm font-semibold">Waiting for approval</h4>
@@ -93,7 +96,7 @@
           message, NOT the raw 403/connector-error envelope. The guard's
           message names only the (non-secret) mount/path the caller
           supplied -- it never echoes secret material. -#}
-      <div role="alert" class="alert alert-warning items-start" data-vault-error="tenant_scope">
+      <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content items-start" data-vault-error="tenant_scope">
         {{ icon("shield-check", class="size-5 shrink-0") }}
         <div>
           <h4 class="text-sm font-semibold">Outside your tenant scope</h4>
@@ -110,7 +113,7 @@
           never put secret material in the ``error`` string. -#}
       <div
         role="alert"
-        class="alert {{ 'alert-warning' if envelope.status == 'denied' else 'alert-error' }} items-start"
+        class="alert alert-soft {{ 'alert-warning border-warning/40' if envelope.status == 'denied' else 'alert-error border-error/40' }} items-start border text-base-content"
         data-vault-error="{{ envelope.status }}"
       >
         {{ icon("ban", class="size-5 shrink-0") }}

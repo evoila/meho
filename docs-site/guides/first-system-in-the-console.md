@@ -85,8 +85,12 @@ The target is made at once, with no approval, and its own page opens.
 If the form shows an error under a field, fix the field and click
 **Create** again. If the target is not made and you see no reason, or only
 a message that the request failed, the address is the most likely cause:
-check the allowed networks above. The page **Targets**, button **Create
-target**, opens the same form.
+check the allowed networks above.
+
+For your next systems, use the page **Targets**, button **Add target**. It
+takes you through the same work in three steps: the system, its login, and a
+connection test. If the login is in your tenant's Vault folder already, pick
+it there from a list. The test then starts by itself.
 
 ## Step 4: Store its credential
 

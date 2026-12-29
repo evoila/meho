@@ -1268,11 +1268,11 @@ bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
 | Home | Overview, Get started |
 | Activity | Audit timeline, Live broadcast, Run operation |
 | Approvals | Pending, Run approvals, History, Chat channels (Admin only), Grants |
-| Systems | Targets, Topology, Connectors, Runners |
+| Infrastructure | Targets, Topology, Connectors, Runners, Pairing |
 | Automation | Health & Sensors, Runbooks, Schedules & Triggers |
 | Agents | Agents, Runs, Principals, Agent grants (Admin only) |
 | Knowledge | Knowledge Base, Docs Corpus, Memory, Conventions, Retrieval |
-| Settings | Policy, Roles, Blocked people, Keycloak, Vault, Pairing, Settings file |
+| Settings | Policy, Roles, Blocked people, Keycloak, Vault, Settings file |
 
 - **Addresses.** A workspace only groups pages. Each page keeps its address,
   so an old bookmark or a link in a message opens the same page, now with the
@@ -1282,7 +1282,7 @@ bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
   Schedules & Triggers has three: Schedules (`/ui/scheduler`), Event sources
   (`/ui/event-sources`) and Automation add-on (`/ui/automation`). Each of these
   pages shows `_page_views.html` under its header, a row of links to the others.
-- **One page, no tabs.** A workspace with one page (Agents) shows
+- **One page, no tabs.** A workspace with one page shows
   no tab row.
 - **Which tab is marked.** The route passes `active_surface`, the key of the
   page. `base.html` marks that tab, and its workspace in the menu. A page in
@@ -4287,7 +4287,10 @@ the same way broadcast / topology / memory retired theirs.
 | `GET` | `/ui/connectors/target/{name}/credential` | The credential card of the target page (`_credential_card.html`). The detail page loads it with `hx-trigger="load"`. Needs the `operator` role (`require_ui_operator`), like the target page; a `read_only` session gets 403. |
 | `POST` | `/ui/connectors/target/{name}/credential` | Stores the credential: runs `vault.kv.put` in process with only the fields of the chosen way. Needs the `operator` role (`require_ui_operator`) and the CSRF token. Answers the card again: 200 with the result, 422 with field errors, 409 when the card has no form. |
 | `POST` | `/ui/connectors/target/{name}/probe` | Re-probe action. Tenant_admin RBAC gated server-side (the template hides the button optimistically; the handler is the authority). Persists the new fingerprint and swaps the refreshed `_fingerprint_card.html` fragment. |
-| `GET` | `/ui/connectors/create` | (T2 #874) HTMX-loaded create-target modal. Tenant_admin gated. Product `<select>` server-rendered from `registered_product_tokens()`; auth_model `<select>` from the `AuthModel` enum. |
+| `GET` | `/ui/connectors/target-form/new` | The "Add target" wizard, opened by **Add target** on the targets list: system, login, test. Tenant_admin and a person only (`resolve_person_admin_or_403`), like the create form. |
+| `GET` | `/ui/connectors/target-form/secrets` | One Vault folder for the wizard's login step (`?folder=&picked=`). Runs `vault.kv.list` through `call_operation`, so policy, audit and the tenant folder rule hold. Shows names only, never a value. Up to 1000 names; more is said on the page. A folder that cannot be read is an error with **Try again**, never an empty list. Same gate as the wizard. |
+| `POST` | `/ui/connectors/target-form/new` | Adds the target with the checks of the create form and the REST `create_target` handler, and commits it. Success → 200 with step 3 (the credential card and "Test connection", which starts by itself when the login is stored already) and `HX-Push-Url` to the target's page; a refused form → 422 at the step with the error. A reason that belongs to no field (`_form`) shows above both steps. A blocked address shows at Host. Text limits are those of the create form. |
+| `GET` | `/ui/connectors/create` | (T2 #874) HTMX-loaded create-target modal, opened from Get started. Tenant_admin gated. Product `<select>` server-rendered from `registered_product_tokens()`; auth_model `<select>` from the `AuthModel` enum. |
 | `POST` | `/ui/connectors/create` | (T2 #874) Create submit. Builds a `TargetCreate` and delegates to the REST `create_target` handler in-process. Success → 204 + `HX-Redirect: /ui/connectors/target/<name>` (the new target's own page; with a warning, the saved-with-warning modal leads there); validation failure → 422 + modal re-rendered with per-field errors. |
 | `GET` | `/ui/connectors/target/{name}/edit` | (T2 #874) HTMX-loaded edit-target modal, pre-populated server-side from the resolved target. Tenant_admin gated; alias-aware 404 on cross-tenant. |
 | `PATCH` | `/ui/connectors/target/{name}` | (T2 #874) Edit submit. Builds a `TargetUpdate` and delegates to the REST `update_target` handler in-process. Same success / failure shapes as create. |
@@ -4440,7 +4443,7 @@ person check (`ensure_ui_human`). A non-admin GET (modal) or POST/PATCH
 (submit) hits 403 server-side, and a console session of a service or
 runner login gets 403 `human_principal_required`, the same as on the REST
 target routes. The import routes in `import_router.py` use the same gate. The
-list / detail templates additionally hide the "Create target" / "Edit"
+list / detail templates additionally hide the "Add target" / "Edit"
 buttons from non-admins (UX); the hide is not the security boundary.
 Because the in-process REST handler's own `Depends(require_role(...))`
 is not re-run on a direct function call, the 403 gate lives on the UI

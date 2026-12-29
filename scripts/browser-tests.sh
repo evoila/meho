@@ -32,6 +32,7 @@ shard_2=(
   tests/browser/console_roles_browser.py
   tests/browser/web_smoke_browser.py
   tests/browser/pickers_browser.py
+  tests/browser/target_wizard_browser.py
   tests/browser/automation_hub_browser.py
   tests/browser/ui_kit_browser.py
   tests/browser/palette_browser.py

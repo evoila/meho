@@ -1,0 +1,21 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The line of steps above the "Add target" wizard. ``target-wizard.js`` moves
+  ``aria-current`` between the two steps of the form.
+-#}
+{% macro wizard_steps(current) -%}
+<ol class="flex flex-wrap gap-x-6 gap-y-2 text-sm" aria-label="Steps">
+  {% for name in ("System", "Login", "Test") %}
+  <li
+    class="group flex items-center gap-2 text-muted aria-[current=step]:font-semibold aria-[current=step]:text-base-content"
+    data-wizard-mark="{{ loop.index }}"
+    {% if loop.index == current %}aria-current="step"{% endif %}
+  >
+    <span class="flex size-6 items-center justify-center rounded-full border border-base-content/30 text-xs tabular-nums group-aria-[current=step]:border-primary group-aria-[current=step]:bg-primary group-aria-[current=step]:text-primary-content">{{ loop.index }}</span>
+    {{ name }}
+  </li>
+  {% endfor %}
+</ol>
+{%- endmacro %}

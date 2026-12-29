@@ -95,6 +95,12 @@ def _admin_only(name: str, path: str, detail: str, **more: Any) -> Check:
 CHECKS: Final[tuple[Check, ...]] = (
     # Row 1: the write pages and forms behind the target role check.
     _admin_only("1-target-create", "/ui/connectors/create", _TARGET_WRITE),
+    _admin_only(
+        "1-target-wizard",
+        "/ui/connectors/target-form/new",
+        _TARGET_WRITE,
+        machine="human_principal_required",
+    ),
     _admin_only("1-target-import", "/ui/connectors/import", _TARGET_WRITE),
     _admin_only("1-connector-ingest", "/ui/connectors/registry/ingest", _TARGET_WRITE),
     _admin_only("1-policy-overrides", "/ui/connectors/overrides", _TARGET_WRITE),
@@ -141,7 +147,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         form={},
     ),
     # Row 2: the Admin buttons of the read pages.
-    Check("2-targets", "/ui/connectors", 200, _NO_READER_PAGE, None, shows="Create target"),
+    Check("2-targets", "/ui/connectors", 200, _NO_READER_PAGE, None, shows="Add target"),
     Check(
         "2-connectors",
         "/ui/connectors/registry",

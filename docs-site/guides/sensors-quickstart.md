@@ -173,7 +173,7 @@ does not cover it.
 MEHO checks this for you. The check uses the version from the target's
 last probe, so it is always up to date:
 
-- **`meho sensor list`** and the **Sensors** page (`/ui/sensors`) show a
+- **`meho sensor list`** and the **Health & Sensors** page (`/ui/checks`) show a
   warning for each sensor whose connector does not fit its target. The
   warning names the connector that fits, when there is one:
 
@@ -286,7 +286,7 @@ with these rules:
   as *pending* in the member breakdown.
 - Zero members rolls up `unknown`; all-`skip` rolls up `skip`.
 
-The same view lives in the operator console at `/ui/checks` (list)
+The same view lives in the operator console at `/ui/checks` (all sensors and dashboards)
 and `/ui/checks/{dashboard_id}` (member breakdown). Dashboards have
 CLI, REST, and UI surfaces; sensors additionally have MCP tools
 (`meho_sensor_list` / `meho_sensor_create` / `meho_sensor_delete` /

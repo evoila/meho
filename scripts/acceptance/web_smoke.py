@@ -204,9 +204,9 @@ def visit(context: BrowserContext, console: str, path: str) -> Visit:
                 watch.problems.append("the page has no heading")
             tenant = page.locator("body").get_attribute("data-meho-tenant") or None
             menu = tuple(
-                page.locator('nav:is(.meho-nav, .meho-tabs) a[href^="/ui/"]').evaluate_all(
-                    "links => links.map(link => link.getAttribute('href'))"
-                )
+                page.locator(
+                    'nav:is(.meho-nav, .meho-tabs, .meho-views) a[href^="/ui/"]'
+                ).evaluate_all("links => links.map(link => link.getAttribute('href'))")
             )
     except BrowserTimeout:
         watch.problems.append(f"the page did not load in {OPEN_LIMIT_S:g} s")
@@ -337,7 +337,8 @@ def run(
 
         home = visit(context, console, HOME)
         wanted = (tenant or home.tenant or "").lower()
-        # The menu opens one page of each workspace. The others are its tabs, so
+        # The menu opens one page of each workspace. The others are its tabs
+        # and the views of a tab, so
         # the list grows while the pages are opened.
         paths, offered = [HOME], set[str]()
         for path in paths:

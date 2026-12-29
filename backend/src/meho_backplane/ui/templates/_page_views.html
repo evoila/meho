@@ -1,0 +1,18 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The views of one tab of a workspace: a row of links under the page header.
+  ``ui/navigation.py`` says which pages share a tab (``NavPage.views``).
+  Links to whole pages, so a ``nav`` and not a ``tablist``.
+-#}
+{% set _tab = workspace_of(active_surface).tab_of(active_surface) %}
+<nav class="meho-views tabs tabs-border" aria-label="{{ _tab.label }} views">
+  {% for view in _tab.all_views %}
+    <a
+      href="/ui/{{ view.href[4:] }}"
+      class="tab{% if view.key == active_surface %} tab-active{% endif %}"
+      {% if view.key == active_surface %}aria-current="page"{% endif %}
+    >{{ view.view_label or view.label }}</a>
+  {% endfor %}
+</nav>

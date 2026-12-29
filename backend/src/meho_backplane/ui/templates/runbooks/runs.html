@@ -68,62 +68,56 @@
   {% include "runbooks/_tabs.html" %}
 
   {# ---------- Filter bar ---------- #}
-  <div class="card bg-base-100 border-base-300 border shadow-sm">
-    <div class="card-body flex-row flex-wrap items-end gap-4 py-3">
-      <label class="form-control">
-        <div class="label">
-          <span class="label-text">State</span>
-        </div>
-        <select
-          name="status"
-          class="select select-bordered select-sm"
-          aria-label="Filter by run state"
+  <div class="flex flex-wrap items-end gap-3">
+    <label class="flex flex-col gap-1">
+      <span class="text-sm font-medium">State</span>
+      <select
+        name="status"
+        class="select select-sm w-40"
+        aria-label="Filter by run state"
+        hx-get="/ui/runbooks/runs"
+        hx-target="#runbook-runs-list"
+        hx-swap="outerHTML"
+        hx-trigger="change"
+        hx-include="[name='assignee']"
+        hx-push-url="true"
+      >
+        <option value="" {% if not status_filter %}selected{% endif %}>All</option>
+        <option value="in_progress" {% if status_filter == 'in_progress' %}selected{% endif %}>
+          In progress
+        </option>
+        <option value="completed" {% if status_filter == 'completed' %}selected{% endif %}>
+          Completed
+        </option>
+        <option value="abandoned" {% if status_filter == 'abandoned' %}selected{% endif %}>
+          Abandoned
+        </option>
+      </select>
+    </label>
+
+    {# Assignee filter -- TENANT_ADMIN only. An OPERATOR never sees it; the
+       service ignores a forged ``?assignee=`` for a non-admin anyway, so
+       this is purely the admin's "inspect a junior's runs" control. #}
+    {% if is_admin %}
+      <label class="flex flex-col gap-1 w-full max-w-xs">
+        <span class="text-sm font-medium">Assignee</span>
+        <input
+          type="search"
+          name="assignee"
+          value="{{ assignee_filter }}"
+          placeholder="operator subject&hellip;"
+          class="input input-sm w-full"
+          aria-label="Filter by assignee"
+          autocomplete="off"
           hx-get="/ui/runbooks/runs"
           hx-target="#runbook-runs-list"
           hx-swap="outerHTML"
-          hx-trigger="change"
-          hx-include="[name='assignee']"
+          hx-trigger="keyup changed delay:300ms"
+          hx-include="[name='status']"
           hx-push-url="true"
-        >
-          <option value="" {% if not status_filter %}selected{% endif %}>All</option>
-          <option value="in_progress" {% if status_filter == 'in_progress' %}selected{% endif %}>
-            In progress
-          </option>
-          <option value="completed" {% if status_filter == 'completed' %}selected{% endif %}>
-            Completed
-          </option>
-          <option value="abandoned" {% if status_filter == 'abandoned' %}selected{% endif %}>
-            Abandoned
-          </option>
-        </select>
+        />
       </label>
-
-      {# Assignee filter -- TENANT_ADMIN only. An OPERATOR never sees it; the
-         service ignores a forged ``?assignee=`` for a non-admin anyway, so
-         this is purely the admin's "inspect a junior's runs" control. #}
-      {% if is_admin %}
-        <label class="form-control w-full max-w-xs">
-          <div class="label">
-            <span class="label-text">Assignee</span>
-          </div>
-          <input
-            type="search"
-            name="assignee"
-            value="{{ assignee_filter }}"
-            placeholder="operator subject&hellip;"
-            class="input input-bordered input-sm w-full"
-            aria-label="Filter by assignee"
-            autocomplete="off"
-            hx-get="/ui/runbooks/runs"
-            hx-target="#runbook-runs-list"
-            hx-swap="outerHTML"
-            hx-trigger="keyup changed delay:300ms"
-            hx-include="[name='status']"
-            hx-push-url="true"
-          />
-        </label>
-      {% endif %}
-    </div>
+    {% endif %}
   </div>
 
   {# ---------- Runs list area ---------- #}

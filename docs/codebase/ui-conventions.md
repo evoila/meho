@@ -294,6 +294,9 @@ lets the person search for the record. Turn it on for a text field:
 | `connectors` | connectors with such an operation | the connector id |
 | `agents` | agent definitions, also those that are off | the name, or with `writes="id"` the id |
 | `principals` | agent principals that are not revoked | the client id, `agent:<name>` |
+| `sensors` | the sensors of the tenant | the name, or with `writes="id"` the id |
+| `dashboards` | the check dashboards of the tenant | the name, or with `writes="id"` the id |
+| `timezones` | the time zones that the server knows, with the offset of now | the name, for example `Europe/Vienna` |
 
 - **The server still decides.** The field stays a text field: a pattern, `*` or a
   pasted id is sent as typed. Check it on the server as before.

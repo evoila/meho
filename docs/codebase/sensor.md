@@ -293,7 +293,7 @@ inside `structlog.contextvars.bound_contextvars`, so it does not leave a
 
 Surfaces: the `connector_fit` field on REST and MCP, the `CONNECTOR` and
 `TARGET` columns plus a warning line in `meho sensor list`, and the
-`Target` column plus a warning under the operation on `/ui/sensors`.
+`Target` column plus a warning under the operation on `/ui/checks`.
 
 ### The rule runs over the full result (#4117)
 
@@ -425,7 +425,7 @@ error. So does the dispatcher when the repeat after a fresh sign-in gets the
 "session ended" answer once more. The last noted call wins. The caller's result and the audit row stay
 as they are.
 
-The dashboard page (`/ui/checks/<id>`) and the check list (`/ui/sensors`)
+The dashboard page (`/ui/checks/<id>`) and the sensor list (`/ui/checks`)
 show one line under the state, for example `Call failed: HTTP 404` or
 `Call failed with no answer, at: connect`.
 

@@ -2,26 +2,31 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Live cron-validation + next-fire preview fragment (Task #1826). Rendered
-  by ``POST /ui/scheduler/validate-cron`` and swapped into
-  ``#scheduler-cron-preview`` on each debounced keystroke in the create
-  modal's cron <input>.
-
-  Three states:
-    * empty expression -> a neutral hint (the operator is still typing).
-    * invalid expression / bad timezone -> the typed error so the operator
-      fixes it before submit.
-    * valid -> a success line with the computed ``next_fire_at`` (UTC, the
-      column's storage tz) so the operator confirms the schedule fires when
-      they expect.
+  The preview of the schedule builder: the answer of
+  ``POST /ui/scheduler/validate-cron``, swapped into ``#scheduler-cron-preview``.
+  Nothing typed yet: a hint. A mistake: one sentence. Else the schedule in words,
+  its cron expression and the next runs, in the time zone of the schedule and in UTC.
 -#}
-{% if not cron_expr %}
-  <span class="text-subtle">Enter a 5-field cron expression to preview the next fire.</span>
-{% elif error %}
-  <span class="text-error" data-cron-valid="false">{{ error }}</span>
-{% elif valid %}
-  <span class="text-success" data-cron-valid="true">
-    Valid — next fire
-    {% if next_fire_at %}<span class="font-mono">{{ next_fire_at.isoformat() }}</span>{% endif %}
-  </span>
+{% if error %}
+  <p class="text-sm text-error" data-cron-valid="false">{{ error }}</p>
+{% elif not cron_expr %}
+  <p class="text-sm text-subtle">Enter 5 fields: minute, hour, day of the month, month, day of the week.</p>
+{% else %}
+  <div class="space-y-2" data-cron-valid="true">
+    <p class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <span class="text-sm font-semibold">{{ words or "Custom schedule" }}</span>
+      <code class="font-mono text-xs text-subtle">{{ cron_expr }}</code>
+    </p>
+    <ol class="space-y-1 text-sm tabular-nums" aria-label="Next runs">
+      {% for run in runs %}
+        <li class="flex flex-wrap gap-x-3">
+          <time datetime="{{ run | utc_iso }}">{{ run.strftime("%a %Y-%m-%d %H:%M") }} {{ timezone }}</time>
+          {% if timezone != "UTC" %}<span class="text-subtle">{{ run | format_utc }}</span>{% endif %}
+        </li>
+      {% endfor %}
+    </ol>
+    {% if skips_months %}
+      <p class="text-xs text-muted">A month without this day has no run.</p>
+    {% endif %}
+  </div>
 {% endif %}

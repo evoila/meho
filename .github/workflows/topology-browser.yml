@@ -8,7 +8,8 @@
 # (scripts/acceptance/web-smoke.sh).
 #
 # scripts/browser-tests.sh does the work, here and on a developer's
-# computer. See "Browser tests" in docs/codebase/ui.md.
+# computer. Two jobs run at the same time, each with one half of the test
+# files. See "Browser tests" in docs/codebase/ui.md.
 #
 # Runs on a pull request that changes the console, the topology code, the
 # approval rules or the tests themselves. Not a required check. Runner: GitHub-hosted
@@ -48,9 +49,14 @@ concurrency:
 
 jobs:
   browser:
-    name: Topology page in a real browser
+    name: Topology page in a real browser (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    strategy:
+      # A failure in one half must not hide the result of the other half.
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -65,4 +71,4 @@ jobs:
         uses: ./.github/actions/stage-tailwind
 
       - name: Run the browser tests
-        run: ./scripts/browser-tests.sh
+        run: ./scripts/browser-tests.sh --shard ${{ matrix.shard }}

@@ -33,6 +33,7 @@ from fastapi.testclient import TestClient
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.checks import health
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import CheckDashboard, CheckDashboardSensor, Sensor, Tenant
 from meho_backplane.settings import get_settings
@@ -439,6 +440,64 @@ def test_the_page_says_when_there_are_more_dashboards(tenants: None) -> None:
     assert "Show all 11" in some
     assert everything.count("data-dashboard-id") == 11
     assert "Show all" not in everything
+
+
+# --- more than one answer can hold --------------------------------------------
+
+
+def test_too_many_sensors_give_a_warning_and_the_worst_ones(
+    tenants: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(health, "_MAX_SENSORS", 3)
+    first = _seed_sensor(tenant_id=_TENANT_A, name="a-ok")
+    _seed_sensor(tenant_id=_TENANT_A, name="b-ok")
+    _seed_sensor(tenant_id=_TENANT_A, name="y-bad", last_state="critical")
+    _seed_sensor(tenant_id=_TENANT_B, name="cobalt-disk", last_state="critical")
+    exact = _page()
+    assert "more sensors than this page reads" not in exact  # the cap itself is fine
+    assert _names(exact) == ["y-bad", "a-ok", "b-ok"]
+
+    _seed_sensor(tenant_id=_TENANT_A, name="a-paused", last_state="critical", status="paused")
+    _seed_sensor(tenant_id=_TENANT_A, name="z-warm", last_state="degraded")
+    for headers in ({}, _HTMX):
+        html = _page(headers=headers)
+        assert "more sensors than this page reads" in html
+        assert "are for 3 of them" in html
+        assert _names(html) == ["y-bad", "z-warm", "a-ok"]
+        assert "of 3, 3 read</span>" in html
+    # A part of the states of a dashboard would look like all of them.
+    _seed_dashboard(_TENANT_A, "board", first)
+    html = _page()
+    assert "1 sensor</span>" in re.sub(r"\s+</span>", "</span>", html)
+    assert "1 sensor:" not in html
+    # "No match" is not the whole truth when a Sensor was not read.
+    assert "one of the others can still match" in _page("/ui/checks?q=b-ok")
+    assert "more sensors than" not in _page(tenant_id=_TENANT_B)
+
+
+def test_too_many_dashboards_give_a_warning_and_the_newest_ones(
+    tenants: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(health, "_MAX_DASHBOARDS", 7)
+    sensor = _seed_sensor(tenant_id=_TENANT_A, name="vm-count")
+    for number in range(7):
+        _seed_dashboard(_TENANT_A, f"board-{number}", sensor)
+    _seed_dashboard(_TENANT_B, "cobalt-board")
+    exact = _page("/ui/checks?dashboards=all")
+    assert "more dashboards than this page reads" not in exact
+    assert "Show all 7" in _page()
+
+    _seed_dashboard(_TENANT_A, "board-7", sensor)
+    monkeypatch.setattr(health, "_MAX_PLACES", 7)
+    html = _page("/ui/checks?dashboards=all")
+    assert "It has the newest 7." in html
+    assert html.count("data-dashboard-id") == 7
+    assert "board-0" not in html
+    assert html.count("1 sensor: 1 ok") == 7  # no dashboard on the page lost its Sensor
+    some = _page()
+    assert "Show 7</a>" in some
+    assert "Show all" not in some
+    assert "more dashboards than" not in _page(tenant_id=_TENANT_B)
 
 
 # --- refresh, history and the old address -------------------------------------

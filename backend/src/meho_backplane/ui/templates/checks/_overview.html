@@ -6,7 +6,7 @@
   the worst first. A tile filters the Sensors; a second click takes the filter away.
   With ``fragment`` it is swapped out of band into the open page.
 -#}
-{% from "_ui_kit.html" import empty_state, timestamp %}
+{% from "_ui_kit.html" import empty_state, notice, timestamp %}
 <div id="health-overview" class="space-y-6" {% if fragment %}hx-swap-oob="true"{% endif %}>
   <section class="space-y-2.5" aria-labelledby="health-now-title">
     <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -29,15 +29,21 @@
         </a>
       {% endfor %}
     </div>
+    {% if sensors_truncated %}
+      {{ notice("There are more sensors than this page reads. The numbers, the filters and the list are for " ~ sensors_read ~ " of them, the worst last answers first. Use the API or the CLI to read all of them.", tone="warning") }}
+    {% endif %}
   </section>
 
   <section class="space-y-2.5" aria-labelledby="health-dashboards-title">
     <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
       <h2 id="health-dashboards-title" class="meho-overline">Dashboards</h2>
       {% if dashboards | length < dashboard_total %}
-        <a href="{{ all_dashboards_url }}" class="link link-hover text-sm">Show all {{ dashboard_total }}</a>
+        <a href="{{ all_dashboards_url }}" class="link link-hover text-sm">Show {{ "all " if not dashboards_truncated }}{{ dashboard_total }}</a>
       {% endif %}
     </div>
+    {% if dashboards_truncated %}
+      {{ notice("There are more dashboards than this page reads. It has the newest " ~ dashboard_total ~ ". Use the API or the CLI to read all of them.", tone="warning") }}
+    {% endif %}
     {% if dashboards %}
       <ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {% for item in dashboards %}
@@ -55,7 +61,7 @@
                 <span class="line-clamp-2 wrap-anywhere text-sm text-muted">{{ item.description }}</span>
               {% endif %}
               <span class="mt-auto text-xs text-subtle">
-                {{ item.member_count }} sensor{{ "" if item.member_count == 1 else "s" }}{% if item.sensors %}: {% for state, count in item.sensors %}{{ count }} {{ state }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+                {{ item.member_count }} sensor{{ "" if item.member_count == 1 else "s" }}{% if item.sensors and not sensors_truncated %}: {% for state, count in item.sensors %}{{ count }} {{ state }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
               </span>
             </a>
           </li>

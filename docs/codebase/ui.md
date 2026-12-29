@@ -1273,6 +1273,8 @@ sensor, also one on no dashboard. The worst comes first.
   or on none). A value that nobody knows does not filter. The counts at the top
   are of all sensors, so a filter hides no trouble.
 - **Size.** 50 sensors on a page. Six dashboards, then a link to all of them.
+  One answer reads at most 2,000 sensors (the worst last answers first) and the
+  200 newest dashboards. With more, the page shows a warning.
 - **Refresh.** Every 30 seconds htmx gets the list, and the part above the
   filters out of band. The filter form is in neither, so nobody loses what they
   type.

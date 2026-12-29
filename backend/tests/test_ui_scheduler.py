@@ -449,6 +449,23 @@ def test_list_htmx_request_returns_fragment_not_full_page() -> None:
     assert "<!doctype html>" not in response.text.lower()
 
 
+def test_list_going_back_gets_the_whole_page() -> None:
+    """htmx without its own copy of the page asks for all of it, not for the rows."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock, _ = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    try:
+        back = client.get(
+            "/ui/scheduler",
+            headers={"HX-Request": "true", "HX-History-Restore-Request": "true"},
+        )
+    finally:
+        mock.stop()
+    assert back.status_code == 200, back.text
+    assert "<!doctype html>" in back.text.lower()
+
+
 def test_list_invalid_kind_filter_is_422() -> None:
     """An out-of-enum ``kind`` query value is rejected at the boundary."""
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -1126,6 +1143,8 @@ def test_cancel_modal_renders_terminal_confirm() -> None:
     assert 'id="scheduler-cancel-modal"' in body
     assert "permanent" in body.lower()
     assert "never fire again" in body.lower()
+    assert "data-close-dialog" in body
+    assert "onclick" not in body
 
 
 def test_cancel_submit_cancels_trigger_and_redirects() -> None:
@@ -1388,6 +1407,102 @@ def test_after_a_mistake_the_form_still_has_what_the_person_typed() -> None:
         ("in_flight_policy", "resume"),
         ("start_on", "dashboard"),
     }
+
+
+_EVENT = {"kind": "event", "start_on": "custom"}
+_DAILY = {"repeat": "days", "at": "09:00"}
+_NOT_STORABLE = "has a character that MEHO cannot store"
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"prompt": "a\x00b"}, f"The prompt {_NOT_STORABLE}"),
+        ({"inputs": r'{"site": "a\u0000b"}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": r'{"a\u0000b": 1}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": r'{"a": [1, {"b": ["\u0000"]}]}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": r'{"a": "\ud800"}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": '{"a": "b\x00"}'}, "More inputs must be valid JSON"),
+        ({"inputs": '{"a": NaN}'}, "More inputs has a number that is not a real number"),
+        ({"inputs": '{"a": [-1e999]}'}, "More inputs has a number that is not a real number"),
+        ({"inputs": '{"a": ' + "9" * 5000 + "}"}, "More inputs must be valid JSON"),
+        ({"inputs": '{"a": ' + "[" * 40 + "]" * 40 + "}"}, "More inputs has more than 32 levels"),
+        ({"inputs": '{"a": ' + "[" * 8000 + "]" * 8000 + "}"}, "More inputs"),
+        ({"inputs": '{"site": "north"'}, "More inputs must be valid JSON"),
+        ({"inputs": '["north"]'}, "More inputs must be a JSON object"),
+        ({"inputs": "null"}, "More inputs must be a JSON object"),
+        ({"inputs": '{"prompt": "Another one."}'}, "The prompt is there twice"),
+        ({"prompt": " ", "inputs": '{"prompt": " "}'}, "non-empty user prompt"),
+        ({"prompt": "", "inputs": "{}"}, "non-empty user prompt"),
+        (_EVENT | {"event_filter": r'{"type": "a\u0000"}'}, f"event_filter {_NOT_STORABLE}"),
+        (_EVENT | {"event_filter": r'{"\u0000": "a"}'}, f"event_filter {_NOT_STORABLE}"),
+        (_EVENT | {"event_filter": "[]"}, "event_filter must be a JSON object"),
+        ({"work_ref": "CHG\x001"}, "control or invisible characters"),
+        ({"timezone": "UTC\x00"}, "does not know this time zone"),
+        ({"agent_definition_id": "\x00"}, "Pick an agent from the list."),
+    ],
+)
+def test_text_that_cannot_be_stored_gives_the_form_back(
+    fields: dict[str, Any], message: str
+) -> None:
+    """PostgreSQL has no NUL in JSONB, so without the check the save is a 500."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    answer = _create(**_DAILY | fields)
+    assert answer.status_code == 200, answer.text
+    assert 'id="scheduler-create-modal"' in answer.text
+    alert = re.search(r'role="alert".*?<p>(.*?)</p>', answer.text, re.S)
+    assert alert is not None
+    assert message in alert[1]
+    assert _stored() == []
+
+
+@pytest.mark.parametrize(
+    ("prompt", "inputs", "stored"),
+    [
+        (" Check it. ", "", {"prompt": "Check it."}),
+        ("Check it.", " {} ", {"prompt": "Check it."}),
+        ("Check it.", '{"site": "north"}', {"prompt": "Check it.", "site": "north"}),
+        (
+            "",
+            '{"prompt": "From JSON.", "n": [1.5, null]}',
+            {"prompt": "From JSON.", "n": [1.5, None]},
+        ),
+        ("Zeile 1\nZeile 2 \U0001f600", "", {"prompt": "Zeile 1\nZeile 2 \U0001f600"}),
+        ("a", r'{"emoji": "\ud83d\ude00"}', {"prompt": "a", "emoji": "\U0001f600"}),
+    ],
+)
+def test_the_prompt_and_more_inputs_are_saved_together(
+    prompt: str, inputs: str, stored: dict[str, Any]
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    answer = _create(**_DAILY, prompt=prompt, inputs=inputs)
+    assert answer.status_code == 204, answer.text
+    [trigger] = _stored()
+    assert trigger.inputs == stored
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"weekday": ["1", "2" * 17]},
+        {"weekday": ["1"] * 17},
+        {"work_ref": "x" * 257},
+        {"prompt": "x" * 16385},
+        {"inputs": "x" * 16385},
+        {"event_filter": "x" * 16385},
+        {"at": "0" * 17},
+        {"cron_expr": "*" * 129},
+        {"timezone": "x" * 65},
+        {"agent_definition_id": "x" * 257},
+    ],
+)
+def test_a_field_that_is_too_long_is_refused(fields: dict[str, Any]) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    assert _create(**_WEEKLY | fields).status_code == 422
+    assert _stored() == []
 
 
 @pytest.mark.parametrize("kind", ["sensor", "dashboard"])

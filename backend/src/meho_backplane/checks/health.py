@@ -8,7 +8,9 @@ the state that its dashboards use (:func:`~meho_backplane.checks.rollup.evaluate
 a Sensor that is late, or that never ran, is ``unknown``, also when its last answer
 was ``ok``. So an old good answer never looks like a good one of now.
 
-Reads only. Each query starts with the tenant.
+Reads only. Each query starts with the tenant and has a cap, because the page asks
+again with every pause while a person types. An answer that hit a cap says so
+(``dashboards_truncated``, ``sensors_truncated``); the page then shows a warning.
 """
 
 from __future__ import annotations
@@ -29,7 +31,12 @@ from meho_backplane.checks.dashboard_service import CheckDashboardAdminService
 from meho_backplane.checks.rollup import MemberState, evaluate_member
 from meho_backplane.checks.schemas import SensorRead
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import CheckDashboard, CheckDashboardSensor, Sensor
+from meho_backplane.db.models import (
+    CheckDashboard,
+    CheckDashboardSensor,
+    Sensor,
+    SensorStatus,
+)
 
 __all__ = [
     "WORST_FIRST",
@@ -43,8 +50,13 @@ __all__ = [
 
 #: What needs a person first.
 WORST_FIRST: Final[tuple[CheckState, ...]] = ("critical", "degraded", "unknown", "skip", "ok")
-#: Dashboards per query; the page reads all of them.
-_BATCH: Final = 200
+#: The most dashboards in one answer: the newest ones.
+_MAX_DASHBOARDS: Final = 200
+#: The most Sensors in one answer: those with the worst last answer.
+_MAX_SENSORS: Final = 2_000
+#: The most places of Sensors on dashboards. A dashboard has at most 200 Sensors, so
+#: only a tenant with more than ``_MAX_DASHBOARDS`` dashboards can have more.
+_MAX_PLACES: Final = 200 * _MAX_DASHBOARDS
 
 
 @dataclass(frozen=True)
@@ -71,11 +83,14 @@ class DashboardHealth:
 
 @dataclass(frozen=True)
 class Health:
-    """Everything, the worst first and then by name."""
+    """What was read, the worst first and then by name."""
 
     dashboards: list[DashboardHealth]
     sensors: list[SensorHealth]
     counts: Counter[CheckState] = field(default_factory=Counter)
+    #: The tenant has more than was read, so a count can be too low.
+    dashboards_truncated: bool = False
+    sensors_truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,18 +117,29 @@ def _worst_first(state: CheckState, name: str) -> tuple[int, str]:
     return WORST_FIRST.index(state), name.casefold()
 
 
-async def _read_dashboards(tenant_id: uuid.UUID, now: datetime) -> list[DashboardRead]:
-    service, found = CheckDashboardAdminService(), list[DashboardRead]()
-    while True:
-        batch = await service.list_(tenant_id, limit=_BATCH, offset=len(found), now=now)
-        found.extend(batch)
-        if len(batch) < _BATCH:
-            return found
+def _worst_answer_first() -> tuple[sa.ColumnElement[int], ...]:
+    """Active Sensors by their last answer, then the paused ones.
+
+    With more Sensors than the cap, the paused ones are left out first, and then the
+    ones with a good last answer.
+    """
+    return (
+        sa.case((Sensor.status == SensorStatus.ACTIVE.value, 0), else_=1),
+        sa.case(
+            {state: rank for rank, state in enumerate(WORST_FIRST)},
+            value=Sensor.last_state,
+            else_=0,
+        ),
+    )
 
 
 async def read_health(tenant_id: uuid.UUID, now: datetime) -> Health:
-    """All dashboards and Sensors of *tenant_id* with their states of *now*."""
-    dashboards = await _read_dashboards(tenant_id, now)
+    """The dashboards and Sensors of *tenant_id* with their states of *now*."""
+    dashboards = list(
+        await CheckDashboardAdminService().list_(tenant_id, limit=_MAX_DASHBOARDS + 1, now=now)
+    )
+    dashboards_truncated = len(dashboards) > _MAX_DASHBOARDS
+    del dashboards[_MAX_DASHBOARDS:]
     row = Sensor
     async with get_sessionmaker()() as session:
         sensors = (
@@ -131,17 +157,23 @@ async def read_health(tenant_id: uuid.UUID, now: datetime) -> Health:
                     row.last_evaluated_at,
                     row.next_fire_at,
                     row.state_since,
-                ).where(row.tenant_id == tenant_id)
+                )
+                .where(row.tenant_id == tenant_id)
+                .order_by(*_worst_answer_first(), row.name, row.id)
+                .limit(_MAX_SENSORS + 1)
             )
         ).all()
-        members = await session.execute(
+        # The newest dashboards first, like the list above: a cap never takes the
+        # Sensors of a dashboard that the page shows.
+        places = await session.execute(
             sa.select(CheckDashboardSensor.sensor_id, CheckDashboard.id, CheckDashboard.name)
             .join(CheckDashboard, CheckDashboard.id == CheckDashboardSensor.dashboard_id)
             .where(CheckDashboard.tenant_id == tenant_id)
-            .order_by(CheckDashboard.name, CheckDashboard.id)
+            .order_by(CheckDashboard.created_at.desc(), CheckDashboard.id)
+            .limit(_MAX_PLACES)
         )
         on: dict[uuid.UUID, list[tuple[uuid.UUID, str]]] = {}
-        for sensor_id, dashboard_id, name in members:
+        for sensor_id, dashboard_id, name in places:
             on.setdefault(sensor_id, []).append((dashboard_id, name))
 
     listed = [
@@ -163,9 +195,9 @@ async def read_health(tenant_id: uuid.UUID, now: datetime) -> Health:
             ).raw_state,
             status=s.status,
             cadence_kind=s.cadence_kind,
-            dashboards=tuple(on.get(s.id, ())),
+            dashboards=tuple(sorted(on.get(s.id, ()), key=lambda d: (d[1], d[0]))),
         )
-        for s in sensors
+        for s in sensors[:_MAX_SENSORS]
     ]
     listed.sort(key=lambda s: (_worst_first(s.state, s.name), s.id))
     states: dict[uuid.UUID, Counter[CheckState]] = {}
@@ -177,6 +209,8 @@ async def read_health(tenant_id: uuid.UUID, now: datetime) -> Health:
         dashboards=[DashboardHealth(d, states.get(d.id, Counter())) for d in dashboards],
         sensors=listed,
         counts=Counter(s.state for s in listed),
+        dashboards_truncated=dashboards_truncated,
+        sensors_truncated=len(sensors) > _MAX_SENSORS,
     )
 
 

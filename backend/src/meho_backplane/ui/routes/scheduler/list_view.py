@@ -53,6 +53,7 @@ from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 from meho_backplane.scheduler.service import SchedulerAdminService
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.htmx import wants_fragment
 from meho_backplane.ui.query_filters import EMPTY_STR_TO_NONE
 from meho_backplane.ui.routes.scheduler.operator import (
     OperatorRoleProbe,
@@ -83,17 +84,6 @@ _MAX_OFFSET: Final = 10_000
 #: in default argument positions), matching the connectors / memory routes.
 _require_operator_dep = Depends(require_ui_operator)
 _role_probe_dep = Depends(resolve_role_probe)
-
-
-def _is_htmx_request(request: Request) -> bool:
-    """Return ``True`` when HTMX issued the request (``HX-Request: true``).
-
-    HTMX 2 sets ``HX-Request: true`` on every fetch its directives drive
-    (https://htmx.org/reference/#request_headers). The handler branches on
-    this header to decide between the full page (browser nav) and the
-    table-rows fragment (filter swap). Case-insensitive per the HTTP spec.
-    """
-    return request.headers.get("hx-request", "").lower() == "true"
 
 
 async def _rows(
@@ -188,7 +178,7 @@ async def _render(
         "is_tenant_admin": is_tenant_admin,
     }
     template_name = (
-        "scheduler/_table_rows.html" if _is_htmx_request(request) else "scheduler/list.html"
+        "scheduler/_table_rows.html" if wants_fragment(request) else "scheduler/list.html"
     )
     response = get_templates().TemplateResponse(request, template_name, context)
     if work_ref_error is not None:

@@ -23,33 +23,18 @@
   CSRF: the form carries its own ``hx-headers`` echo of the token; the
   route re-mints + re-sets the ``meho_csrf`` cookie on render (#1693).
 -#}
-<dialog id="scheduler-cancel-modal" class="modal">
-  <div class="modal-box max-w-lg">
-    <h3 class="font-semibold text-lg text-error" id="scheduler-cancel-modal-title">
-      Cancel scheduled trigger?
-    </h3>
+{% from "_components.html" import button %}
+{% from "_ui_kit.html" import notice %}
+<dialog id="scheduler-cancel-modal" class="modal" aria-labelledby="scheduler-cancel-modal-title">
+  <div class="modal-box max-w-lg space-y-4">
+    <h3 class="text-lg font-semibold" id="scheduler-cancel-modal-title">Cancel this trigger?</h3>
 
-    {% if error_message %}
-      <div role="alert" class="alert alert-error text-sm mt-2">
-        <span>{{ error_message }}</span>
-      </div>
-    {% endif %}
+    {% if error_message %}{{ notice(error_message, tone="error") }}{% endif %}
 
-    <div class="py-2 space-y-2 text-sm">
-      <p>
-        You are about to cancel this trigger:
-      </p>
-      <p class="font-mono text-xs bg-base-200 rounded p-2">
-        {{ schedule_words }} &middot; currently <strong>{{ status }}</strong>
-      </p>
-      <div role="alert" class="alert alert-warning text-xs">
-        <span>
-          <strong>This is permanent.</strong> Cancelling is terminal — there
-          is no un-cancel. The row is kept for audit, but the schedule will
-          never fire again.
-        </span>
-      </div>
-    </div>
+    <p class="wrap-anywhere rounded-field bg-base-200 p-3 text-sm">
+      {{ schedule_words }} &middot; now <strong>{{ status }}</strong>
+    </p>
+    {{ notice("The trigger will never fire again, and nobody can turn it back on. It stays in the list for the audit.", tone="warning", title="This is permanent.") }}
 
     <form
       id="scheduler-cancel-form"
@@ -62,14 +47,7 @@
       aria-labelledby="scheduler-cancel-modal-title"
     >
       <div class="modal-action">
-        <button
-          type="button"
-          class="btn btn-sm btn-ghost"
-          data-action="cancel-cancel"
-          onclick="document.getElementById('scheduler-cancel-modal').close()"
-        >
-          Keep trigger
-        </button>
+        {{ button("Keep trigger", variant="quiet", extra={"data-close-dialog": "", "data-action": "cancel-cancel"}) }}
         <button type="submit" class="btn btn-sm btn-error" data-action="cancel-submit">
           Cancel permanently
         </button>

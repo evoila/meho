@@ -181,7 +181,7 @@
           <div class="space-y-4 px-4 pb-4">
             <label class="flex flex-col gap-1">
               <span class="text-sm font-medium">Change ticket</span>
-              <input type="text" name="work_ref" value="{{ form.work_ref }}" placeholder="gh:example/ops#123" class="input input-sm w-full font-mono" />
+              <input type="text" name="work_ref" value="{{ form.work_ref }}" maxlength="256" placeholder="gh:example/ops#123" class="input input-sm w-full font-mono" />
               <span class="text-xs text-subtle">Every run of this trigger carries it.</span>
             </label>
             <label class="flex flex-col gap-1">

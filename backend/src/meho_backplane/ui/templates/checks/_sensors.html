@@ -75,13 +75,13 @@
       </table>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
-      <span class="text-muted">Showing {{ first }}–{{ first + rows | length - 1 }} of {{ found }}{% if found < total %}, {{ total }} in all{% endif %}</span>
+      <span class="text-muted">Showing {{ first }}–{{ first + rows | length - 1 }} of {{ found }}{% if sensors_truncated %}, {{ total }} read{% elif found < total %}, {{ total }} in all{% endif %}</span>
       {% if pages > 1 %}{{ pager(page, pages, page_url, label="Sensor pages") }}{% endif %}
     </div>
   {% else %}
     <div class="rounded-box border border-base-content/10 bg-base-100">
       {% if total %}
-        {{ empty_state("No sensor matches", body="Change the filters to see more.") }}
+        {{ empty_state("No sensor matches", body="Not all sensors were read, so one of the others can still match." if sensors_truncated else "Change the filters to see more.") }}
       {% else %}
         {% set create %}<code class="font-mono text-sm">meho sensor create &lt;name&gt;</code>{% endset %}
         {{ empty_state("No sensor yet", body="A sensor runs a read again and again and checks the answer.", action=create) }}

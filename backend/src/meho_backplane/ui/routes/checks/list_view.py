@@ -40,6 +40,7 @@ from meho_backplane.checks.health import (
 )
 from meho_backplane.checks.schemas import SensorCadenceFilter, SensorStatusFilter
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.htmx import wants_fragment
 from meho_backplane.ui.routes.checks.views import project_sensor_to_row, state_badge_class
 from meho_backplane.ui.templating import get_templates
 
@@ -73,15 +74,6 @@ _require_operator_dep = Depends(require_ui_operator)
 def _url(params: dict[str, str], **changed: str) -> str:
     query = urlencode({k: v for k, v in (params | changed).items() if v})
     return f"/ui/checks?{query}" if query else "/ui/checks"
-
-
-def _is_fragment(request: Request) -> bool:
-    """htmx asks for the lists only. For a page of the browser history it wants all."""
-    headers = request.headers
-    return (
-        headers.get("hx-request", "").lower() == "true"
-        and headers.get("hx-history-restore-request", "").lower() != "true"
-    )
 
 
 async def _context(
@@ -132,6 +124,9 @@ async def _context(
             for item in dashboards
         ],
         "dashboard_total": len(health.dashboards),
+        "dashboards_truncated": health.dashboards_truncated,
+        "sensors_truncated": health.sensors_truncated,
+        "sensors_read": len(health.sensors),
         "all_dashboards_url": _url(params, dashboards="all"),
         "rows": [
             project_sensor_to_row(full[sensor.id])
@@ -182,7 +177,7 @@ def build_list_router() -> APIRouter:
             **{name: value if value in _ALLOWED[name] else "" for name, value in raw.items()},
             "dashboards": "all" if dashboards == "all" else "",
         }
-        fragment = _is_fragment(request)
+        fragment = wants_fragment(request)
         context = await _context(session_ctx, params, page) | {"fragment": fragment}
         template = "checks/_lists.html" if fragment else "checks/list.html"
         return get_templates().TemplateResponse(request, template, context)

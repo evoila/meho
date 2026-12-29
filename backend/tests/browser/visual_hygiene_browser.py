@@ -33,6 +33,7 @@ from playwright.sync_api import Browser, expect, sync_playwright
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.checks import health
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalChatopsChannel,
@@ -888,4 +889,38 @@ def test_schedule_builder_visual_hygiene(
             assert_layout_clean(
                 page, surface=f"create mistake ({theme}, {vp_name})", root="dialog[open]"
             )
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_automation_warnings_visual_hygiene(
+    automation_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+    theme: str,
+) -> None:
+    """The health page of a tenant with too many rows, and the dialog that cancels a trigger."""
+    monkeypatch.setattr(health, "_MAX_SENSORS", 12)
+    monkeypatch.setattr(health, "_MAX_DASHBOARDS", 3)
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            _open_at_viewport(console, "/ui/checks", width, height)
+            expect(page.get_by_text("more sensors than this page reads")).to_be_visible()
+            expect(page.get_by_text("more dashboards than this page reads")).to_be_visible()
+            capture_snapshot(page, f"automation_health_truncated_{theme}_{vp_name}")
+            assert_layout_clean(page, surface=f"health truncated ({theme}, {vp_name})")
+
+            _open_at_viewport(console, "/ui/scheduler", width, height)
+            page.get_by_role("button", name="Cancel").first.click()
+            dialog = page.get_by_role("dialog")
+            expect(dialog.get_by_text("This is permanent.")).to_be_visible()
+            capture_snapshot(page, f"automation_cancel_{theme}_{vp_name}")
+            assert_layout_clean(
+                page, surface=f"cancel trigger ({theme}, {vp_name})", root="dialog[open]"
+            )
+            dialog.get_by_role("button", name="Keep trigger").click()
+            expect(dialog).to_be_hidden()
         console.assert_clean()

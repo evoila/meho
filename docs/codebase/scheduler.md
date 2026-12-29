@@ -763,7 +763,9 @@ Surface map:
   /ui/scheduler/validate-cron` uses the same code and answers each change with
   the schedule in words and the next three runs, so the preview is what MEHO
   stores. Agent, sensor, dashboard and time zone are search fields.
-  After a mistake the form keeps what the person typed.
+  After a mistake the form keeps what the person typed. Text that PostgreSQL
+  cannot keep in `JSONB` (a NUL character, half of a surrogate pair, `NaN`) is
+  such a mistake too.
 * "Once" takes a time in the time zone of the browser.
   `static/src/app/scheduler-create.js` sends the same moment in UTC. Without
   it the server refuses the form.

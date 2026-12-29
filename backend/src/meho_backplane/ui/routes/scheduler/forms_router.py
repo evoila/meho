@@ -35,6 +35,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
+from pydantic import Field
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
@@ -46,6 +47,7 @@ from meho_backplane.ui.routes.scheduler.create import (
     validate_cron,
 )
 from meho_backplane.ui.routes.scheduler.operator import resolve_human_admin_or_403
+from meho_backplane.work_ref import WORK_REF_MAX_CHARS
 
 __all__ = ["build_forms_router"]
 
@@ -75,7 +77,10 @@ def _cadence_fields(
     every_hours: Annotated[str, Form(max_length=_SHORT_MAX)] = "",
     minute: Annotated[str, Form(max_length=_SHORT_MAX)] = "",
     at: Annotated[str, Form(max_length=_SHORT_MAX)] = "",
-    weekday: Annotated[list[str] | None, Form(max_length=_SHORT_MAX)] = None,
+    # At most 16 days, and each of them is a short text.
+    weekday: Annotated[
+        list[Annotated[str, Field(max_length=_SHORT_MAX)]] | None, Form(max_length=_SHORT_MAX)
+    ] = None,
     month_day: Annotated[str, Form(max_length=_SHORT_MAX)] = "",
     cron_expr: Annotated[str, Form(max_length=_CRON_MAX)] = "",
     timezone: Annotated[str, Form(max_length=_TIMEZONE_MAX)] = "UTC",
@@ -137,7 +142,7 @@ async def _create_submit_handler(
     prompt: str = Form(default="", max_length=_JSON_MAX),
     inputs: str = Form(default="", max_length=_JSON_MAX),
     in_flight_policy: str = Form(default="fail_into_audit", max_length=64),
-    work_ref: str = Form(default=""),
+    work_ref: str = Form(default="", max_length=WORK_REF_MAX_CHARS),
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:

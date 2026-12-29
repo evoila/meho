@@ -23,6 +23,7 @@ All three need a person with ``tenant_admin``; the routes check that.
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -73,6 +74,8 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
+#: Levels of a JSON field. A person needs a few; thousands stop the JSON writer.
+_MAX_JSON_LEVELS: Final = 32
 
 #: What the form shows first. The names are those of the form fields.
 _EMPTY_FORM: Final[Mapping[str, Any]] = {
@@ -173,12 +176,13 @@ def _parse_json_field(raw: str | None, *, field_name: str) -> dict[str, object] 
     ``inputs`` and ``event_filter`` arrive as JSON text from a textarea.
     Empty / whitespace -> ``None`` (omitted). A non-object or unparseable
     value surfaces as a 422 the caller maps to a re-rendered modal banner.
+    So does a value that the database cannot store (:func:`_check_storable`).
     """
     if raw is None or not raw.strip():
         return None
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # a huge number is a plain ValueError
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"{field_name} must be valid JSON",
@@ -188,7 +192,34 @@ def _parse_json_field(raw: str | None, *, field_name: str) -> dict[str, object] 
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"{field_name} must be a JSON object",
         )
+    _check_storable(parsed, field_name=field_name)
     return parsed
+
+
+def _check_storable(value: object, *, field_name: str) -> None:
+    """Refuse what a ``JSONB`` column of PostgreSQL cannot hold.
+
+    A NUL character and half of a surrogate pair (``"\\u0000"`` and ``"\\ud800"`` are
+    good JSON), and ``NaN`` and ``Infinity``, which Python reads from JSON. Keys count
+    too. Without this check the save fails with a server error.
+    """
+    level: list[object] = [value]
+    for _ in range(_MAX_JSON_LEVELS):
+        below: list[object] = []
+        for item in level:
+            if isinstance(item, dict):
+                below += [*item.keys(), *item.values()]
+            elif isinstance(item, list):
+                below += item
+            elif isinstance(item, str):
+                if any(char == "\x00" or "\ud800" <= char <= "\udfff" for char in item):
+                    raise _refuse(f"{field_name} has a character that MEHO cannot store.")
+            elif isinstance(item, float) and not math.isfinite(item):
+                raise _refuse(f"{field_name} has a number that is not a real number.")
+        if not below:
+            return
+        level = below
+    raise _refuse(f"{field_name} has more than {_MAX_JSON_LEVELS} levels.")
 
 
 def _parse_check_source(
@@ -249,6 +280,7 @@ def _inputs_of(prompt: str, inputs_raw: str) -> dict[str, object] | None:
     inputs = _parse_json_field(inputs_raw, field_name="More inputs")
     if not prompt.strip():
         return inputs
+    _check_storable(prompt, field_name="The prompt")
     if inputs and "prompt" in inputs:
         raise _refuse("The prompt is there twice: in its own field and in the JSON. Keep one.")
     return {"prompt": prompt.strip(), **(inputs or {})}

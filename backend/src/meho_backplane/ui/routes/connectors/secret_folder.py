@@ -100,10 +100,15 @@ async def _names(operator: Operator, envelope: dict[str, Any]) -> tuple[list[str
             page = await read_result_window(operator, handle_id, len(names), _PAGE_ROWS)
         except _HANDLE_READ_ERRORS:
             return None
-        rows = [row.get("value") if isinstance(row, Mapping) else None for row in page["rows"]]
-        if not all(isinstance(name, str) for name in rows):
+        rows = page["rows"]
+        found = [
+            row["value"]
+            for row in rows
+            if isinstance(row, Mapping) and isinstance(row.get("value"), str)
+        ]
+        if len(found) != len(rows):
             return None
-        names += rows
+        names += found
         if len(names) >= page["total_rows"]:
             return names, True
         if not rows:

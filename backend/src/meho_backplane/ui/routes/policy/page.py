@@ -14,7 +14,9 @@ The policy page shows:
 * the agent grid: for personal agents and service agents, whether a
   ``caution`` and a ``dangerous`` call runs or waits, the outer limit of the
   install, and the stricter approvals by risk level
-  (:func:`~meho_backplane.policy.model.cells_of`);
+  (:func:`~meho_backplane.policy.model.cells_of`). A rule above the outer
+  limit shows "wait", as for a real call
+  (:func:`~meho_backplane.policy.model.decide`);
 * the agent rules of the tenant's file, with their roles and connectors
   (:func:`~meho_backplane.policy.agent_rules.rules_from_document`);
 * the imported files of the tenant, newest first
@@ -70,7 +72,16 @@ from meho_backplane.policy.install_limits import (
     readable_install_document,
 )
 from meho_backplane.policy.limits import LIMIT_LEVELS
-from meho_backplane.policy.model import AGENT_COLUMNS, CELL_LEVELS, cells_of
+from meho_backplane.policy.model import (
+    AGENT_COLUMNS,
+    CELL_LEVELS,
+    AgentColumn,
+    AgentLimits,
+    Cell,
+    PolicyCells,
+    cells_of,
+    decide,
+)
 from meho_backplane.policy.service import KEEP_REVISIONS, builtin_install_document, list_history
 from meho_backplane.policy.store import _documents
 from meho_backplane.policy.tenant_edit import (
@@ -174,7 +185,11 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
     return {
         **_tenant_edit(install_document, tenant),
         "grid": [
-            (column, [cells.cell(column, level) for level in CELL_LEVELS], getattr(limits, column))
+            (
+                column,
+                [_runs_or_waits(level, column, cells, limits) for level in CELL_LEVELS],
+                getattr(limits, column),
+            )
             for column in AGENT_COLUMNS
         ],
         "grid_levels": CELL_LEVELS,
@@ -190,6 +205,18 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
         ),
         "history": history,
     }
+
+
+def _runs_or_waits(
+    level: str, column: AgentColumn, cells: PolicyCells, limits: AgentLimits
+) -> Cell:
+    """What a call does with the rules inside the outer limit, as the dispatcher decides it.
+
+    A rule can stand above the limit: the limit was lowered later, or it cannot
+    be read and counts as ``safe``. ``Admin`` has the highest role limit, so
+    only the rules and the outer limit can make the call wait here.
+    """
+    return decide(level, column, "Admin", cells, limits, None, None, always_waits=False).answer
 
 
 def _tenant_edit(install_document: Any, tenant: TenantPolicy | None) -> dict[str, Any]:

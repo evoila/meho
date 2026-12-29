@@ -423,18 +423,103 @@ def test_a_mistake_in_another_part_of_the_policy_never_lowers_who_approves(
     assert shown == ["Operator", "Admin", "Platform Admin", "Admin"]
 
 
+_RUNS_ALL = {
+    "agents": [
+        {"name": f"all-{caller}", "caller": caller, "roles": ["Operator"], "up_to": "caution"}
+        for caller in ("personal_agent", "service_agent")
+    ]
+    + [
+        {"name": f"admin-{caller}", "caller": caller, "roles": ["Admin"], "up_to": "dangerous"}
+        for caller in ("personal_agent", "service_agent")
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("install", "personal", "service"),
+    [
+        pytest.param(
+            {"limits": {"personal_agent": "dangerous", "service_agent": "dangerous"}},
+            ["safe", "caution", "dangerous"],
+            ["safe", "caution", "dangerous"],
+            id="limits-above-the-rules",
+        ),
+        pytest.param(
+            {"limits": {"personal_agent": "safe", "service_agent": "caution"}},
+            ["safe"],
+            ["safe", "caution"],
+            id="limits-lowered-later",
+        ),
+        pytest.param({}, ["safe"], ["safe"], id="no-limits"),
+        pytest.param({"limits": "damaged"}, ["safe"], ["safe"], id="limits-not-readable"),
+        pytest.param(
+            {"limits": {"personal_agent": "destructive", "service_agent": 42}},
+            ["safe"],
+            ["safe"],
+            id="limit-values-not-readable",
+        ),
+    ],
+)
+def test_a_rule_above_the_outer_limit_never_shows_as_running(
+    monkeypatch: pytest.MonkeyPatch,
+    install: dict[str, object],
+    personal: list[str],
+    service: list[str],
+) -> None:
+    """Both pages show what a real call does: it waits above the limit of the install."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _store_tenant_policy(_RUNS_ALL)
+    _store_tenant_policy(install, tenant_id=None)
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
+        risk_levels = client.get(_RISK_LEVELS)
+        policy = client.get("/ui/policy")
+    assert (risk_levels.status_code, policy.status_code) == (200, 200)
+    for at, (column, runs) in enumerate((("personal_agent", personal), ("service_agent", service))):
+        shown = {
+            level: "runs at once" in _level_row(risk_levels.text, level).split("<td>")[at + 1]
+            for level in ("safe", "caution", "dangerous", "destructive")
+        }
+        assert [level for level, at_once in shown.items() if at_once] == runs
+        grid_row = policy.text.split(f'data-policy-grid-row="{column}"', 1)[1].split("</tr>")[0]
+        assert re.findall(r'data-policy-cell="(\w+)"', grid_row) == [
+            "run" if level in runs else "wait" for level in ("caution", "dangerous")
+        ]
+
+
+def test_the_rules_of_one_tenant_let_nothing_run_in_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _store_tenant_policy(_RUNS_ALL)
+    _store_tenant_policy(
+        {"limits": {"personal_agent": "dangerous", "service_agent": "dangerous"}}, tenant_id=None
+    )
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, tenant_id=_TENANT_B) as (client, _csrf):
+        page = client.get(_RISK_LEVELS)
+    assert page.status_code == 200, page.text
+    assert _level_row(page.text, "safe").count("runs at once") == 2
+    for level in ("caution", "dangerous", "destructive"):
+        assert "runs at once" not in _level_row(page.text, level)
+
+
 def _store_a_policy_that_cannot_be_read() -> None:
     _store_tenant_policy({"approvals": {"levels": {"dangerous": 42}}})
 
 
-def _store_tenant_policy(document: dict[str, object]) -> None:
-    """Write the tenant's stored policy row by hand: no route can store a part MEHO cannot read."""
+def _store_tenant_policy(
+    document: dict[str, object], *, tenant_id: uuid.UUID | None = _TENANT_A
+) -> None:
+    """Write a stored policy row by hand: no route can store a part MEHO cannot read.
+
+    ``tenant_id=None`` is the policy of the install.
+    """
 
     async def _do() -> None:
         async with get_sessionmaker()() as session, session.begin():
             session.add(
                 TenantPolicy(
-                    tenant_id=_TENANT_A,
+                    tenant_id=tenant_id,
                     document=document,
                     set_by_sub="fixture",
                 )

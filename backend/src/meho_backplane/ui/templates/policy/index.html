@@ -13,6 +13,7 @@
     * ``policy_not_readable`` -- str: the stored policy whose part cannot
                   be read ("the install", "this tenant"), else empty.
     * ``grid`` -- list[(column, [cell per level], outer limit)]: the agent grid.
+                  A cell above the outer limit is "wait".
     * ``grid_levels`` -- the levels of the grid's cells (caution, dangerous).
     * ``limit_levels`` -- the levels an outer limit can have, lowest first.
     * ``may_edit_limits`` -- bool: a Platform Admin gets the form of the outer limits.

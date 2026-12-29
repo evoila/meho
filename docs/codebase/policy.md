@@ -1343,7 +1343,9 @@ current tenant. A Platform Admin sees no edit of another tenant there; the
 override report (`/ui/connectors/overrides`) lists them all with their tenant.
 The role comes from the approve rule itself, so a mistake in another part of
 the policy never shows a lower one. When a stored policy cannot be
-read, every level there says "waits". Besides the fixed rules the policy page
+read, every level there says "waits". On both pages a level above the outer
+limit of the install waits, also when a rule of the tenant would let it run;
+a limit that cannot be read counts as `safe`. Besides the fixed rules the policy page
 shows:
 
 - the agent grid: for personal agents and service agents, whether a

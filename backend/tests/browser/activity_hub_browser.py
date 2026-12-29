@@ -179,6 +179,12 @@ def test_a_person_runs_an_operation_without_any_json(
     assert password.evaluate(hidden) == "disc"
     dialog.get_by_label("Show admin_password").check()
     assert password.evaluate(hidden) == "none"
+    # The same for a number that only the schema marks as a secret.
+    code = dialog.locator("[name='p:/body/unlock_code']")
+    code.fill("48213")
+    assert code.evaluate(hidden) == "disc"
+    dialog.get_by_label("Show unlock_code").check()
+    assert code.evaluate(hidden) == "none"
     dialog.locator("[name='p:/body/networks']").fill("front\nback\n")
     dialog.get_by_label("web", exact=True).check()
     dialog.get_by_label("backup", exact=True).check()
@@ -213,6 +219,7 @@ def test_a_person_runs_an_operation_without_any_json(
             "size": "medium",
             "cpu_count": 4,
             "admin_password": SECRET,
+            "unlock_code": 48213,
             "networks": ["front", "back"],
             "roles": ["web", "backup"],
         },

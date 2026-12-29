@@ -181,7 +181,6 @@ indistinguishable from a missing one (404).
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -195,7 +194,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.broadcast.events import scrub_secret_named_values
+from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationRun, OperationRunOrigin
 from meho_backplane.no_store import answer_scope, set_no_store
@@ -208,6 +207,7 @@ from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
 from meho_backplane.operations.meta_tools import (
     ConnectorNotIngestedError,
+    OperationDescriptor,
     UnknownConnectorError,
     call_operation,
     describe_descriptor,
@@ -215,12 +215,12 @@ from meho_backplane.operations.meta_tools import (
     preview_operation,
     search_operations,
 )
+from meho_backplane.operations.op_class_of import lookup_secret_op_class
 from meho_backplane.operations.operation_run import OperationRunNotFoundError
 from meho_backplane.operations.operation_run_service import (
     get_operation_run_service,
     run_result_visible_to,
 )
-from meho_backplane.operations.switch_params import visible_parameter_schema
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
@@ -235,15 +235,20 @@ from meho_backplane.ui.routes.connectors.operator import (
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.operations.param_form import (
+    ParamForm,
     ParamFormError,
     param_form,
     param_problems,
-    params_from_form,
 )
+from meho_backplane.ui.routes.operations.preview_secrets import hide_secret_params
 from meho_backplane.ui.routes.operations.run_view import (
     ANSWER_WAIT_SECONDS,
     POLL_SECONDS,
     run_view,
+)
+from meho_backplane.ui.routes.operations.submitted_params import (
+    MAX_PARAMS_LENGTH,
+    submitted_params,
 )
 from meho_backplane.ui.routes.secret_values.audit import (
     FAILED,
@@ -294,13 +299,6 @@ _MAX_OP_ID_LENGTH: Final[int] = 512
 #: is a short slug (``prod-k8s``); the bound protects the form parse
 #: against a paste-from-clipboard accident.
 _MAX_TARGET_LENGTH: Final[int] = 256
-
-#: Maximum raw ``params`` JSON length accepted on the preview / call form.
-#: The fields of the form count together against the same limit. 64 KiB is a
-#: comfortable ceiling for a real op's arguments while bounding the body parse against
-#: an oversized paste. The CSRF middleware already caps the buffered body
-#: at 256 KiB; this is the surface-specific, friendlier-error bound.
-_MAX_PARAMS_LENGTH: Final[int] = 64 * 1024
 
 #: Maximum ``preview_hash`` length accepted on the run form. The hash is a
 #: SHA-256 hex string (64 characters) from a prior preview of the same call;
@@ -456,7 +454,7 @@ def build_operations_router() -> APIRouter:
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
-        params: str = Form(default="", max_length=_MAX_PARAMS_LENGTH),
+        params: str = Form(default="", max_length=MAX_PARAMS_LENGTH),
         work_ref: str = Form(default=""),
     ) -> HTMLResponse:
         """Render the read-only request **preview** fragment (no dispatch).
@@ -532,7 +530,8 @@ def build_operations_router() -> APIRouter:
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
-        params: str = Form(default="", max_length=_MAX_PARAMS_LENGTH),
+        # Only for its length: ``submitted_params`` reads it from the form.
+        params: str = Form(default="", max_length=MAX_PARAMS_LENGTH),
         work_ref: str = Form(default=""),
         preview_hash: str = Form(default="", max_length=_MAX_PREVIEW_HASH_LENGTH),
     ) -> HTMLResponse:
@@ -562,7 +561,7 @@ def build_operations_router() -> APIRouter:
         request (#5015).
         """
         return await _render_call_result(
-            request, session, connector_id, op_id, target, params, work_ref, preview_hash
+            request, session, connector_id, op_id, target, work_ref, preview_hash
         )
 
     @router.get("/ui/operations", response_class=HTMLResponse)
@@ -730,6 +729,14 @@ async def _render_index(
     return get_templates().TemplateResponse(request, "operations/index.html", context)
 
 
+async def _param_form_of(operator: Operator, descriptor: OperationDescriptor) -> ParamForm:
+    """The parameter form of *descriptor*; the class its row stores says what to hide."""
+    stored = await lookup_secret_op_class(
+        operator.tenant_id, f"{descriptor.impl_id}-{descriptor.version}", descriptor.op_id
+    )
+    return param_form(descriptor.parameter_schema, resolve_op_class(descriptor.op_id, stored))
+
+
 async def _render_drawer(
     request: Request,
     session: UISessionContext,
@@ -766,7 +773,7 @@ async def _render_drawer(
     csrf_token = mint_csrf_token(str(session.session_id))
     context: dict[str, Any] = {
         "descriptor": descriptor,
-        "param_form": param_form(descriptor.op_id, descriptor.parameter_schema),
+        "param_form": await _param_form_of(operator, descriptor),
         "is_tenant_admin": role_probe.is_tenant_admin,
         # Gate the per-op agent prompt server-side: only a tenant_admin
         # render carries it. A plain operator's body never contains the
@@ -816,7 +823,7 @@ async def _render_preview(
     operator = await ui_roles.lift_ui_operator(session)
 
     try:
-        parsed_params = await _submitted_params(request, operator, connector_id, op_id, params)
+        parsed_params = await submitted_params(await request.form(), operator)
     except ValueError as exc:
         return _render_preview_form_error(
             request, connector_id, op_id, target, params, str(exc), problems=_problems_of(exc)
@@ -860,12 +867,28 @@ async def _render_preview(
             request, connector_id, op_id, target, params, resolution_error
         )
 
-    # The preview masks a secret it finds in a text. A value under a name like
-    # ``password`` is hidden here, as the form hides it while it is typed.
-    for part in ("query", "redacted_body"):
-        if envelope.get(part):
-            shown, _ = scrub_secret_named_values(envelope[part], hide_numbers=True)
-            envelope = {**envelope, part: shown}
+    # What the form hides while it is typed, the shown preview hides too. The
+    # envelope names the connector whose operation it shows: a sibling may serve
+    # the target. Its hash is made before, so it still stands for this call.
+    product, version, impl_id = parse_connector_id(envelope.get("connector_id") or connector_id)
+    row = await lookup_descriptor(
+        tenant_id=operator.tenant_id,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=op_id,
+    )
+    if row is not None:
+        envelope = hide_secret_params(envelope, row, parsed_params)
+    elif envelope.get("status") == "ok":
+        return _render_preview_form_error(
+            request,
+            connector_id,
+            op_id,
+            target,
+            params,
+            "This operation is not available any more.",
+        )
 
     context: dict[str, Any] = {
         "envelope": envelope,
@@ -890,63 +913,9 @@ def _form_target(target: str) -> str | None:
     return target.strip() or None
 
 
-async def _submitted_params(
-    request: Request, operator: Operator, connector_id: str, op_id: str, params: str
-) -> dict[str, Any]:
-    """The ``params`` of the submitted form: from its fields, or from its JSON text.
-
-    ``params_mode`` says which view was open. The fields are read against the
-    operation as the caller's tenant sees it now, never against what the page
-    sent. Raises :class:`ValueError` with a sentence for the person.
-    """
-    form = await request.form()
-    mode = form.get("params_mode", "json")
-    if mode == "json":
-        return _parse_params_field(params)
-    if mode != "form":
-        raise ValueError("MEHO did not send the call: the form is not complete.")
-    answers = [(name, value) for name, value in form.multi_items() if isinstance(value, str)]
-    if sum(len(name) + len(value) for name, value in answers) > _MAX_PARAMS_LENGTH:
-        raise ValueError("MEHO did not send the call: the parameters are too long.")
-    product, version, impl_id = parse_connector_id(connector_id)
-    row = await lookup_descriptor(
-        tenant_id=operator.tenant_id,
-        product=product,
-        version=version,
-        impl_id=impl_id,
-        op_id=op_id,
-    )
-    if row is None:
-        raise ValueError("MEHO did not send the call: this operation is not available any more.")
-    return params_from_form(
-        param_form(op_id, visible_parameter_schema(row.parameter_schema)).fields, answers
-    )
-
-
 def _problems_of(exc: ValueError) -> list[dict[str, str]]:
     """What is wrong with each field, when the form was refused for its fields."""
     return exc.problems if isinstance(exc, ParamFormError) else []
-
-
-def _parse_params_field(params: str) -> dict[str, Any]:
-    """Parse the preview form's free-form ``params`` JSON into a dict.
-
-    A blank field is the empty-params case (``{}``). A non-blank field must
-    be a JSON **object**; a malformed body or a non-object JSON value
-    (a list, a bare scalar) raises :class:`ValueError` with an operator-
-    legible message the caller renders inline -- the meta-tool's
-    ``params`` contract is a dict.
-    """
-    text = params.strip()
-    if not text:
-        return {}
-    try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"params is not valid JSON: {exc.msg} (line {exc.lineno})") from exc
-    if not isinstance(value, dict):
-        raise ValueError('params must be a JSON object (e.g. {"path": "secret/data/app"}).')
-    return value
 
 
 #: Dispatcher envelope ``error_code``\ s for a target-**resolution** failure
@@ -1054,7 +1023,7 @@ async def _render_run_modal(
     requires_confirmation = descriptor.safety_level != "safe" or descriptor.requires_approval
     context: dict[str, Any] = {
         "descriptor": descriptor,
-        "param_form": param_form(descriptor.op_id, descriptor.parameter_schema),
+        "param_form": await _param_form_of(operator, descriptor),
         # The dispatchable connector id the confirm POST posts back; the
         # descriptor's natural key round-trips ``parse_connector_id``.
         "connector_id": f"{descriptor.impl_id}-{descriptor.version}",
@@ -1107,7 +1076,6 @@ async def _render_call_result(
     connector_id: str,
     op_id: str,
     target: str,
-    params: str,
     work_ref: str,
     preview_hash: str = "",
 ) -> HTMLResponse:
@@ -1132,7 +1100,7 @@ async def _render_call_result(
     operator = await ui_roles.lift_ui_operator(session)
 
     try:
-        parsed_params = await _submitted_params(request, operator, connector_id, op_id, params)
+        parsed_params = await submitted_params(await request.form(), operator)
     except ValueError as exc:
         return _render_call_form_error(
             request, connector_id, op_id, str(exc), problems=_problems_of(exc)

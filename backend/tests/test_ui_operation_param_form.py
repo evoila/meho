@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import re
 import uuid
 from typing import Any
 
@@ -22,7 +23,7 @@ from sqlalchemy import select
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog
+from meho_backplane.db.models import AuditLog, EndpointDescriptor
 from meho_backplane.operations._validate import validate_params
 from meho_backplane.ui.routes.operations.param_form import (
     ParamField,
@@ -31,6 +32,7 @@ from meho_backplane.ui.routes.operations.param_form import (
     param_problems,
     params_from_form,
 )
+from meho_backplane.ui.routes.operations.preview_secrets import hide_secret_params
 from tests.test_ui_operations import (  # noqa: F401 -- the fixtures apply by import
     _OP_OPERATOR,
     _TENANT_A,
@@ -79,7 +81,7 @@ _MINIMAL = {"p:/owner": "evoila", "p:/repo": "meho", "p:/body/title": "Hello"}
 
 def _one(schema: dict[str, Any], name: str = "x", *, required: bool = False) -> ParamField:
     root = {"type": "object", "properties": {name: schema}, "required": [name] * required}
-    return param_form("t.op", root).fields[0]
+    return param_form(root).fields[0]
 
 
 def _read(schema: dict[str, Any], *texts: str, required: bool = False) -> dict[str, Any]:
@@ -128,22 +130,22 @@ def test_each_shape_gets_its_control(schema: dict[str, Any], kind: str) -> None:
 
 @pytest.mark.parametrize("schema", [None, [], "x", {}, {"type": "object"}, {"properties": None}])
 def test_a_schema_without_inputs_leaves_only_the_json_view(schema: object) -> None:
-    form = param_form("t.op", schema)
+    form = param_form(schema)
     assert (form.fields, form.drawable) == ((), False)
 
 
 def test_an_operation_that_takes_nothing_needs_no_json() -> None:
-    form = param_form("t.op", {"type": "object", "additionalProperties": False})
+    form = param_form({"type": "object", "additionalProperties": False})
     assert (form.fields, form.drawable) == ((), True)
 
 
 def test_a_schema_that_refers_to_itself_ends_in_a_json_field() -> None:
     node = {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}
     schema = {"$defs": {"node": node}, "properties": {"a": {"$ref": "#/$defs/node"}}}
-    kinds = [(f.dotted, f.kind) for f in param_form("t.op", schema).flat]
+    kinds = [(f.dotted, f.kind) for f in param_form(schema).flat]
     assert kinds == [("a", "group"), ("a.next", "group"), ("a.next.next", "json")]
     for loop in ({"$ref": "#"}, {"allOf": [{"$ref": "#"}]}, {"anyOf": [{"$ref": "#"}]}):
-        assert param_form("t.op", loop).fields == ()
+        assert param_form(loop).fields == ()
 
 
 def test_parts_of_a_schema_are_joined() -> None:
@@ -151,7 +153,7 @@ def test_parts_of_a_schema_are_joined() -> None:
         "$defs": {"base": {"properties": {"a": {"type": "string"}}, "required": ["a"]}},
         "allOf": [{"$ref": "#/$defs/base"}, {"properties": {"b": {"type": "integer"}}}],
     }
-    fields = param_form("t.op", schema).fields
+    fields = param_form(schema).fields
     assert [(f.name, f.kind, f.required) for f in fields] == [
         ("a", "text", True),
         ("b", "integer", False),
@@ -163,8 +165,11 @@ def test_parts_of_a_schema_are_joined() -> None:
     [
         ("password", {"type": "string"}, True),
         ("client_secret", {"type": "string"}, True),
-        ("pin", {"type": "string", "format": "password"}, True),
-        ("pin", {"type": "string", "writeOnly": True}, True),
+        # Nothing in this name says it: only the mark of the schema does.
+        ("unlock_code", {"type": "string", "format": "password"}, True),
+        ("unlock_code", {"type": "string", "writeOnly": True}, True),
+        ("unlock_code", {"type": "integer", "writeOnly": True}, True),
+        ("unlock_code", {"type": "string"}, False),
         ("name", {"type": "string"}, False),
     ],
 )
@@ -176,19 +181,47 @@ def test_a_secret_is_known_by_its_name_or_its_mark(
     assert (_SECRET in repr(field)) is not secret
 
 
+@pytest.mark.parametrize(
+    ("name", "schema"),
+    [
+        ("generate_password", {"type": "boolean"}),
+        ("password_type", {"enum": ["a", "b"]}),
+        ("password_types", {"type": "array", "items": {"enum": ["a", "b"]}}),
+        ("password_policy", {"type": "object", "properties": {"rounds": {"type": "integer"}}}),
+    ],
+)
+def test_a_field_that_takes_no_typed_value_is_not_called_a_secret(
+    name: str, schema: dict[str, Any]
+) -> None:
+    field = _one(schema, name)
+    assert not field.secret
+    assert "secret" not in field.type_label
+    assert [child.secret for child in field.children] == [False] * len(field.children)
+
+
+def test_the_mark_of_an_object_counts_for_the_fields_in_it() -> None:
+    inner = {"code": {"type": "string", "default": _SECRET}, "on": {"type": "boolean"}}
+    field = _one({"type": "object", "writeOnly": True, "properties": inner}, "unlock")
+    assert [(child.name, child.secret) for child in field.children] == [
+        ("code", True),
+        ("on", False),
+    ]
+    assert _SECRET not in repr(field)
+
+
 def test_the_free_data_of_a_secret_write_is_hidden_too() -> None:
     schema = {"properties": {"path": {"type": "string"}, "data": {"type": "object"}}}
-    assert [f.secret for f in param_form("vault.kv.put", schema).fields] == [False, True]
-    assert [f.secret for f in param_form("t.op", schema).fields] == [False, False]
+    assert [f.secret for f in param_form(schema, "credential_write").fields] == [False, True]
+    assert [f.secret for f in param_form(schema).fields] == [False, False]
 
 
 def test_a_long_form_folds_its_optional_fields() -> None:
     names = [f"n{i}" for i in range(6)]
     schema = {"properties": {n: {"type": "string"} for n in names}, "required": ["n4"]}
-    form = param_form("t.op", schema)
+    form = param_form(schema)
     assert [f.name for f in form.first] == ["n4"]
     assert [f.name for f in form.folded] == ["n0", "n1", "n2", "n3", "n5"]
-    short = param_form("t.op", {"properties": {"a": {}, "b": {}}})
+    short = param_form({"properties": {"a": {}, "b": {}}})
     assert (len(short.first), short.folded) == (2, ())
 
 
@@ -264,7 +297,7 @@ def test_a_blank_answer_is_left_out_or_asked_for(text: str) -> None:
 def test_an_optional_group_counts_only_when_something_in_it_is_filled_in() -> None:
     inner = {"properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a"]}
     schema = {"type": "object", "properties": {"g": {"type": "object", **inner}}}
-    fields = param_form("t.op", schema).fields
+    fields = param_form(schema).fields
     assert params_from_form(fields, [("p:/g/a", ""), ("p:/g/b", "")]) == {}
     assert params_from_form(fields, [("p:/g/a", "1")]) == {"g": {"a": "1"}}
     with pytest.raises(ParamFormError) as refused:
@@ -273,7 +306,7 @@ def test_an_optional_group_counts_only_when_something_in_it_is_filled_in() -> No
 
 
 def test_a_field_that_nobody_asked_for_stops_the_call() -> None:
-    fields = param_form("t.op", _SCHEMA).fields
+    fields = param_form(_SCHEMA).fields
     for name in ("p:/gone", "p:/body", "p:"):
         with pytest.raises(ParamFormError) as refused:
             params_from_form(fields, [*_MINIMAL.items(), (name, _SECRET)])
@@ -285,7 +318,7 @@ def test_a_field_that_nobody_asked_for_stops_the_call() -> None:
 
 def test_names_with_special_characters_come_back_as_they_are() -> None:
     names = ["a/b", "c~d", "filter[name]", "with space", "ü"]
-    fields = param_form("t.op", {"properties": {n: {"type": "string"} for n in names}}).fields
+    fields = param_form({"properties": {n: {"type": "string"} for n in names}}).fields
     assert params_from_form(fields, [(f.wire, "v") for f in fields]) == dict.fromkeys(names, "v")
     assert all(f.uid.replace("-", "").isalnum() for f in fields)
 
@@ -297,6 +330,19 @@ def test_the_problems_of_the_dispatcher_point_at_the_fields() -> None:
     assert set(found) == {"p:/body/count", "p:/body/password", ""}
     assert "number <= 9" in found["p:/body/count"]
     assert '"repo"' in found[""]
+    names = {"dry-run": {"type": "integer"}, "it's a/b": {"type": "integer"}}
+    schema = {"type": "object", "properties": {"o": {"type": "object", "properties": names}}}
+    entries = validate_params(schema, {"o": {"dry-run": "x", "it's a/b": "x"}})
+    found = {
+        p["field"]: p["name"] for p in param_problems({"extras": {"validation_errors": entries}})
+    }
+    assert found == {"p:/o/dry-run": "o.dry-run", "p:/o/it's a~1b": "o.it's a/b"}
+    assert set(found) == {f.wire for f in param_form(schema).fields[0].children}
+    listed = {"extras": {"validation_errors": [{"path": "$.o[2].x"}, {"path": '$["dry-run"]'}]}}
+    assert [(p["field"], p["name"]) for p in param_problems(listed)] == [
+        ("p:/o", "o[2].x"),
+        ("p:/dry-run", "dry-run"),
+    ]
     for odd in ({}, {"extras": None}, {"extras": {"validation_errors": "x"}}):
         assert param_problems(odd) == []
     assert param_problems({"extras": {"validation_errors": [None]}})[0]["field"] == ""
@@ -306,7 +352,12 @@ def test_the_problems_of_the_dispatcher_point_at_the_fields() -> None:
 
 
 def _post(
-    path: str, answers: dict[str, str], *, mode: str = "form", tenant: Any = _TENANT_A
+    path: str,
+    answers: dict[str, str],
+    *,
+    mode: str = "form",
+    tenant: Any = _TENANT_A,
+    files: dict[str, Any] | None = None,
 ) -> Any:
     clear_jwks_cache()  # each login of a test has its own key
     client, mock, csrf = _client_with_role_and_csrf(
@@ -314,7 +365,7 @@ def _post(
     )
     data = {"connector_id": "gh-rest-3", "op_id": _OP, "target": "gh-prod", "params_mode": mode}
     with mock:
-        return client.post(path, headers=_csrf_headers(csrf), data={**data, **answers})
+        return client.post(path, headers=_csrf_headers(csrf), data={**data, **answers}, files=files)
 
 
 def _audit_text() -> str:
@@ -348,6 +399,21 @@ def test_the_windows_draw_a_field_for_each_parameter() -> None:
         assert " required " not in page.text.replace("aria-required", "")
         assert 'type="number"' not in page.text
         assert page.text.count("data-secret-param") == 1
+
+
+def test_a_secret_number_is_masked_while_it_is_typed() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    schema = {"properties": {"unlock_code": {"type": "integer", "writeOnly": True}}}
+    desc_id = _seed_ingested_op(tenant_id=None, parameter_schema=schema)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        page = client.get(f"/ui/operations/run/{desc_id}").text
+    (control,) = re.findall(r'<input[^>]* name="p:/unlock_code"[^>]*>', page)
+    assert "data-secret-param" in control
+    assert "[-webkit-text-security:disc]" in control
+    assert 'aria-label="Show unlock_code"' in page
 
 
 def test_a_run_sends_the_typed_params(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -399,6 +465,7 @@ def test_the_json_view_sends_only_its_text(monkeypatch: pytest.MonkeyPatch) -> N
         ("form", {"p:/body/title": "x" * 66_000}, "too long"),
         ("", {}, "not complete"),
         ("xml", {}, "not complete"),
+        ("json", {"params": "[" * 60_000}, "params is "),
     ],
 )
 def test_a_wrong_form_sends_nothing_and_repeats_no_secret(
@@ -443,6 +510,195 @@ def test_a_preview_of_the_form_hides_the_secret() -> None:
     assert "Hello" in response.text
     assert '"password"' in response.text
     assert connector.calls == []
+    assert _SECRET not in response.text + _audit_text()
+
+
+_PASSWORD_MARKS = [{"writeOnly": True}, {"format": "password"}]
+
+
+def _preview_page(schema: dict[str, Any], answers: dict[str, str], **op: Any) -> str:
+    """The shown preview of the form, and the hash the page keeps for the Run."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_gh_target(tenant_id=_TENANT_A)
+    connector = _register_recording_gh_connector()
+    _seed_ingested_op(tenant_id=None, parameter_schema=schema, **op)
+    response = _post("/ui/operations/preview", answers)
+    assert response.status_code == 200, response.text
+    assert 'data-preview-status="ok"' in response.text
+    assert connector.calls == []
+    assert _SECRET not in response.text + _audit_text()
+    return html.unescape(response.text)
+
+
+@pytest.mark.parametrize("mark", _PASSWORD_MARKS)
+def test_a_preview_hides_what_the_schema_marks_as_a_secret(mark: dict[str, Any]) -> None:
+    """No name says it. In the query, the body, a list, a choice and free keys."""
+    code = {"type": "string", **mark}
+    body = {
+        "title": {"type": "string"},
+        "unlock_code": code,
+        "steps": {"type": "array", "items": {"type": "object", "properties": {"code": code}}},
+        "either": {"anyOf": [{"type": "object", "properties": {"code": code}}, {"type": "string"}]},
+        "free": {"type": "object", "additionalProperties": code},
+    }
+    schema = {
+        "type": "object",
+        "$defs": {"code": code},
+        "properties": {
+            "owner": {"type": "string", "x-meho-param-loc": "path"},
+            "repo": {"type": "string", "x-meho-param-loc": "path"},
+            "hint": {"$ref": "#/$defs/code", "x-meho-param-loc": "query"},
+            "page": {"type": "integer", "x-meho-param-loc": "query"},
+            "body": {"type": "object", "x-meho-param-loc": "body", "properties": body},
+        },
+    }
+    page = _preview_page(
+        schema,
+        {
+            **_MINIMAL,
+            "p:/hint": _SECRET,
+            "p:/page": "7",
+            "p:/body/unlock_code": _SECRET,
+            "p:/body/steps": f'[{{"code": "{_SECRET}", "at": "first"}}]',
+            "p:/body/either": f'{{"code": "{_SECRET}"}}',
+            "p:/body/free": f'{{"any": "{_SECRET}"}}',
+        },
+    )
+    assert page.count("[REDACTED:param_name]") == 5
+    for kept in ("/repos/evoila/meho/issues", '"page": 7', '"title": "Hello"', '"at": "first"'):
+        assert kept in page
+
+
+@pytest.mark.parametrize("path", ["/repos/{owner}/{repo}/issues", "/repos/{owner}/{+repo}"])
+@pytest.mark.parametrize(
+    ("name", "mark"), [("repo", mark) for mark in _PASSWORD_MARKS] + [("token", {})]
+)
+def test_a_preview_hides_a_secret_in_the_path(path: str, name: str, mark: dict[str, Any]) -> None:
+    path = path.replace("repo}", f"{name}}}")
+    schema = {
+        "type": "object",
+        "properties": {
+            "owner": {"type": "string", "x-meho-param-loc": "path"},
+            name: {"type": "string", "x-meho-param-loc": "path", **mark},
+        },
+    }
+    # The same text in the first part of the path is no secret, and stays.
+    page = _preview_page(schema, {"p:/owner": "a", f"p:/{name}": f"a/{_SECRET}"}, path=path)
+    assert "/repos/a/[REDACTED:param_name]" in page
+    assert "[REDACTED:param_name]" + path.partition(f"{name}}}")[2] + "<" in page
+
+
+def test_a_preview_hides_a_marked_number_and_the_hash_still_stands_for_it() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"unlock_code": {"type": "integer", "writeOnly": True}},
+    }
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_gh_target(tenant_id=_TENANT_A)
+    _register_recording_gh_connector()
+    _seed_ingested_op(tenant_id=None, parameter_schema=schema, path="/x")
+    pages = [
+        _post("/ui/operations/preview", {"p:/unlock_code": code}).text
+        for code in ("48213", "48213", "48214")
+    ]
+    assert "48213" not in pages[0]
+    assert '"unlock_code": "[REDACTED:param_name]"' in html.unescape(pages[0])
+    hashes = [re.search(r"data-preview-hash>([0-9a-f]+)<", page)[1] for page in pages]  # type: ignore[index]
+    assert hashes[0] == hashes[1] != hashes[2]
+
+
+def test_a_preview_hides_the_free_data_of_a_secret_write() -> None:
+    descriptor = EndpointDescriptor(
+        op_id="vault.kv.put",
+        source_kind="typed",
+        parameter_schema={"properties": {"path": {"type": "string"}, "data": {"type": "object"}}},
+    )
+    params = {"path": "app/x", "data": {"note": _SECRET}}
+    envelope = {
+        "status": "ok",
+        "resolved_path": "vault.kv.put",
+        "redacted_body": params,
+        "proposed_effect": {"writes": [f"note={_SECRET}", "app/x"], "keys": 1},
+        "preview_hash": "h",
+    }
+    shown = hide_secret_params(envelope, descriptor, params)
+    assert _SECRET not in repr(shown)
+    assert shown["redacted_body"] == {"path": "app/x", "data": "[REDACTED:param_name]"}
+    assert shown["proposed_effect"]["writes"][1] == "app/x"
+    assert (shown["resolved_path"], shown["preview_hash"]) == ("vault.kv.put", "h")
+    assert _SECRET in repr(envelope), "the envelope itself is not changed"
+
+
+def test_the_class_stored_on_the_row_hides_the_free_data() -> None:
+    """The name of an imported operation says nothing; a connector stored the class."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_gh_target(tenant_id=_TENANT_A)
+    _register_recording_gh_connector()
+    desc_id = _seed_ingested_op(tenant_id=None, parameter_schema=_SCHEMA)
+
+    async def _store() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get_one(EndpointDescriptor, desc_id)
+            row.op_class = "credential_write"
+
+    asyncio.run(_store())
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        page = client.get(f"/ui/operations/run/{desc_id}").text
+    (control,) = re.findall(r'<textarea[^>]* name="p:/body/extra"[^>]*>', page)
+    assert "data-secret-param" in control
+    response = _post(
+        "/ui/operations/preview", {**_MINIMAL, "p:/body/extra": f'{{"a": "{_SECRET}"}}'}
+    )
+    assert response.status_code == 200, response.text
+    assert '"extra": "[REDACTED:param_name]"' in html.unescape(response.text)
+    assert _SECRET not in response.text + _audit_text()
+
+
+@pytest.mark.parametrize("schema", [None, [], {}, {"properties": None}, {"properties": {"a": 7}}])
+def test_a_preview_with_a_broken_schema_is_shown_as_it_is(schema: Any) -> None:
+    descriptor = EndpointDescriptor(op_id="t.op", source_kind="typed", parameter_schema=schema)
+    envelope = {"status": "ok", "redacted_body": {"a": [1, None]}, "query": None}
+    assert hide_secret_params(envelope, descriptor, {"a": [1, None]}) == envelope
+
+
+@pytest.mark.parametrize("path", ["/ui/operations/call", "/ui/operations/preview"])
+@pytest.mark.parametrize("mode", ["form", "json"])
+@pytest.mark.parametrize("levels", [90, 900, 4_000])
+def test_deeply_nested_json_is_hidden_or_refused(levels: int, mode: str, path: str) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_gh_target(tenant_id=_TENANT_A)
+    _register_recording_gh_connector()
+    _seed_ingested_op(tenant_id=None, parameter_schema=_SCHEMA)
+    nested = '{"a":' * levels + f'{{"password": "{_SECRET}"}}' + "}" * levels
+    minimal = '{"owner": "a", "repo": "b", "body": {"title": "t", "extra": '
+    response = _post(
+        path, {**_MINIMAL, "p:/body/extra": nested, "params": minimal + nested + "}}"}, mode=mode
+    )
+    if levels > 100:
+        assert response.status_code == 400, response.text
+        assert "nested too deep" in response.text
+    else:
+        assert response.status_code == 200, response.text
+        assert "nested too deep" not in response.text
+    assert _SECRET not in response.text + _audit_text()
+
+
+@pytest.mark.parametrize("path", ["/ui/operations/call", "/ui/operations/preview"])
+@pytest.mark.parametrize("name", ["p:/body/labels", "p:/gone", "params_mode"])
+@pytest.mark.parametrize("mode", ["form", "json"])
+def test_a_file_in_place_of_an_answer_stops_the_call(
+    monkeypatch: pytest.MonkeyPatch, path: str, name: str, mode: str
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_ingested_op(tenant_id=None, parameter_schema=_SCHEMA)
+    received = _patch_call_operation(monkeypatch, {"status": "ok", "op_id": _OP, "result": {}})
+    response = _post(path, _MINIMAL, mode=mode, files={name: ("a.txt", _SECRET.encode())})
+    assert response.status_code == 400, response.text
+    assert "not complete" in response.text
+    assert received == []
     assert _SECRET not in response.text + _audit_text()
 
 

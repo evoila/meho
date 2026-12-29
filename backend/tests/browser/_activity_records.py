@@ -64,6 +64,8 @@ RUN_SCHEMA: dict[str, Any] = {
                     "host has, and a change later needs a restart of the machine.",
                 },
                 "admin_password": {"type": "string", "description": "For the first sign-in"},
+                # Only the mark says that this number is a secret.
+                "unlock_code": {"type": "integer", "writeOnly": True},
                 "networks": {"type": "array", "items": {"type": "string"}},
                 "roles": {"type": "array", "items": {"enum": ["web", "database", "backup"]}},
                 "cloud_init_user_data_with_a_very_long_parameter_name_from_the_vendor": {
@@ -149,12 +151,13 @@ def activity_records(tenant: uuid.UUID, now: datetime) -> Iterator[object]:
 
 
 async def record_failed_trace(tenant: uuid.UUID, now: datetime) -> None:
-    """The trace of the failed run."""
+    """The trace of the failed run, with the notice that a secret may be left in it."""
     url = "https://cloud.example.test/orgs/example-organisation/virtual-machine-templates/x"
     made = await record_trace(
         audit_id=FAILED_ROW_ID,
         tenant_id=tenant,
         now=now,
+        redaction_uncertain=True,  # shows the notice above the spans
         spans=[
             SpanInput(
                 span_kind="vendor_call",

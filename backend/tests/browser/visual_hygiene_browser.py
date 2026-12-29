@@ -760,6 +760,13 @@ def test_activity_hub_visual_hygiene(
         )
 
         def check(vp_name: str, name: str, root: str) -> None:
+            # A window that still fades in has pale texts. An endless movement
+            # (a spinner) has no end to wait for.
+            page.evaluate(
+                "Promise.allSettled(document.getAnimations()"
+                ".filter(a => Number.isFinite(a.effect.getComputedTiming().endTime))"
+                ".map(a => a.finished))"
+            )
             capture_snapshot(page, f"activity_{name}_{theme}_{vp_name}")
             defects = audit_page_layout(page, root=root)
             low = too_low(page_text(page))
@@ -777,6 +784,7 @@ def test_activity_hub_visual_hygiene(
             check(vp_name, "run_form", "dialog[open]")
             dialog.locator("[name='p:/organisation']").fill("example-organisation-with-a-long-name")
             dialog.locator("[name='p:/body/admin_password']").fill(SECRET)
+            dialog.locator("[name='p:/body/unlock_code']").fill("48213")
             dialog.locator("[name='p:/body/networks']").fill("front\nback\nstorage\nbackup")
             dialog.locator("[name='p:/body/cpu_count']").fill("many")
             dialog.locator("[name='p:/body/metadata']").scroll_into_view_if_needed()

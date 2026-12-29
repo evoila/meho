@@ -22,6 +22,9 @@
 -#}
 {% from "_icons.html" import icon %}
 
+{#- Dots for a secret, until the "Show" box of its field is ticked. -#}
+{%- set hides_text = "[-webkit-text-security:disc] group-has-[[data-show-secret]:checked]:[-webkit-text-security:none]" -%}
+
 {%- macro control(field) -%}
   {%- set described = (field.uid ~ "-text") if field.description or field.hint else none -%}
   {%- if field.kind in ("choice", "boolean") -%}
@@ -43,11 +46,11 @@
       {% endfor %}
     </div>
   {%- elif field.kind in ("integer", "number") -%}
-    <input id="{{ field.uid }}" type="text" inputmode="{{ 'numeric' if field.kind == 'integer' else 'decimal' }}" name="{{ field.wire }}" class="input input-sm w-full" placeholder="{{ field.placeholder }}" autocomplete="off" {% if field.required %}aria-required="true"{% endif %} {% if described %}aria-describedby="{{ described }}"{% endif %} />
+    <input id="{{ field.uid }}" type="text" inputmode="{{ 'numeric' if field.kind == 'integer' else 'decimal' }}" name="{{ field.wire }}" class="input input-sm w-full{% if field.secret %} {{ hides_text }}{% endif %}" placeholder="{{ field.placeholder }}" autocomplete="off" {% if field.secret %}data-secret-param{% endif %} {% if field.required %}aria-required="true"{% endif %} {% if described %}aria-describedby="{{ described }}"{% endif %} />
   {%- else -%}
     {#- A text may have more lines (a key, a manifest), so it is never a
         one-line input: that one drops the line breaks. -#}
-    <textarea id="{{ field.uid }}" name="{{ field.wire }}" rows="{{ 1 if field.kind in ('text', 'scalar') else 3 }}" class="textarea textarea-sm field-sizing-content max-h-60 w-full resize-y {{ 'min-h-8' if field.kind in ('text', 'scalar') else 'min-h-18 font-mono text-xs' }}{% if field.secret %} [-webkit-text-security:disc] group-has-[[data-show-secret]:checked]:[-webkit-text-security:none]{% endif %}" placeholder="{{ field.placeholder }}" autocomplete="off" autocapitalize="off" spellcheck="false" {% if field.secret %}data-secret-param{% endif %} {% if field.required %}aria-required="true"{% endif %} {% if described %}aria-describedby="{{ described }}"{% endif %}></textarea>
+    <textarea id="{{ field.uid }}" name="{{ field.wire }}" rows="{{ 1 if field.kind in ('text', 'scalar') else 3 }}" class="textarea textarea-sm field-sizing-content max-h-60 w-full resize-y {{ 'min-h-8' if field.kind in ('text', 'scalar') else 'min-h-18 font-mono text-xs' }}{% if field.secret %} {{ hides_text }}{% endif %}" placeholder="{{ field.placeholder }}" autocomplete="off" autocapitalize="off" spellcheck="false" {% if field.secret %}data-secret-param{% endif %} {% if field.required %}aria-required="true"{% endif %} {% if described %}aria-describedby="{{ described }}"{% endif %}></textarea>
   {%- endif -%}
 {%- endmacro -%}
 

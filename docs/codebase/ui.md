@@ -1540,6 +1540,11 @@ operation, so nobody has to write or copy JSON.
   into fields (`param_form`) and the submitted fields back into parameters
   (`params_from_form`). Both run on the server, against the operation as the
   tenant of the session sees it now.
+- `ui/routes/operations/submitted_params.py` is the one reader of the submitted
+  form. The call, the preview and the role check before the call
+  (`require_ui_call_role`) all use it, so a Reader cannot ask for a change in
+  one view that the role check looks for in the other. A file in place of a
+  text, and values nested in more than 100 levels, refuse the call.
 - `operations/_params.html` draws the fields, `operations/_param_list.html`
   the parameter table of the detail dialog. With more than four optional
   parameters the optional ones are folded.
@@ -1553,8 +1558,13 @@ operation, so nobody has to write or copy JSON.
   answer names the parameters and never repeats a typed value.
 - A field cannot send an explicit `null` or an empty required list. The JSON
   view can.
-- A parameter whose name or schema says that it is a secret is masked while
-  it is typed, and the preview of the console hides its value.
+- A parameter whose name or schema (`writeOnly`, `format: password`) says that
+  it is a secret is masked while it is typed. So is the free JSON of an
+  operation whose stored class says that its call carries a secret. The shown
+  preview hides its
+  value in the path, the query and the body
+  (`ui/routes/operations/preview_secrets.py`). The `preview_hash` is made
+  before that, so it still stands for the exact call.
 - `static/src/app/operation-params.js` shows a refused preview, marks and
   focuses the named fields, and clears a preview after an edit, so a Run
   never carries the `preview_hash` of other parameters.

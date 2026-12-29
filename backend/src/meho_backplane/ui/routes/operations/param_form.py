@@ -30,7 +30,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from meho_backplane.broadcast.events import classify_op, scrub_secret_named_values
+from meho_backplane.broadcast.events import scrub_secret_named_values
+from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
 from meho_backplane.operations._param_errors import _local_ref
 
 __all__ = [
@@ -38,6 +39,9 @@ __all__ = [
     "ParamField",
     "ParamForm",
     "ParamFormError",
+    "field_kind",
+    "joined_schema",
+    "marked_secret",
     "param_form",
     "param_problems",
     "params_from_form",
@@ -76,6 +80,12 @@ _TYPE_LABELS: Final[dict[str, str]] = {
     "group": "group",
 }
 
+#: Fields a person types a value into. The others only offer listed answers,
+#: or hold other fields, so they have no typed secret to hide.
+_TYPED: Final[frozenset[str]] = frozenset(
+    {"text", "integer", "number", "scalar", "lines", "integers", "json"}
+)
+
 
 @dataclass(frozen=True)
 class ParamField:
@@ -92,7 +102,8 @@ class ParamField:
     #: Default and limits, in one line.
     hint: str = ""
     placeholder: str = ""
-    #: The name says that the value is a secret: the page hides what is typed.
+    #: The name or the schema says that the value is a secret: the page hides
+    #: what is typed.
     secret: bool = False
     #: ``(form value, label)`` of each answer of a choice.
     options: tuple[tuple[str, str], ...] = ()
@@ -152,10 +163,13 @@ class ParamFormError(ValueError):
 # --- from the schema to the fields -----------------------------------------
 
 
-def param_form(op_id: str, schema: object) -> ParamForm:
-    """The form for the parameters of *op_id*, from its parameter *schema*."""
-    root = _joined(schema, schema)
-    masks_json = classify_op(op_id) == "credential_write"
+def param_form(schema: object, op_class: str | None = None) -> ParamForm:
+    """The form for the parameters of an operation, from its parameter *schema*.
+
+    With an *op_class* whose call carries a secret, its free JSON is hidden too.
+    """
+    root = joined_schema(schema, schema)
+    masks_json = op_class in SECRET_REQUEST_OP_CLASSES
     fields = _fields_of(root, schema, pointer="", uid="param", depth=0, masks_json=masks_json)
     closed = root.get("additionalProperties") is False
     return ParamForm(
@@ -165,7 +179,7 @@ def param_form(op_id: str, schema: object) -> ParamForm:
     )
 
 
-def _joined(node: object, root: object, joins: int = _MAX_JOINS) -> Mapping[str, Any]:
+def joined_schema(node: object, root: object, joins: int = _MAX_JOINS) -> Mapping[str, Any]:
     """*node* with its ``$ref``, its ``allOf`` and a lone ``anyOf`` / ``oneOf`` branch put in.
 
     ``{"anyOf": [X, {"type": "null"}]}`` reads as X. A real choice between two
@@ -182,7 +196,8 @@ def _joined(node: object, root: object, joins: int = _MAX_JOINS) -> Mapping[str,
             node = _merged([target, rest])
             continue
         if isinstance(rest.get("allOf"), list):
-            node = _merged([_joined(part, root, left - 1) for part in rest.pop("allOf")] + [rest])
+            parts = [joined_schema(part, root, left - 1) for part in rest.pop("allOf")]
+            node = _merged([*parts, rest])
             continue
         for word in ("anyOf", "oneOf"):
             branches = rest.get(word)
@@ -221,7 +236,14 @@ def _names(value: object) -> list[str]:
 
 
 def _fields_of(
-    node: Mapping[str, Any], root: object, *, pointer: str, uid: str, depth: int, masks_json: bool
+    node: Mapping[str, Any],
+    root: object,
+    *,
+    pointer: str,
+    uid: str,
+    depth: int,
+    masks_json: bool,
+    marked: bool = False,
 ) -> tuple[ParamField, ...]:
     properties = _mapping(node.get("properties"))
     required = set(_names(node.get("required")))
@@ -230,7 +252,7 @@ def _fields_of(
     return tuple(
         _field(
             str(name),
-            _joined(sub, root),
+            joined_schema(sub, root),
             root,
             pointer=f"{pointer}/{_escaped(str(name))}",
             uid=f"{uid}-{index}",
@@ -238,6 +260,7 @@ def _fields_of(
             required=name in required,
             example=example.get(name),
             masks_json=masks_json,
+            marked=marked,
         )
         for index, (name, sub) in enumerate(properties.items())
         if sub is not False
@@ -255,19 +278,30 @@ def _field(
     required: bool,
     example: object,
     masks_json: bool,
+    marked: bool,
 ) -> ParamField:
     kind, options = _kind(node, root, depth)
-    secret = _is_secret(name, node) or (masks_json and kind == "json")
+    # The mark of an object counts for everything in it.
+    marked = marked or marked_secret(node)
+    secret = kind in _TYPED and (
+        marked or scrub_secret_named_values({name: "x"})[1] or (masks_json and kind == "json")
+    )
     description = node.get("description")
     children: tuple[ParamField, ...] = ()
     if kind == "group":
         children = _fields_of(
-            node, root, pointer=pointer, uid=uid, depth=depth + 1, masks_json=masks_json
+            node,
+            root,
+            pointer=pointer,
+            uid=uid,
+            depth=depth + 1,
+            masks_json=masks_json,
+            marked=marked,
         )
     placeholder = ""
     if kind == "json":
         placeholder = json.dumps(_sample(node, root, 0), ensure_ascii=False)
-    elif not secret:
+    elif not (secret or marked):
         placeholder = _example(node, example)
     return ParamField(
         wire=f"{FIELD_PREFIX}{pointer}",
@@ -276,7 +310,7 @@ def _field(
         kind=kind,
         required=required,
         description=description.strip() if isinstance(description, str) else "",
-        hint="" if secret else _hint(node),
+        hint="" if secret or marked else _hint(node),
         placeholder=placeholder,
         secret=secret,
         options=options,
@@ -298,7 +332,7 @@ def _kind(
         has_fields = bool(_mapping(node.get("properties")))
         return ("group" if has_fields and depth < _MAX_DEPTH - 1 else "json"), ()
     if types == {"array"}:
-        items = _joined(node.get("items"), root)
+        items = joined_schema(node.get("items"), root)
         listed = _listed(items)
         if listed:
             return "choices", listed
@@ -319,6 +353,11 @@ def _kind(
     return "json", ()
 
 
+def field_kind(node: Mapping[str, Any], root: object, depth: int) -> str:
+    """The kind of the field that the form shows for *node* at *depth*."""
+    return _kind(node, root, depth)[0]
+
+
 def _types(node: Mapping[str, Any]) -> set[str]:
     raw = node.get("type")
     named = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
@@ -336,10 +375,9 @@ def _listed(node: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     return tuple((json.dumps(v), v if isinstance(v, str) else json.dumps(v)) for v in values)
 
 
-def _is_secret(name: str, node: Mapping[str, Any]) -> bool:
-    if node.get("writeOnly") is True or node.get("format") == "password":
-        return True
-    return scrub_secret_named_values({name: "x"})[1]
+def marked_secret(node: Mapping[str, Any]) -> bool:
+    """The schema itself says that the value is a secret."""
+    return node.get("writeOnly") is True or node.get("format") == "password"
 
 
 def _hint(node: Mapping[str, Any]) -> str:
@@ -383,12 +421,12 @@ def _sample(node: Mapping[str, Any], root: object, depth: int) -> object:
         properties = _mapping(node.get("properties"))
         names = [n for n in _names(node.get("required")) if n in properties]
         return {
-            name: _sample(_joined(properties[name], root), root, depth + 1)
+            name: _sample(joined_schema(properties[name], root), root, depth + 1)
             for name in (names or list(properties)[:3])
         }
     if types == {"array"}:
         items = node.get("items")
-        return [] if items is None else [_sample(_joined(items, root), root, depth + 1)]
+        return [] if items is None else [_sample(joined_schema(items, root), root, depth + 1)]
     if types == {"boolean"}:
         return False
     return 0 if types and types <= {"integer", "number"} else "…"
@@ -546,7 +584,10 @@ def _escaped(name: str) -> str:
 #: Checks on how the inputs go together; the text of the dispatcher is for agents.
 _TOGETHER: Final[frozenset[str]] = frozenset({"anyOf", "oneOf", "allOf", "not"})
 
-_PATH_STEP: Final[re.Pattern[str]] = re.compile(r"\.([A-Za-z0-9_]+)")
+#: One name of a path: ``.name``, or ``['a name']`` when it has other characters.
+_PATH_STEP: Final[re.Pattern[str]] = re.compile(
+    r"""\.([A-Za-z0-9_]+)|\[(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")\]"""
+)
 
 
 def param_problems(envelope: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -563,7 +604,9 @@ def param_problems(envelope: Mapping[str, Any]) -> list[dict[str, str]]:
         path = str(entry.get("path") or "$")
         pointer, at = "", 1
         while step := _PATH_STEP.match(path, at):
-            pointer, at = f"{pointer}/{step.group(1)}", step.end()
+            name = step.group(1) or re.sub(r"\\(.)", r"\1", step.group(2) or step.group(3) or "")
+            pointer, at = f"{pointer}/{_escaped(name)}", step.end()
+        rest = path.removeprefix("$").removeprefix(".")
         if entry.get("validator") in _TOGETHER:
             text = (
                 "These parameters do not go together, or one is missing. "
@@ -575,7 +618,7 @@ def param_problems(envelope: Mapping[str, Any]) -> list[dict[str, str]]:
         out.append(
             {
                 "field": f"{FIELD_PREFIX}{pointer}" if pointer else "",
-                "name": path.removeprefix("$").removeprefix("."),
+                "name": _dotted(pointer) if at == len(path) else rest,
                 "text": text or "This value is not right.",
             }
         )

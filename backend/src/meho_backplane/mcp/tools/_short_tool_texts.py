@@ -19,6 +19,7 @@ from typing import Final
 
 from meho_backplane.mcp.short_texts import ShortText
 from meho_backplane.mcp.tools._kb_word_hint import QUERY_HINT
+from meho_backplane.operations._connector_guides import AGENT_GUIDE_LINE
 from meho_backplane.operations._group_listing_operations import GROUP_OPERATIONS_LINE
 from meho_backplane.operations._search_typed_first import INCLUDE_RAW_LINE
 from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_SHORT_TEXT
@@ -462,13 +463,11 @@ SEARCH_MEMORY_SHORT: Final = ShortText(
 LIST_OPERATION_GROUPS_SHORT: Final = ShortText(
     description=(
         "List the enabled operation groups of a connector, each with a "
-        "`when_to_use` text. Call this first when you do not know which operation "
-        "to use, then `search_operations` in the right group. A group can hold "
-        "reads and writes. An unknown `connector_id` fails; a connector that is not "
-        "ingested yet fails with the command to ingest it. An empty list means "
-        "nothing is enabled yet. Next page: `cursor` = `next_cursor`."
-        + INCLUDE_RAW_LINE
-        + GROUP_OPERATIONS_LINE
+        "`when_to_use` text. Call this first when you do not know the operation, "
+        "then `search_operations` in the right group. A group can hold reads and "
+        "writes. An unknown `connector_id` fails; one not ingested yet fails with "
+        "the ingest command. Empty list: nothing is enabled yet. Next page: "
+        "`cursor` = `next_cursor`." + AGENT_GUIDE_LINE + INCLUDE_RAW_LINE + GROUP_OPERATIONS_LINE
     ),
     inputs={
         "connector_id": '`<impl_id>-<version>`, e.g. "k8s-1.x". Not the product name.',

@@ -81,6 +81,7 @@ from meho_backplane.mcp.tools._call_operation_status import (
     read_own_request_over_mcp,
 )
 from meho_backplane.mcp.tools._group_operations import (
+    AGENT_GUIDE_OUTPUT_PROPERTY,
     GROUP_INPUT_PROPERTY,
     GROUP_NOTE_OUTPUT_PROPERTY,
     GROUP_OPERATIONS_OUTPUT_PROPERTIES,
@@ -120,6 +121,7 @@ from meho_backplane.operation_picks.recorder import (
     recorded_call,
     recorded_search,
 )
+from meho_backplane.operations._connector_guides import AGENT_GUIDE_LINE
 from meho_backplane.operations._contract_guidance import (
     CUT_MARK,
     GUIDANCE_MAX_CHARS,
@@ -398,6 +400,7 @@ register_mcp_tool(
             "default `limit=100`, max 500; pass the response's "
             "`next_cursor` back as the next call's `cursor` to fetch "
             "the next page. A `null` `next_cursor` is the end."
+            + AGENT_GUIDE_LINE
             + INCLUDE_RAW_LINE
             + GROUP_OPERATIONS_LINE
         ),
@@ -502,6 +505,7 @@ register_mcp_tool(
                 },
                 **GROUPS_RAW_OUTPUT_PROPERTY,
                 **GROUP_NOTE_OUTPUT_PROPERTY,
+                **AGENT_GUIDE_OUTPUT_PROPERTY,
             },
             "required": ["connector_id", "groups", "next_cursor"],
         },

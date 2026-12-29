@@ -138,3 +138,36 @@ func TestGroupsJSONKeepsTheOperationsField(t *testing.T) {
 		})
 	}
 }
+
+// TestAgentGuideIsPrintedAndKeptInJSON — the table names each guide, and
+// --json keeps the text, a null text and a read error.
+func TestAgentGuideIsPrintedAndKeptInJSON(t *testing.T) {
+	const start = `{"connector_id":"k8s-1.x","groups":[],"next_cursor":null,"agent_guide":`
+	guides := `{"uri":"meho://connectors/k8s-1.x/guide","guides":[` +
+		`{"id":"k8s.a","title":"Scale","when_to_use":"First.","applies_to":[{"connector":"k8s","versions":"*"}],"body":"Read."},` +
+		`{"id":"k8s.b","title":"Long","when_to_use":"Later.","applies_to":[{"connector":"k8s","versions":"*"}],"body":null}],"guides_more":2}`
+	failed := `{"uri":"meho://connectors/k8s-1.x/guide","error":"could not read"}`
+	for raw, wants := range map[string][]string{
+		start + guides + "}": {"guide: Scale — First.", "guide: Long — Later.", "guides not shown: 2"},
+		start + failed + "}": {"note: could not read"},
+	} {
+		var answer GroupsResponse
+		if err := json.Unmarshal([]byte(raw), &answer); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		var buf bytes.Buffer
+		printGroupsTable(&buf, &answer)
+		for _, want := range wants {
+			if !strings.Contains(buf.String(), want) {
+				t.Fatalf("output misses %q:\n%s", want, buf.String())
+			}
+		}
+		again, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if string(again) != raw {
+			t.Fatalf("--json changed the answer:\n got %s\nwant %s", again, raw)
+		}
+	}
+}

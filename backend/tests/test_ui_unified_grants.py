@@ -648,7 +648,7 @@ def test_service_field_errors_show_next_to_their_field(
     response = _post_create(_service_form(**overrides))
     assert response.status_code == 422, response.text
     assert f'data-error-for="{field}"' in response.text
-    assert 'class="alert alert-error"' not in response.text
+    assert 'data-error-for="__root__"' not in response.text
 
 
 @pytest.mark.parametrize(
@@ -688,7 +688,7 @@ def test_wrong_agent_target_scope_shows_next_to_the_target_scope_field() -> None
     assert response.status_code == 422, response.text
     assert 'data-error-for="target_scope"' in response.text
     assert "is not a valid UUID string" in response.text
-    assert 'class="alert alert-error"' not in response.text
+    assert 'data-error-for="__root__"' not in response.text
 
 
 def test_a_target_named_twice_shows_next_to_the_targets_field() -> None:

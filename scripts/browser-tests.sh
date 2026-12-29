@@ -25,6 +25,7 @@ shard_1=(
 )
 shard_2=(
   tests/browser/topology_browser.py
+  tests/browser/topology_drawer_browser.py
   tests/browser/estate_tray_browser.py
   tests/browser/security_baseline.py
   tests/browser/approvals_browser.py

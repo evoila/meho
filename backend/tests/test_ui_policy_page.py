@@ -198,8 +198,11 @@ def test_the_admin_of_another_tenant_sees_no_risk_level_edit(
     assert "touches shared storage" not in other.text and _OP_ID not in other.text
 
 
+@pytest.mark.parametrize(
+    ("mine", "other"), [(_TENANT_A, _TENANT_B), (_TENANT_B, _TENANT_A)], ids=["a", "b"]
+)
 def test_a_platform_admin_sees_only_the_risk_level_edits_of_the_current_tenant(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, mine: uuid.UUID, other: uuid.UUID
 ) -> None:
     """A Platform Admin may read every tenant, but the page says "this tenant"."""
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -223,18 +226,18 @@ def test_a_platform_admin_sees_only_the_risk_level_edits_of_the_current_tenant(
                 )
 
     asyncio.run(_store())
-    for mine, other in ((_TENANT_A, _TENANT_B), (_TENANT_B, _TENANT_A)):
-        with _signed_in(
-            monkeypatch, TenantRole.TENANT_ADMIN, platform_admin=True, tenant_id=mine
-        ) as (client, _csrf):
-            page = client.get(_RISK_LEVELS)
-        assert page.status_code == 200, page.text
-        rows = re.findall(r"<tr data-policy-risk-edit data-op-id.*?</tr>", page.text, re.S)
-        assert len(rows) == 2
-        for row in rows:
-            assert ("whole install" in row) == (edits[None] in row)
-            assert ("this tenant" in row) == (edits[mine] in row)
-        assert edits[other] not in page.text
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, platform_admin=True, tenant_id=mine) as (
+        client,
+        _csrf,
+    ):
+        page = client.get(_RISK_LEVELS)
+    assert page.status_code == 200, page.text
+    rows = re.findall(r"<tr data-policy-risk-edit data-op-id.*?</tr>", page.text, re.S)
+    assert len(rows) == 2
+    for row in rows:
+        assert ("whole install" in row) == (edits[None] in row)
+        assert ("this tenant" in row) == (edits[mine] in row)
+    assert edits[other] not in page.text
 
 
 @pytest.mark.parametrize(

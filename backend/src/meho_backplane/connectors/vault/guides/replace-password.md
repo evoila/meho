@@ -4,7 +4,7 @@ title: Replace a stored password without showing it
 when_to_use: A password in Vault KV must change, and the product that uses it must get the same new value.
 applies_to:
   - connector: vault
-    versions: ">=1.18,<3.0"
+    versions: "*"
 operations:
   - vault.sys.health
   - vault.kv.read_hidden

@@ -101,11 +101,13 @@ def test_every_listed_operation_is_used_in_the_guide_text() -> None:
         (K8S_GUIDE, "k8s", None, False),
         (VAULT_GUIDE, "vault", "1.20.4+ent", True),
         (VAULT_GUIDE, "vault", "2.2.0", True),
-        (VAULT_GUIDE, "vault", "1.17.6", False),
-        (VAULT_GUIDE, "vault", None, False),
+        (VAULT_GUIDE, "vault", "1.17.6", True),
+        (VAULT_GUIDE, "vault", None, True),
+        (VAULT_GUIDE, "vault", "", True),
+        (VAULT_GUIDE, "vault", "not-a-version", True),
     ],
 )
-def test_shipped_guide_fits_the_versions_its_connector_supports(
+def test_shipped_guide_fits_the_versions_it_is_written_for(
     guide_id: str, connector: str, version: str | None, kept: bool
 ) -> None:
     guide = _shipped()[guide_id]
@@ -117,8 +119,8 @@ def test_shipped_guide_fits_the_versions_its_connector_supports(
 def test_two_estates_get_only_their_own_guides() -> None:
     guides = _shipped()
     pair = [guides[K8S_GUIDE], guides[VAULT_GUIDE]]
-    first = filter_guides_for_estate(pair, {"k8s", "vault"}, {"k8s": ["v1.34.2"]})
-    second = filter_guides_for_estate(pair, {"k8s", "vault"}, {"vault": ["1.20.4"]})
+    first = filter_guides_for_estate(pair, {"k8s"}, {"k8s": ["v1.34.2"]})
+    second = filter_guides_for_estate(pair, {"vault"}, {"vault": ["1.20.4"]})
     assert [guide.id for guide in first] == [K8S_GUIDE]
     assert [guide.id for guide in second] == [VAULT_GUIDE]
 

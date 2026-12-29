@@ -328,7 +328,7 @@ def test_step_one_sends_the_same_secret_ref_and_drops_kept_logins(
     assert response.status_code == 200, response.text
     assert _states(response.text) == ["ok", "ok", "ok"]
     assert f"secret/{ref}" in response.text
-    assert "version 3" in response.text
+    assert "version 3, changed 2026-11-20 10:00 UTC" in response.text
     forget.assert_awaited()
     after = _load_target()
     assert after.secret_ref == ref

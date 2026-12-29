@@ -107,13 +107,15 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         ),
     ),
     Workspace(
-        "systems",
-        "Systems",
+        "infrastructure",
+        "Infrastructure",
         "server",
         (
             NavPage("connectors", "/ui/connectors", "Targets"),
             NavPage("topology", "/ui/topology/estate", "Topology"),
             NavPage("connectors-registry", "/ui/connectors/registry", "Connectors"),
+            NavPage("runners", "/ui/runners", "Runners"),
+            NavPage("pairing", "/ui/pairing", "Pairing"),
         ),
     ),
     Workspace(
@@ -132,7 +134,6 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         (
             NavPage("checks", "/ui/checks", "Checks"),
             NavPage("sensors", "/ui/sensors", "Sensors"),
-            NavPage("runners", "/ui/runners", "Runners"),
         ),
     ),
     Workspace(
@@ -168,7 +169,6 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
             NavPage("blocked-people", "/ui/blocked-people", "Blocked people", _ADMIN, True),
             NavPage("keycloak", "/ui/keycloak", "Keycloak"),
             NavPage("vault", "/ui/vault", "Vault"),
-            NavPage("pairing", "/ui/pairing", "Pairing"),
             NavPage("settings", "/ui/settings", "Settings file", _ADMIN),
         ),
         pinned=True,

@@ -184,21 +184,7 @@
       {% endif %}
 
       {# ---------- Credential card ---------- #}
-      {# Loaded from its own route when the page opens, so the page itself
-         never waits for the secret store. #}
-      <div
-        id="credential-card-slot"
-        hx-get="/ui/connectors/target/{{ target.name | urlencode }}/credential"
-        hx-trigger="load"
-        hx-swap="outerHTML"
-      >
-        <article class="card bg-base-100 border-base-300 border shadow-sm" aria-label="Credential">
-          <div class="card-body">
-            <h2 class="card-title text-base">Credential</h2>
-            <p class="text-sm text-muted">Loading&hellip;</p>
-          </div>
-        </article>
-      </div>
+      {% include "connectors/_credential_slot.html" %}
 
       {# ---------- Recent ops card ---------- #}
       {% include "connectors/_recent_ops.html" %}

@@ -1,0 +1,35 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Step 3 of the "Add target" wizard: the target is saved. The credential card
+  and the test are the ones of the target page. With ``autostart`` the test
+  starts by itself, because the login is already stored.
+
+  Context: ``target`` (its name), ``target_page``, ``warnings``, ``autostart``,
+  ``wizard_url``.
+-#}
+{% from "_ui_kit.html" import notice %}
+{% from "connectors/_target_wizard_steps.html" import wizard_steps %}
+<div id="target-wizard" class="space-y-4" data-wizard-done>
+  {{ wizard_steps(3) }}
+  <div role="status">
+    <h2 class="wrap-anywhere text-lg font-semibold" tabindex="-1" data-wizard-heading>{{ target.name }} is added</h2>
+    <p class="text-sm text-muted">
+      {% if autostart %}The connection test starts by itself. The target stays, whatever the test says.
+      {% else %}Store its login, then test the connection. A new login can wait for approval first.{% endif %}
+    </p>
+  </div>
+  {% for warning in warnings %}{{ notice(warning, tone="warning") }}{% endfor %}
+  {% if autostart %}
+    {% include "connectors/_test_connection.html" %}
+    {% include "connectors/_credential_slot.html" %}
+  {% else %}
+    {% include "connectors/_credential_slot.html" %}
+    {% include "connectors/_test_connection.html" %}
+  {% endif %}
+  <div class="flex flex-wrap justify-end gap-2">
+    <a href="{{ wizard_url }}" class="btn btn-ghost btn-sm">Add another target</a>
+    <a href="{{ target_page }}" class="btn btn-primary btn-sm">Open target</a>
+  </div>
+</div>

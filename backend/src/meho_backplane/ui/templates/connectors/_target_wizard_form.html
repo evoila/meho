@@ -1,0 +1,165 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Steps 1 and 2 of the "Add target" wizard, in one form. The server marks the
+  open step; ``target-wizard.js`` changes it. The answer replaces the whole
+  ``#target-wizard``, so a refused form (422) comes back with what the person
+  typed.
+
+  Context: ``step``, ``values``, ``errors``, ``product_options``,
+  ``auth_models``, ``declared`` (see ``_target_declared_fields.html``),
+  ``secret_folder`` (the folder the secret list opens in), ``wizard_url``.
+-#}
+{% from "_ui_kit.html" import notice %}
+{% from "connectors/_target_wizard_steps.html" import wizard_steps %}
+{%- set fields_url = "/ui/connectors/target-form/create/fields" -%}
+{%- set login = values.get("login") or "later" -%}
+{%- set auth_texts = {
+      "shared_service_account": "One service account for everybody",
+      "per_user": "Each person with their own account",
+      "impersonation": "A service account that acts for the person",
+    } -%}
+
+{% macro problem(name) -%}
+{% if name in errors %}<span class="text-xs text-error" role="alert" data-error-for="{{ name }}">{{ errors[name] }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro text_field(name, label, hint=none, required=false, max=200, mono=false) -%}
+<label class="flex flex-col gap-1">
+  <span class="text-sm font-medium">{{ label }}{% if required %} <span class="text-error" aria-hidden="true">*</span>{% endif %}</span>
+  <input
+    type="text"
+    name="{{ name }}"
+    value="{{ values.get(name) or '' }}"
+    maxlength="{{ max }}"
+    {% if required %}required{% endif %}
+    autocomplete="off"
+    spellcheck="false"
+    class="input input-sm w-full{% if mono %} font-mono{% endif %}{% if name in errors %} input-error{% endif %}"
+  />
+  {% if hint %}<span class="text-xs text-subtle">{{ hint }}</span>{% endif %}
+  {{ problem(name) }}
+</label>
+{%- endmacro %}
+
+{% macro login_choice(key, title, text) -%}
+<label class="flex cursor-pointer items-start gap-3 rounded-box border border-base-300 p-3 has-checked:border-primary has-checked:bg-primary/5">
+  <input type="radio" name="login" value="{{ key }}" id="target-login-{{ key }}" class="radio radio-sm radio-primary mt-0.5" {% if login == key %}checked{% endif %} />
+  <span class="min-w-0">
+    <span class="block text-sm font-medium">{{ title }}</span>
+    <span class="block text-xs text-muted">{{ text }}</span>
+  </span>
+</label>
+{%- endmacro %}
+
+<div id="target-wizard" class="space-y-4">
+  {{ wizard_steps(step) }}
+  <form
+    hx-post="{{ wizard_url }}"
+    hx-target="#target-wizard"
+    hx-swap="outerHTML"
+    hx-disabled-elt="find button[type=submit]"
+    hx-disinherit="*"
+    class="card border border-base-300 bg-base-100 shadow-sm"
+    aria-label="Add target"
+  >
+    <fieldset class="card-body gap-4" data-wizard-step="1" {% if step != 1 %}hidden{% endif %}>
+      <legend class="sr-only">System</legend>
+      <div class="grid gap-4 md:grid-cols-2">
+        <label class="flex flex-col gap-1">
+          <span class="text-sm font-medium">Product <span class="text-error" aria-hidden="true">*</span></span>
+          <select
+            name="product"
+            required
+            hx-get="{{ fields_url }}"
+            hx-trigger="change"
+            hx-target="#target-declared-fields"
+            hx-swap="innerHTML"
+            hx-include="[name='port'],[name='declared_port']"
+            class="select select-sm w-full{% if 'product' in errors %} select-error{% endif %}"
+          >
+            <option value="">Choose a product</option>
+            {% for option in product_options %}
+            <option value="{{ option }}" {% if option == values.get("product") %}selected{% endif %}>{{ option }}</option>
+            {% endfor %}
+          </select>
+          {{ problem("product") }}
+        </label>
+        {{ text_field("name", "Name", "People and agents call the system by this name. It cannot change later.", required=true) }}
+        {{ text_field("host", "Host", "A host name or an IP address, without https://.", required=true, max=512, mono=true) }}
+        {%- set port_value = values.get("port") or "" -%}
+        {%- set port_oob = false -%}
+        {%- set port_error = errors.get("port", "") -%}
+        {% include "connectors/_target_port_field.html" %}
+      </div>
+      <div data-wizard-product="keycloak" {% if values.get("product") != "keycloak" and "managed_realm" not in errors %}hidden{% endif %}>
+        {{ text_field("managed_realm", "Managed realm", "The Keycloak realm that MEHO manages. A Keycloak target needs it.") }}
+      </div>
+      <div id="target-declared-fields" class="space-y-3">
+        {% if declared %}{% include "connectors/_target_declared_fields.html" %}{% endif %}
+      </div>
+      <details {% if "aliases" in errors or "notes" in errors %}open{% endif %}>
+        <summary class="cursor-pointer text-sm font-medium">More settings</summary>
+        <div class="mt-3 space-y-3">
+          {{ text_field("aliases", "Other names", "With commas between them.", max=2048) }}
+          <label class="flex flex-col gap-1">
+            <span class="text-sm font-medium">Notes</span>
+            <textarea name="notes" maxlength="8192" rows="3" class="textarea textarea-sm w-full">{{ values.get("notes") or "" }}</textarea>
+            {{ problem("notes") }}
+          </label>
+          <label class="flex cursor-pointer items-center gap-3">
+            <input type="checkbox" name="vpn_required" value="true" class="checkbox checkbox-sm" {% if values.get("vpn_required") == "true" %}checked{% endif %} />
+            <span class="text-sm font-medium">People need a VPN to reach this system</span>
+          </label>
+        </div>
+      </details>
+      <div class="flex flex-wrap justify-end gap-2">
+        <a href="/ui/connectors" class="btn btn-ghost btn-sm">Cancel</a>
+        <button type="button" class="btn btn-primary btn-sm" data-wizard-go="2">Next: login</button>
+      </div>
+    </fieldset>
+
+    <fieldset class="card-body gap-4" data-wizard-step="2" {% if step != 2 %}hidden{% endif %}>
+      <legend class="sr-only">Login</legend>
+      {% if "_form" in errors %}{{ notice(errors["_form"], tone="error", title="The target was not added") }}{% endif %}
+      <div role="radiogroup" aria-label="Where the login is" class="grid gap-3 md:grid-cols-3">
+        {{ login_choice("later", "Enter it in the next step", "You type the login after the target is added. MEHO keeps it in the secret store.") }}
+        {{ login_choice("stored", "Pick it from Vault", "The login is already in your tenant's Vault folder.") }}
+        {{ login_choice("typed", "Type its path", "For another secret store, or a folder that you cannot open here.") }}
+      </div>
+      {{ problem("login") }}
+      <div data-wizard-login="stored" class="space-y-2" {% if login != "stored" %}hidden{% endif %}>
+        {% if login == "stored" %}{{ problem("secret_ref") }}{% endif %}
+        <div
+          id="target-secrets"
+          hx-get="/ui/connectors/target-form/secrets?folder={{ secret_folder | urlencode }}&amp;picked={{ (values.get('secret_ref') or '') | urlencode }}"
+          hx-trigger="{% if login == 'stored' %}load{% else %}change from:#target-login-stored once{% endif %}"
+          hx-swap="outerHTML"
+        >
+          <p class="text-sm text-muted">MEHO lists the secrets of your tenant here.</p>
+        </div>
+      </div>
+      <div data-wizard-login="typed" {% if login != "typed" %}hidden{% endif %}>
+        {{ text_field("typed_secret_ref", "Path of the secret", "Only the path, never the password itself. Example: gsm:my-project/my-secret", max=1024, mono=true) }}
+        {% if login == "typed" %}{{ problem("secret_ref") }}{% endif %}
+      </div>
+      <label class="flex flex-col gap-1">
+        <span class="text-sm font-medium">Who MEHO signs in as</span>
+        <select name="auth_model" required class="select select-sm w-full md:w-96{% if 'auth_model' in errors %} select-error{% endif %}">
+          {% for option in auth_models %}
+          <option value="{{ option }}" {% if option == (values.get("auth_model") or "shared_service_account") %}selected{% endif %}>{{ auth_texts.get(option, option) }}</option>
+          {% endfor %}
+        </select>
+        {{ problem("auth_model") }}
+      </label>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" class="btn btn-ghost btn-sm" data-wizard-go="1">Back</button>
+        <button type="submit" class="btn btn-primary btn-sm">
+          <span data-wizard-submit="later" {% if login != "later" %}hidden{% endif %}>Add target</span>
+          <span data-wizard-submit="now" {% if login == "later" %}hidden{% endif %}>Add target and test it</span>
+        </button>
+      </div>
+    </fieldset>
+  </form>
+</div>

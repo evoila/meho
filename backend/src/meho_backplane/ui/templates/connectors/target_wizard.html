@@ -1,0 +1,29 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The page of the "Add target" wizard (``ui/routes/connectors/target_wizard.py``).
+  The answer of the form replaces ``#target-wizard``: the form again with its
+  errors, or step 3.
+-#}
+{% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
+
+{% block page_title %}Add target &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="max-w-4xl space-y-4" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <nav aria-label="Breadcrumb" class="text-xs text-muted">
+    <a href="/ui/connectors" class="link link-hover">Targets</a>
+    <span aria-hidden="true">/</span>
+    <span>Add target</span>
+  </nav>
+  {{ page_header("Add target", intro="Name the system, choose its login, then test the connection.") }}
+  {% include "connectors/_target_wizard_form.html" %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+  <script src="/ui/static/src/app/target-wizard.js" defer></script>
+  <script src="/ui/static/src/app/credential-card.js" defer></script>
+{% endblock %}

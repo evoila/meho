@@ -82,6 +82,7 @@ from meho_backplane.ui.routes.connectors.registry_actions import build_registry_
 from meho_backplane.ui.routes.connectors.registry_list import build_registry_list_router
 from meho_backplane.ui.routes.connectors.review_router import build_review_router
 from meho_backplane.ui.routes.connectors.review_switches import build_review_switch_router
+from meho_backplane.ui.routes.connectors.target_wizard import build_target_wizard_router
 
 __all__ = ["build_router"]
 
@@ -113,6 +114,7 @@ def build_router() -> APIRouter:
     router = APIRouter()
     router.include_router(build_list_router())
     router.include_router(build_forms_router())
+    router.include_router(build_target_wizard_router())
     router.include_router(build_high_risk_router())
     router.include_router(build_import_router())
     # #4711: literal ``/ui/connectors/overrides`` must win over the old

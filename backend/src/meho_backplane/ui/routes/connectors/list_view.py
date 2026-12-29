@@ -389,7 +389,7 @@ async def _render(
         "direction": direction,
         "next_direction_for": _next_direction_factory(sort, direction),
         "csrf_token": csrf_token,
-        # tenant_admin gate for the "Create target" button (T2 #874).
+        # tenant_admin gate for the "Add target" button (T2 #874).
         # The create / edit routes re-check the role server-side via
         # ``resolve_operator_or_403``; the template hides the affordance
         # from operators who can't use it so the button only surfaces to

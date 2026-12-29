@@ -3399,7 +3399,7 @@
           "topology"
         ],
         "summary": "Refresh",
-        "description": "Rediscover *target_name*'s topology and reconcile it into the graph.\n\nWraps :func:`~meho_backplane.topology.refresh.refresh_target_topology`.\n*target_name* is resolved tenant-scoped via\n:func:`~meho_backplane.targets.resolver.resolve_target` (alias-\naware, 404 with near-misses when nothing matches) \u2014 so a principal\ncan only ever refresh a target in their own tenant and the\nreconcile writes every row under ``operator.tenant_id``.\nCross-tenant refresh is impossible: there is no path by which a\ntarget id from another tenant reaches the service.\n\nThe refresh service writes its own domain-level ``audit_log`` row\n(``op_id=\"topology.refresh\"``, ``op_class=\"read\"``, the per-target\nnode/edge counts in ``payload``) and publishes one fail-open\nbroadcast event inside its own transaction; this route binds the\nsame op identity for the chassis HTTP-level audit row so both rows\nclassify consistently.\n\nConnector-resolution failures inside the service surface as\nstructured JSON rather than a bare 500 (#2092): a ``product`` no\nregistered connector supports returns 422 ``no_matching_connector``;\na resolution tie returns 409 ``ambiguous_connector`` with the\ncandidate ``(product, version, impl_id)`` triples.\n\nA target whose connector resolves but ships **no topology\npopulator** (the base ``discover_topology`` no-op) still returns\n200 with all-zero counts, but the body carries an explicit\n``no_populator_for_product`` slug plus the ``populated_products``\nthat do refresh meaningfully (#2093) \u2014 distinguishing the\ncoverage-gap no-op from a populator run that reconciled zero\nchanges (both fields null).\n\nA service login with a read scope refreshes only targets inside that\nscope. For any other target it gets 403 ``read_scope_denied``. An agent\nneeds a grant that lets it run ``topology.refresh`` on the target at\nonce; else it gets 403 ``agent_no_grant`` or ``agent_grant_denied``.\nIn a hosted agent run, the run's agent needs that grant. A revoked\nagent login gets 403 ``policy_denied``. In each case MEHO does not\ncall the connector.",
+        "description": "Rediscover *target_name*'s topology and reconcile it into the graph.\n\nWraps :func:`~meho_backplane.topology.refresh.refresh_target_topology`.\n*target_name* is resolved tenant-scoped via\n:func:`~meho_backplane.targets.resolver.resolve_target` (alias-\naware, 404 with near-misses when nothing matches) \u2014 so a principal\ncan only ever refresh a target in their own tenant and the\nreconcile writes every row under ``operator.tenant_id``.\nCross-tenant refresh is impossible: there is no path by which a\ntarget id from another tenant reaches the service.\n\nThe refresh service writes its own domain-level ``audit_log`` row\n(``op_id=\"topology.refresh\"``, ``op_class=\"read\"``, the per-target\nnode/edge counts in ``payload``) and publishes one fail-open\nbroadcast event inside its own transaction; this route binds the\nsame op identity for the chassis HTTP-level audit row so both rows\nclassify consistently.\n\nA refresh that cannot read the target answers with ``detail.error`` (a\nstable code) and ``detail.message`` (what to fix), never with a bare 500\n(#2092). 422 ``no_matching_connector``: no connector supports its\n``product``. 409 ``ambiguous_connector``: more than one connector fits;\n``candidates`` lists them. 424: a setting of the target, its secret or the\nlogin of the caller stops the read. 502: the target or the\nsecret store refused MEHO, did not answer, showed a certificate MEHO does\nnot trust, or gave an answer MEHO cannot use. In each case the graph stays\nas it was. The text never holds a secret or an answer of the target.\n\nA target whose connector resolves but ships **no topology\npopulator** (the base ``discover_topology`` no-op) still returns\n200 with all-zero counts, but the body carries an explicit\n``no_populator_for_product`` slug plus the ``populated_products``\nthat do refresh meaningfully (#2093) \u2014 distinguishing the\ncoverage-gap no-op from a populator run that reconciled zero\nchanges (both fields null).\n\nA service login with a read scope refreshes only targets inside that\nscope. For any other target it gets 403 ``read_scope_denied``. An agent\nneeds a grant that lets it run ``topology.refresh`` on the target at\nonce; else it gets 403 ``agent_no_grant`` or ``agent_grant_denied``.\nIn a hosted agent run, the run's agent needs that grant. A revoked\nagent login gets 403 ``policy_denied``. In each case MEHO does not\ncall the connector.",
         "operationId": "refresh_api_v1_topology_refresh__target_name__post",
         "parameters": [
           {
@@ -3515,6 +3515,66 @@
                       "required": [
                         "error",
                         "product",
+                        "message"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "424": {
+            "description": "A setting of the target, its secret, or the login of the caller stops the read of the target. ``message`` says what to fix. The graph stays as it was.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "object",
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "message"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The target or the secret store refused MEHO, did not answer, showed a certificate MEHO does not trust, or gave an answer MEHO cannot use. The graph stays as it was.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "object",
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
                         "message"
                       ]
                     }

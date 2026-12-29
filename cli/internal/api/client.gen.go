@@ -72315,6 +72315,18 @@ type RefreshApiV1TopologyRefreshTargetNamePostResponse struct {
 			Product string                                                  `json:"product"`
 		} `json:"detail"`
 	}
+	JSON424 *struct {
+		Detail struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		} `json:"detail"`
+	}
+	JSON502 *struct {
+		Detail struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		} `json:"detail"`
+	}
 }
 type RefreshApiV1TopologyRefreshTargetNamePost409DetailError string
 type RefreshApiV1TopologyRefreshTargetNamePost422DetailError string
@@ -93637,6 +93649,30 @@ func ParseRefreshApiV1TopologyRefreshTargetNamePostResponse(rsp *http.Response) 
 			return nil, err
 		}
 		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 424:
+		var dest struct {
+			Detail struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			} `json:"detail"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON424 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest struct {
+			Detail struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			} `json:"detail"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
 
 	}
 

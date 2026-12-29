@@ -84,6 +84,8 @@ Recoverable typed errors
 * :class:`~meho_backplane.targets.resolver.TargetNotFoundError` re-renders
   the refresh result with the 404 near-miss hint (the candidate target
   names) rather than an empty 200.
+* A refresh MEHO refused, or that could not read the target, renders
+  ``_refresh_failed.html`` with what to fix, never a bare 500.
 
 Tenant isolation
 ----------------
@@ -109,7 +111,6 @@ from meho_backplane.audit_cutover import note_preview
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdgeKind
-from meho_backplane.operations.live_read_gate import LiveReadDeniedError
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -120,6 +121,7 @@ from meho_backplane.topology.bulk_import import (
     bulk_import_edges,
 )
 from meho_backplane.topology.refresh import refresh_target_topology
+from meho_backplane.topology.refresh_errors import refresh_failure
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
@@ -149,6 +151,9 @@ _BULK_MAX_BYTES = 256 * 1024
 #: row — so this list is advisory (single source of truth: a future
 #: widening of :class:`GraphEdgeKind` lands in the hint list for free).
 _EDGE_KIND_OPTIONS = [k.value for k in GraphEdgeKind]
+
+#: Marks an error answer that ``topology-views.js`` may show under **Refresh**.
+_REFRESH_ERROR_HEADERS = {"X-MEHO-Fragment": "refresh-error"}
 
 
 # ---------------------------------------------------------------------------
@@ -455,8 +460,9 @@ async def _refresh(
     reconcile transaction) — the same lifecycle the REST refresh handler's
     ``get_raw_session`` dependency yields.
 
-    A target outside the read scope of a service login answers 403
-    ``read_scope_denied``, the same as the REST refresh route.
+    A refresh that is refused, or that cannot read the target, renders what
+    to fix with the status and code of the REST refresh route
+    (:func:`~meho_backplane.topology.refresh_errors.refresh_failure`).
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
@@ -474,8 +480,17 @@ async def _refresh(
             )
         try:
             result = await refresh_target_topology(target, operator)
-        except LiveReadDeniedError as exc:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=exc.reason) from exc
+        except Exception as exc:
+            failure = await refresh_failure(exc, target=target, operator=operator)
+            if failure is None:
+                raise
+            return get_templates().TemplateResponse(
+                request,
+                "topology/_refresh_failed.html",
+                {"failure": failure, "target_name": target_name},
+                status_code=failure.status_code,
+                headers=_REFRESH_ERROR_HEADERS,
+            )
 
     _log.info(
         "ui_topology_refresh",
@@ -523,6 +538,7 @@ def _render_refresh_not_found(
             "is_ambiguous": status_code == 409,
         },
         status_code=status_code,
+        headers=_REFRESH_ERROR_HEADERS,
     )
 
 

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Final
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -68,6 +69,7 @@ from sqlalchemy.orm import aliased, defer
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import AuditLog, GraphEdge, GraphNode, GraphNodeIdentity
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.no_store import set_no_store
 from meho_backplane.topology.health import NodeHealth, load_estate_health
 from meho_backplane.topology.identity_mode import not_legacy_scope
@@ -348,6 +350,15 @@ _FOCUS_LINKS: Final = (
 )
 
 
+def _in_utc(at: datetime) -> datetime:
+    """The same moment in UTC, because the drawer prints "UTC" behind each time.
+
+    SQLite returns a time without an offset, and a database session can have
+    another time zone.
+    """
+    return as_utc(at).astimezone(UTC)
+
+
 def _build_drawer_context(
     *,
     node: GraphNode,
@@ -379,9 +390,11 @@ def _build_drawer_context(
             for label, mode, end in _FOCUS_LINKS
         ],
         "node": node,
+        "first_seen": _in_utc(node.first_seen),
+        "last_seen": _in_utc(node.last_seen) if node.last_seen else None,
         "outgoing_edges": outgoing,
         "incoming_edges": incoming,
-        "recent_ops": recent_ops,
+        "recent_ops": [(op, _in_utc(op.occurred_at)) for op in recent_ops],
         "identities": identities or [],
         "structured_props": format_structured_props(node.properties),
         "node_health": node_health or NodeHealth(node.id),

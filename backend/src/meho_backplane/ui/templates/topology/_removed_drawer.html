@@ -47,7 +47,7 @@
         This is the last state MEHO knows. The node is not in the estate any more, so you can only
         read this.
       </p>
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm" data-test="removed-facts">
+      <dl class="grid grid-cols-[fit-content(45%)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm" data-test="removed-facts">
         {{ time_row("Removed", found.detail.removed_at) }}
         {{ row("Kind", found.detail.kind) }}
         {{ row("Was in", found.group_label) }}
@@ -59,7 +59,7 @@
       <section class="space-y-1">
         <h3 class="text-sm font-semibold">Last known properties</h3>
         {% if properties %}
-          <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm" data-test="removed-properties">
+          <dl class="grid grid-cols-[fit-content(45%)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm" data-test="removed-properties">
             {% for label, value in properties %}
               {{ row(label, value) }}
             {% endfor %}

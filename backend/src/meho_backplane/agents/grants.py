@@ -544,7 +544,7 @@ class AgentGrantService:
             stmt = (
                 select(AgentPermission)
                 .where(AgentPermission.tenant_id == tenant_id)
-                .order_by(AgentPermission.created_at.desc())
+                .order_by(AgentPermission.created_at.desc(), AgentPermission.id.desc())
                 .limit(limit)
                 .offset(offset)
             )

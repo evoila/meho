@@ -512,6 +512,7 @@ _READER_CALLERS: dict[tuple[str, str], str] = {
     ("operations/approval_queue.py", "not_readable_in"): "ApprovePolicy.not_readable_in, the fact",
     ("policy/approvals_part.py", "not_readable_in"): "the fact alone, by isinstance",
     ("ui/routes/policy/page.py", "_policy_page"): "shows the alert",
+    ("ui/routes/policy/page.py", "_risk_levels_page"): "shows the alert, every level waits",
     ("ui/routes/policy/tenant_edit.py", "approver_choices"): "empty: an alert and no form",
     ("connectors/policy/read.py", "_summary"): "policy.read is an error, no part is shown",
     ("ui/routes/roles.py", "_roles_page"): "shows the alert, only a Platform Admin approves",

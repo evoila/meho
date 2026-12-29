@@ -17,7 +17,7 @@
 {% block content %}
 <section class="mx-auto max-w-xl space-y-4" data-testid="grant-touch-result">
   <h1 class="text-xl font-semibold">Passkey touch</h1>
-  <div class="alert alert-error text-sm" role="alert" data-testid="grant-touch-result-text">{{ text }}</div>
+  <div class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" role="alert" data-testid="grant-touch-result-text">{{ text }}</div>
   <a class="btn btn-primary btn-sm" href="/ui/grants">Back to the permission grants</a>
 </section>
 {% endblock %}

@@ -2,70 +2,105 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  The form of one agent rule (``GET /ui/policy/agents/form``). It posts to the
-  preview, which writes nothing. The CSRF token and the tenant of the page go
-  with every htmx request (``csrf-token.js``, ``page-tenant.js``).
+  The rule builder: one agent rule in four steps (``GET /ui/policy/agents/form``).
+  It posts to the preview, which writes nothing. The CSRF token and the tenant of
+  the page go with every htmx request (``csrf-token.js``, ``page-tenant.js``).
+  ``policy-rule-builder.js`` says the rule in one sentence while it is built.
 
     * ``rule``     -- the stored rule, or none for a new one.
     * ``based_on`` -- the hash of the stored policy that this form shows.
     * ``callers``, ``roles``, ``levels`` -- the values that a rule can have.
+    * ``limits``   -- dict: the outer limit of the install for each caller.
     * ``connectors`` -- the connectors of this tenant. ``gone_connectors``:
                       those the rule names and the tenant no longer has.
 -#}
+{% from "_ui_kit.html" import notice %}
 {% set named = (rule.get("connectors") if rule else none) or [] %}
-<div class="max-w-3xl space-y-3 rounded-box border border-base-300 p-4">
+{% set tile = "flex cursor-pointer flex-col gap-1 rounded-box border border-base-300 p-3 text-sm has-checked:border-primary has-checked:bg-primary/10 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-primary" %}
+{% set caller_words = {
+  "personal_agent": "A person's own login, used by a tool.",
+  "service_agent": "An agent login, a service login or a hosted agent run.",
+} %}
+<div class="space-y-4 border-t border-base-300 pt-4">
   <h3 class="font-semibold">{% if rule %}Change the rule {{ rule.name }}{% else %}Add a rule{% endif %}</h3>
   <form hx-post="/ui/policy/agents/preview" hx-target="#policy-rule-result" hx-swap="innerHTML"
-        class="space-y-3" data-policy-rule-form>
+        class="space-y-5" data-policy-rule-form>
     <input type="hidden" name="action" value="{{ "change" if rule else "add" }}" />
     <input type="hidden" name="rule" value="{{ rule.name if rule else "" }}" />
     <input type="hidden" name="based_on" value="{{ based_on }}" />
-    <div class="flex flex-wrap items-end gap-3">
-      <label class="text-sm">Name
-        <input name="name" value="{{ rule.name if rule else "" }}" required maxlength="63"
-               placeholder="for example ops-assistant" class="input input-bordered input-sm font-mono" />
-      </label>
-      <label class="text-sm">Who calls
-        <select name="caller" class="select select-bordered select-sm">
-          {% for caller in callers %}<option value="{{ caller }}"{% if rule and rule.caller == caller %} selected{% endif %}>{{ caller | replace("_", " ") }}</option>{% endfor %}
-        </select>
-      </label>
-      <label class="text-sm">Runs at once up to
-        <select name="up_to" class="select select-bordered select-sm">
-          {% for level in levels %}<option value="{{ level }}"{% if rule and rule.up_to == level %} selected{% endif %}>{{ level }}</option>{% endfor %}
-        </select>
-      </label>
-    </div>
-    <p class="text-xs text-muted">
-      A personal agent is a person's own login used by a tool. A service agent is an agent login,
-      a service login or a hosted agent run. A rule cannot go above the outer limit of the install.
-    </p>
-    <fieldset class="text-sm">
-      <legend>Roles of the login</legend>
-      {% for role in roles %}
-        <label class="mr-4 inline-flex items-center gap-2"><input type="checkbox" class="checkbox checkbox-sm" name="roles" value="{{ role }}"{% if rule and role in rule.roles %} checked{% endif %} />{{ role }}</label>
-      {% endfor %}
+
+    <fieldset>
+      <legend class="mb-2 text-sm font-semibold">1. Who calls</legend>
+      <div class="grid gap-2 sm:grid-cols-2">
+        {% for caller in callers %}
+          <label class="{{ tile }}">
+            <span class="flex items-center gap-2 font-medium"><input type="radio" class="radio radio-sm" name="caller" value="{{ caller }}" data-limit="{{ limits[caller] }}"{% if (rule and rule.caller == caller) or (not rule and loop.first) %} checked{% endif %} />{{ caller | replace("_", " ") | capitalize }}</span>
+            <span class="text-xs text-muted">{{ caller_words.get(caller, "") }} Outer limit of the install: {{ limits[caller] }}.</span>
+          </label>
+        {% endfor %}
+      </div>
     </fieldset>
-    <fieldset class="space-y-1 text-sm">
-      <legend>Connectors</legend>
-      <label class="flex items-center gap-2"><input type="radio" class="radio radio-sm" name="connector_scope" value="every"{% if not named %} checked{% endif %} />Every connector</label>
-      <label class="flex items-center gap-2"><input type="radio" class="radio radio-sm" name="connector_scope" value="named"{% if named %} checked{% endif %} />Only these connectors:</label>
-      <div class="max-h-48 overflow-auto rounded-box border border-base-300 p-2" tabindex="0" role="group" aria-label="Connectors of this tenant">
+
+    <fieldset>
+      <legend class="mb-2 text-sm font-semibold">2. With which role</legend>
+      <div class="flex flex-wrap gap-2">
+        {% for role in roles %}
+          <label class="{{ tile }}"><span class="flex items-center gap-2"><input type="checkbox" class="checkbox checkbox-sm" name="roles" value="{{ role }}"{% if rule and role in rule.roles %} checked{% endif %} />{{ role }}</span></label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend class="mb-2 text-sm font-semibold">3. Runs at once up to</legend>
+      <div class="grid grid-cols-2 gap-2 lg:grid-cols-4">
+        {% for level in levels %}
+          <label class="{{ tile }}" data-rule-level="{{ level }}">
+            <span class="flex items-center gap-2 font-mono"><input type="radio" class="radio radio-sm" name="up_to" value="{{ level }}"{% if (rule and rule.up_to == level) or (not rule and loop.first) %} checked{% endif %} />{{ level }}</span>
+            <span class="text-xs text-muted" data-rule-level-says></span>
+          </label>
+        {% endfor %}
+        <div class="flex flex-col gap-1 rounded-box border border-dashed border-base-300 p-3 text-sm">
+          <span class="font-mono">destructive</span>
+          <span class="text-xs text-muted">always waits for a person</span>
+        </div>
+      </div>
+      <div class="mt-2" data-rule-over-limit hidden>{{ notice("This is above the outer limit of the install, so MEHO refuses the rule. Only a Platform Admin can raise the limit.", "warning") }}</div>
+    </fieldset>
+
+    <fieldset class="text-sm">
+      <legend class="mb-2 text-sm font-semibold">4. On which connectors</legend>
+      <div class="flex flex-wrap gap-x-6 gap-y-2">
+        <label class="flex items-center gap-2"><input type="radio" class="radio radio-sm" name="connector_scope" value="every"{% if not named %} checked{% endif %} />Every connector</label>
+        <label class="flex items-center gap-2"><input type="radio" class="radio radio-sm" name="connector_scope" value="named"{% if named %} checked{% endif %} />Only these connectors:</label>
+      </div>
+      <div class="mt-2 grid max-h-48 gap-x-4 gap-y-1 overflow-auto rounded-box border border-base-300 p-3 sm:grid-cols-2 xl:grid-cols-3" tabindex="0" role="group" aria-label="Connectors of this tenant">
         {% for connector in gone_connectors + connectors %}
-          <label class="flex items-center gap-2 font-mono text-xs"><input type="checkbox" class="checkbox checkbox-xs" name="connectors" value="{{ connector }}"{% if connector in named %} checked{% endif %} />{{ connector }}{% if connector in gone_connectors %} (not in this tenant now){% endif %}</label>
+          <label class="flex items-center gap-2 font-mono text-xs"><input type="checkbox" class="checkbox checkbox-xs" name="connectors" value="{{ connector }}"{% if connector in named %} checked{% endif %} /><span class="min-w-0 wrap-anywhere">{{ connector }}{% if connector in gone_connectors %} (not in this tenant now){% endif %}</span></label>
         {% else %}
           <p class="text-xs text-muted" data-policy-rule-no-connectors>This tenant has no connector that is on.</p>
         {% endfor %}
       </div>
     </fieldset>
-    <button type="submit" class="btn btn-sm btn-primary" data-policy-rule-preview>Show what changes</button>
+
+    <div class="space-y-1 rounded-box bg-base-200 p-3 text-sm">
+      <p class="font-medium" role="status" data-rule-sentence></p>
+      <p class="text-xs text-muted">A personal agent never does more at once than the role of its person. The fixed rules hold for every rule.</p>
+    </div>
+
+    <div class="flex flex-wrap items-end gap-3">
+      <label class="flex flex-col gap-1"><span class="text-sm font-medium">Name of the rule</span>
+        <input name="name" value="{{ rule.name if rule else "" }}" required maxlength="63"
+               placeholder="for example ops-assistant" class="input input-sm w-64 font-mono" />
+      </label>
+      <button type="submit" class="btn btn-sm btn-primary" data-policy-rule-preview>Show what changes</button>
+    </div>
   </form>
   {% if rule %}
     <form hx-post="/ui/policy/agents/preview" hx-target="#policy-rule-result" hx-swap="innerHTML" data-policy-rule-remove-form>
       <input type="hidden" name="action" value="remove" />
       <input type="hidden" name="rule" value="{{ rule.name }}" />
       <input type="hidden" name="based_on" value="{{ based_on }}" />
-      <button type="submit" class="btn btn-sm" data-policy-rule-remove>Show what changes without this rule</button>
+      <button type="submit" class="btn btn-sm btn-outline" data-policy-rule-remove>Show what changes without this rule</button>
     </form>
   {% endif %}
   <div id="policy-rule-result" aria-live="polite"></div>

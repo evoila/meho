@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import asyncio
+import html
+import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -15,9 +17,12 @@ from sqlalchemy import select
 
 import tests.test_ui_agent_grants as agent_grants_test
 from meho_backplane.agents.grants import AgentGrantService
+from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, ServicePrincipalGrant, Target
+from meho_backplane.operations.service_grants import ServicePrincipalGrantService
+from meho_backplane.ui.routes import grants as grants_route
 from tests._oidc_jwt_helpers import mint_token
 from tests.test_ui_agent_grants import (
     _OP_A,
@@ -367,38 +372,181 @@ def test_invalid_kind_is_normalized_before_re_rendering_modal() -> None:
     assert '<option value="agent" selected>' in response.text
 
 
-def test_independent_offsets_filter_and_limit_are_enforced() -> None:
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _register_named_principal(_TENANT_A, "shared", "Shared")
-    now = datetime.now(UTC)
-    _seed_service(_TENANT_A, principal_sub="shared", op_id="new-service", created_at=now)
-    _seed_service(
-        _TENANT_A,
-        principal_sub="shared",
-        op_id="old-service",
-        created_at=now - timedelta(minutes=1),
-    )
-    _seed_grant(
-        tenant_id=_TENANT_A, principal_sub="shared", op_pattern="new-agent", expires_at=None
-    )
-    _seed_grant(
-        tenant_id=_TENANT_A, principal_sub="shared", op_pattern="old-agent", expires_at=None
-    )
-    client, mock, _ = _admin_client()
+def _shown(page: str) -> list[tuple[str, str]]:
+    """The grants of a page, in its order: (kind, id)."""
+    found = re.findall(r'data-grant-id="([^"]+)" data-grant-kind="([^"]+)"', page)
+    return [(kind, grant_id) for grant_id, kind in found]
+
+
+def _get_pages(*queries: str, operator: bool = False) -> list[str]:
+    clear_jwks_cache()
+    if operator:
+        keypair, jwks = _make_keypair_and_jwks()
+        session_id = _seed_session_sync(
+            tenant_id=_TENANT_A, access_token=_operator_token(keypair), operator_sub=_OP_A
+        )
+        client, mock, _ = _authenticated_client(session_id=session_id, jwks=jwks)
+    else:
+        client, mock, _ = _admin_client()
     try:
-        page = client.get("/ui/grants?principal=shared&service_offset=1&agent_offset=0&limit=1")
-        invalid_limit = client.get("/ui/grants?limit=501")
+        answers = [client.get(f"/ui/grants{query}") for query in queries]
     finally:
         mock.stop()
-    assert page.status_code == 200, page.text
-    assert "old-service" in page.text and "new-service" not in page.text
-    assert ("new-agent" in page.text) != ("old-agent" in page.text)
-    # Each pager retains the shared filter and the other table's cursor.
-    assert "service_offset=0" in page.text
-    assert "agent_offset=1" in page.text
-    assert "principal=shared" in page.text
-    assert "limit=1" in page.text
-    assert invalid_limit.status_code == 422
+    assert [answer.status_code for answer in answers] == [200] * len(queries)
+    return [answer.text for answer in answers]
+
+
+def test_the_pages_of_both_kinds_lose_and_repeat_no_grant() -> None:
+    """Also when many grants have the same time, as one request for many targets makes."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    now = datetime.now(UTC)
+    mine = set()
+    for minutes in (0, 1, 1, 1, 2):
+        at = now - timedelta(minutes=minutes)
+        service = _seed_service(_TENANT_A, op_id=f"GET:/{len(mine)}", created_at=at)
+        mine.add(("service", str(service)))
+        agent = _seed_grant(tenant_id=_TENANT_A, op_pattern=f"{len(mine)}.*", created_at=at)
+        mine.add(("agent", str(agent)))
+    _seed_service(_TENANT_B, created_at=now)
+    _seed_grant(tenant_id=_TENANT_B, created_at=now)
+
+    pages = _get_pages(*(f"?limit=3&offset={offset}" for offset in (0, 3, 6, 9, 12)))
+    rows = [_shown(page) for page in pages]
+    assert [len(page) for page in rows] == [3, 3, 3, 1, 0]
+    assert len(mine) == 10 and {row for page in rows for row in page} == mine
+    assert [
+        "offset=" + str(at) in page for at, page in zip((3, 6, 9, 12), pages, strict=False)
+    ] == [
+        True,
+        True,
+        True,
+        False,
+    ]
+
+
+def test_the_pager_keeps_the_filter() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    for op_id in ("GET:/one", "GET:/two"):
+        _seed_service(_TENANT_A, principal_sub="a&b", op_id=op_id)
+    _seed_service(_TENANT_A, principal_sub="other")
+    (page,) = _get_pages("?principal=a%26b&kind=service&limit=1&include_expired=true")
+    assert len(_shown(page)) == 1
+    assert (
+        'href="/ui/grants?limit=1&offset=1&kind=service&principal=a%26b&include_expired=true"'
+        in html.unescape(page)
+    )
+
+
+def test_the_kind_filter_gives_an_operator_no_agent_grants() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    service = ("service", str(_seed_service(_TENANT_A)))
+    agent = ("agent", str(_seed_grant(tenant_id=_TENANT_A)))
+    queries = ("", "?kind=agent", "?kind=service")
+    assert [set(_shown(page)) for page in _get_pages(*queries)] == [
+        {service, agent},
+        {agent},
+        {service},
+    ]
+    asked = _get_pages(*queries, operator=True)
+    assert [_shown(page) for page in asked] == [[service], [], [service]]
+    assert all("Read-only access" in page and agent[1] not in page for page in asked)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "limit=0",
+        "limit=501",
+        "offset=-1",
+        "kind=person",
+        "offset=x",
+        "offset=10001",
+        "offset=9223372036854775807",
+        "offset=9223372036854775808&kind=service",
+        "offset=99999999999999999999999999&kind=agent",
+    ],
+)
+def test_a_wrong_filter_is_refused(query: str) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock, _ = _admin_client()
+    try:
+        answer = client.get(f"/ui/grants?{query}")
+    finally:
+        mock.stop()
+    assert answer.status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["agent", "service"])
+def test_the_pages_of_one_kind_lose_and_repeat_no_grant(kind: str) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    now = datetime.now(UTC)
+    mine = set()
+    for tenant_id in (_TENANT_A, _TENANT_B):
+        for number in range(5):
+            service = _seed_service(tenant_id, op_id=f"GET:/{number}", created_at=now)
+            agent = _seed_grant(tenant_id=tenant_id, op_pattern=f"{number}.*", created_at=now)
+            if tenant_id == _TENANT_A:
+                mine.add((kind, str(agent if kind == "agent" else service)))
+    pages = _get_pages(*(f"?kind={kind}&limit=2&offset={offset}" for offset in (0, 2, 4, 6)))
+    rows = [_shown(page) for page in pages]
+    assert [len(page) for page in rows] == [2, 2, 1, 0]
+    assert {row for page in rows for row in page} == mine
+    assert [">Next<" in re.sub(r"\s+", "", page) for page in pages] == [True, True, False, False]
+
+
+def test_the_database_cuts_the_page_of_one_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the list of both kinds reads the rows before the page, and at most 10,000."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    asked: list[tuple[str, int, int]] = []
+
+    def record(kind: str) -> Callable[..., Awaitable[list[object]]]:
+        async def list_(*_args: object, limit: int, offset: int = 0, **_kw: object) -> list[object]:
+            asked.append((kind, offset, limit))
+            return []
+
+        return list_
+
+    monkeypatch.setattr(AgentGrantService, "list_", record("agent"))
+    monkeypatch.setattr(ServicePrincipalGrantService, "list_", record("service"))
+    _get_pages("?kind=agent&offset=10000&limit=5", "?kind=service&offset=10000&limit=5")
+    _get_pages("?offset=10000&limit=5", operator=True)
+    assert asked == [("agent", 10000, 6), ("service", 10000, 6), ("service", 10000, 6)]
+    asked.clear()
+    _get_pages("?offset=10000&limit=5")
+    assert asked == [("service", 0, 10006), ("agent", 0, 10006)]
+
+
+def test_the_last_page_says_that_older_grants_are_not_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No link leads past the last page the route takes, and the page says the list is cut."""
+    monkeypatch.setattr(grants_route, "_MAX_OFFSET", 2)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    for number in range(5):
+        _seed_service(_TENANT_A, op_id=f"GET:/{number}")
+    first, last, end = _get_pages("?limit=2", "?limit=2&offset=2", "?limit=4&offset=2")
+    assert "offset=2" in first and "Not all grants are shown" not in first
+    assert "offset=4" not in last and "Not all grants are shown" in last
+    assert "Not all grants are shown" not in end
+
+
+def test_times_are_utc_and_an_ended_agent_grant_says_expired() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_grant(
+        tenant_id=_TENANT_A,
+        created_at=datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC),
+        expires_at=datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC),
+    )
+    _seed_grant(tenant_id=_TENANT_A, op_pattern="always.*")
+    (page,) = _get_pages("?include_expired=true")
+    always, ended = page.split("<tbody>", 1)[1].split("</tr>")[:2]
+    text = re.sub(r"<[^>]+>", "", ended)
+    assert "2026-01-02 03:04 UTC" in text and "2026-02-03 04:05 UTC" in text
+    assert "678901" not in text and "+00:00" not in text
+    assert "expired" in text and "runs without approval" in text
+    assert "never" in always and "expired" not in always
 
 
 def test_console_marks_orphaned_service_grant_with_remediation() -> None:
@@ -500,7 +648,7 @@ def test_service_field_errors_show_next_to_their_field(
     response = _post_create(_service_form(**overrides))
     assert response.status_code == 422, response.text
     assert f'data-error-for="{field}"' in response.text
-    assert 'class="alert alert-error"' not in response.text
+    assert 'data-error-for="__root__"' not in response.text
 
 
 @pytest.mark.parametrize(
@@ -540,7 +688,7 @@ def test_wrong_agent_target_scope_shows_next_to_the_target_scope_field() -> None
     assert response.status_code == 422, response.text
     assert 'data-error-for="target_scope"' in response.text
     assert "is not a valid UUID string" in response.text
-    assert 'class="alert alert-error"' not in response.text
+    assert 'data-error-for="__root__"' not in response.text
 
 
 def test_a_target_named_twice_shows_next_to_the_targets_field() -> None:

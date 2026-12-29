@@ -434,7 +434,7 @@ def test_console_refuses_a_delete_grant_and_has_no_sandbox_part() -> None:
     assert "data-sandbox-delete-grant-note" not in form.text
     assert "Delete-shaped operations cannot be granted" in form.text
     assert response.status_code == 422
-    assert '<div class="alert alert-error" role="alert">' in response.text
+    assert 'data-error-for="__root__"' in response.text
     assert page.status_code == 200, page.text
     assert "data-sandbox-banner" not in page.text
     assert "data-renew-delete-grants" not in page.text

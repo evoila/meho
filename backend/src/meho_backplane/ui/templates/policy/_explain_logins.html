@@ -5,7 +5,8 @@
   The logins of the tenant for the explain form
   (``GET /ui/policy/explain/logins``). ``logins`` is a TenantLogins.
 -#}
-<select name="login" aria-label="Login" class="select select-bordered select-sm w-full" data-policy-explain-logins>
+{% from "_ui_kit.html" import notice %}
+<select name="login" aria-label="Login" class="select select-sm w-full" data-policy-explain-logins>
   <option value="">no login: yourself, or the login groups</option>
   {% if logins.people %}
     <optgroup label="People">
@@ -18,5 +19,5 @@
     </optgroup>
   {% endif %}
 </select>
-{% if logins.people_not_read %}<p class="alert alert-warning text-sm" data-policy-explain-people-not-read>{{ logins.people_not_read }}</p>{% endif %}
-{% if logins.more_machines %}<p class="alert alert-warning text-sm" data-policy-explain-more-machines>There are more agents, add-ons or service logins than this list shows.</p>{% endif %}
+{% if logins.people_not_read %}<div data-policy-explain-people-not-read>{{ notice(logins.people_not_read, tone="warning") }}</div>{% endif %}
+{% if logins.more_machines %}<div data-policy-explain-more-machines>{{ notice("There are more agents, add-ons or service logins than this list shows.", tone="warning") }}</div>{% endif %}

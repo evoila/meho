@@ -125,6 +125,8 @@ class _Page(HTMLParser):
                 self._form.file_fields.append(a["name"])
             elif tag == "select":
                 self._select = a["name"]
+            elif a.get("type") == "radio" and "checked" not in a:
+                pass  # a browser sends the chosen one only
             elif tag in ("input", "textarea"):
                 self._form.fields[a["name"]] = a.get("value", "")
         if tag == "option" and self._form is not None and self._select:

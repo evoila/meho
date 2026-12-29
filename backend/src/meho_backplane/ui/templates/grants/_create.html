@@ -1,5 +1,6 @@
 {% from "_components.html" import button %}
 {% from "_picker.html" import picker %}
+{% from "_ui_kit.html" import notice %}
 {% set values = values | default({}) %}
 {% set errors = errors | default({}) %}
 {%- macro error_for(field) -%}
@@ -11,7 +12,7 @@
     <h2 id="grants-create-title" class="text-lg font-semibold">Issue permission grant</h2>
     <p class="mt-1 text-sm text-muted">Choose the principal kind first. The two grant systems have different scope and validation rules.</p>
     <form class="mt-5 space-y-5" hx-post="/ui/grants/create" hx-target="#grants-modal-container" hx-swap="innerHTML" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' hx-disabled-elt="find button[type=submit]" x-data="{ kind: '{{ values.get('kind', 'agent') }}' }" aria-describedby="grant-kind-guidance">
-      {% if errors.get('__root__') %}<div class="alert alert-error" role="alert">{{ errors['__root__'] }}</div>{% endif %}
+      {% if errors.get('__root__') %}<div class="alert alert-soft alert-error border border-error/40 text-base-content" role="alert" data-error-for="__root__">{{ errors['__root__'] }}</div>{% endif %}
       <label class="block space-y-1">
         <span class="text-sm font-medium">Grant kind</span>
         <select name="kind" class="select w-full" x-model="kind"><option value="agent" {% if values.get('kind', 'agent') == 'agent' %}selected{% endif %}>Agent</option><option value="service" {% if values.get('kind') == 'service' %}selected{% endif %}>Service principal</option></select>
@@ -57,9 +58,19 @@
           {{ error_for('connector_id') }}
           <span class="block text-xs text-subtle">No globs. The connector and operation are reviewed as one exact pair.</span>
         </label>
-        <label class="block space-y-1"><span class="text-sm font-medium">Targets</span><textarea name="target_ids" class="textarea w-full font-mono{% if errors.get('target_ids') %} textarea-error{% endif %}" rows="3" maxlength="4096" placeholder="One target UUID per line">{{ values.get('target_ids', '') }}</textarea>{{ error_for('target_ids') }}<span class="block text-xs text-subtle">Name each target by its UUID, one per line. MEHO makes one grant per target. Leave blank for an operation that has no target. No wildcard and no pattern.</span></label>
+        <div class="space-y-1" data-grant-targets>
+          <label class="block space-y-1"><span class="text-sm font-medium">Targets</span>
+            <input type="text" class="input w-full" placeholder="Search a target to add it" data-grant-target-search {{ picker("targets", writes="id") }} />
+          </label>
+          <ul class="flex flex-wrap gap-2 empty:hidden" aria-label="Chosen targets" data-grant-target-list></ul>
+          {{ error_for('target_ids') }}
+          <span class="block text-xs text-subtle">MEHO makes one grant per target. Choose none for an operation that has no target. No wildcard and no pattern.</span>
+          <details class="text-xs"><summary class="cursor-pointer text-muted">Or paste target ids</summary>
+            <textarea name="target_ids" aria-label="Target ids, one per line" class="textarea mt-1 w-full font-mono{% if errors.get('target_ids') %} textarea-error{% endif %}" rows="3" maxlength="4096" placeholder="One target id per line">{{ values.get('target_ids', '') }}</textarea>
+          </details>
+        </div>
         <label class="block space-y-1"><span class="text-sm font-medium">Reason</span><textarea name="reason" class="textarea w-full{% if errors.get('reason') %} textarea-error{% endif %}" :required="kind === 'service'" maxlength="2048" rows="3" placeholder="Why this service may run this operation unattended">{{ values.get('reason', '') }}</textarea>{{ error_for('reason') }}</label>
-        <div class="alert alert-warning text-sm"><span>Delete-shaped operations cannot be granted. A multi-step operation needs a grant on the operation itself and one grant on each of its write steps. Without the grant on the operation, the whole call waits for approval. A write step without a grant waits for approval. Read steps need no grant.</span></div>
+        {{ notice("Delete-shaped operations cannot be granted. A multi-step operation needs a grant on the operation itself and one grant on each of its write steps. Without the grant on the operation, the whole call waits for approval. A write step without a grant waits for approval. Read steps need no grant.", tone="warning") }}
       </fieldset>
 
       <label class="block space-y-1">

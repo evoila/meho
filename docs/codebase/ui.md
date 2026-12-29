@@ -58,7 +58,8 @@ own page:
 | `/ui/automation`, `/ui/pairing` | [`addon-pairing.md`](addon-pairing.md) |
 | `/ui/connectors/overrides` | [`spec-ingestion.md`](spec-ingestion.md) |
 | `/ui/policy/classify` | [`policy-classification.md`](policy-classification.md) |
-| `/ui/policy` (menu entry "Policy", on every install) | for a tenant admin: the two fixed rules (`FIXED_RULES` in `policy/fixed_rules.py`), the risk-level edits (the rows of `/ui/connectors/overrides`), the forms for one agent rule and for the stricter approvals, the file import, explain, and where each setting lives; for a Platform Admin also the form of the install's outer limits; `ui/routes/policy/`, see [`policy.md`](policy.md) |
+| `/ui/policy` (menu entry "Policy", on every install) | for a tenant admin: the two fixed rules (`FIXED_RULES` in `policy/fixed_rules.py`), the forms for one agent rule and for the stricter approvals, the file import, the simulation of a call, and where each setting lives; for a Platform Admin also the form of the install's outer limits; `ui/routes/policy/`, see [`policy.md`](policy.md) |
+| `/ui/policy/risk-levels` | for a tenant admin: what an agent's call does at each risk level, who approves it, and the risk-level edits (the rows of `/ui/connectors/overrides`); see [`policy.md`](policy.md) |
 | `/ui/keycloak` | [`ui-keycloak-console.md`](ui-keycloak-console.md) |
 | `/ui/agents/{name}/run` | [`ui-agent-run-console.md`](ui-agent-run-console.md) |
 | `/ui/checks`, `/ui/sensors` (leads to `/ui/checks`) | "Health and sensors page" below, and [`sensor.md`](sensor.md) |
@@ -1260,19 +1261,20 @@ Tests: `tests/test_ui_tenant_switch.py`.
 
 ### The side menu and the workspaces
 
-The side menu has seven workspaces and **Settings**, which stays at the
+The side menu has eight workspaces and **Settings**, which stays at the
 bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
 
 | Workspace | Tabs |
 | --- | --- |
 | Home | Overview, Get started |
 | Activity | Audit timeline, Live broadcast, Run operation |
-| Approvals | Pending, Run approvals, History, Chat channels (Admin only), Grants |
+| Approvals | Pending, Run approvals, History, Chat channels (Admin only) |
+| Access & Policy | Policy, Grants, Risk levels, Roles, Blocked people |
 | Infrastructure | Targets, Topology, Connectors, Runners, Pairing |
 | Automation | Health & Sensors, Runbooks, Schedules & Triggers |
 | Agents | Agents, Runs, Principals, Agent grants (Admin only) |
 | Knowledge | Knowledge Base, Docs Corpus, Memory, Conventions, Retrieval |
-| Settings | Policy, Roles, Blocked people, Keycloak, Vault, Settings file |
+| Settings | Keycloak, Vault, Settings file |
 
 - **Addresses.** A workspace only groups pages. Each page keeps its address,
   so an old bookmark or a link in a message opens the same page, now with the
@@ -5558,8 +5560,14 @@ its message (for example a wrong target scope), so that message shows next to
 its field, the same way as on the agent-grants page. The service table reads only
 `service_principal_grant`; the delete grants of an older release stay in their own table
 (`sandbox_delete_grant`), which no page reads. Principal, expiry, and service-revoked
-history filters remain explicit; each table paginates independently so moving
-through service history never changes the agent cursor. The agent section
+history filters remain explicit, and `kind` keeps one kind. Both kinds are one
+list, newest first, with one pager (`_grant_rows`): each service gives its
+newest rows up to the end of the page, so no grant is missing between two pages.
+With one kind, the database cuts the page. A page starts at grant 10,000 at the
+latest (`_MAX_OFFSET`, else 422); when older grants follow, the page says so and
+asks for a filter.
+Targets of a service grant are picked by name (`static/src/app/grant-targets.js`);
+the form still sends their ids in `target_ids`. The page also
 opens the established human-only elevation modal, including its required
 time-bounded expiry. Service principals have no registry or stored display
 name, so their stored JWT subject intentionally remains the fail-open label.

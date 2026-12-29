@@ -1,123 +1,109 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The grants of agents and of service logins in one list (``GET /ui/grants``).
+
+    * ``rows`` -- list[dict]: one page, newest first. ``allows`` is what the
+                  grant decides, ``effect`` whether it counts now.
+    * ``has_next``, ``offset``, ``limit`` -- the page.
+    * ``next_page`` -- bool: older grants follow and the list goes that far.
+    * ``kind``, ``principal``, ``include_expired``, ``include_revoked`` -- the filter.
+    * ``can_write`` -- bool: a tenant admin. Others get no agent grants.
+-#}
 {% from "_components.html" import badge, button %}
-{% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% from "_references.html" import subject %}
-{% macro page_url(service, agent) -%}
-/ui/grants?principal={{ principal | urlencode }}{% if include_expired %}&include_expired=true{% endif %}{% if include_revoked %}&include_revoked=true{% endif %}&limit={{ limit }}&service_offset={{ service }}&agent_offset={{ agent }}
+{% from "_ui_kit.html" import copy_id, empty_state, notice, page_header, timestamp %}
+{% extends "base.html" %}
+{% set verdict_words = {"auto-execute": "runs without approval", "needs-approval": "waits for approval", "deny": "refused"} %}
+{% set verdict_tones = {"auto-execute": "badge-success", "needs-approval": "badge-warning", "deny": "badge-error"} %}
+{% set effect_tones = {"active": "badge-success", "orphaned": "badge-warning"} %}
+{% macro page_url(to) -%}
+/ui/grants?limit={{ limit }}&offset={{ to }}{% if kind %}&kind={{ kind }}{% endif %}{% if principal %}&principal={{ principal | urlencode }}{% endif %}{% if include_expired %}&include_expired=true{% endif %}{% if include_revoked %}&include_revoked=true{% endif %}
 {%- endmacro %}
 
 {% block page_title %}Permission grants &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section class="space-y-6" hx-headers='{"X-CSRF-Token": "{{ csrf_token | default('') }}"}'>
-  <header class="flex flex-wrap items-start justify-between gap-4">
-    <div class="max-w-3xl space-y-1">
-      <h1 class="text-2xl font-semibold">Permission grants</h1>
-      <p class="text-sm text-muted">
-        Review the explicit permission rules for agent and service principals.
-      </p>
-    </div>
+  {% call page_header("Permission grants", "What one named agent may call, and what one service login may run without a person each time.") %}
     {% if can_write %}
-      <button type="button" class="btn btn-primary" hx-get="/ui/grants/create" hx-target="#grants-modal-container" hx-swap="innerHTML" aria-label="Issue a permission grant">
-        Issue grant
-      </button>
+      <button type="button" class="btn btn-sm btn-outline" hx-get="/ui/agents/grants/elevate" hx-target="#grants-modal-container" hx-swap="innerHTML" data-action="open-elevate-modal">Elevate an agent for a time</button>
+      <button type="button" class="btn btn-sm btn-primary" hx-get="/ui/grants/create" hx-target="#grants-modal-container" hx-swap="innerHTML" aria-label="Issue a permission grant">Issue grant</button>
     {% endif %}
-  </header>
+  {% endcall %}
 
   {% if not can_write %}
-    <div class="alert alert-info" role="status">
-      <span>Read-only access. Issuing or revoking a grant requires the <span class="font-mono">tenant_admin</span> role.</span>
-    </div>
+    {{ notice("You can see the grants of service logins. Seeing the grants of agents, and issuing or revoking a grant, needs the tenant_admin role.", title="Read-only access") }}
   {% endif %}
 
-  <form method="get" class="flex flex-wrap items-end gap-3" aria-label="Filter grants">
-    <label class="block space-y-1">
-      <span class="text-sm font-medium">Principal sub</span>
-      <input type="search" name="principal" value="{{ principal }}" maxlength="512" class="input w-full font-mono" placeholder="Exact JWT sub" />
+  <form method="get" class="flex flex-wrap items-end gap-x-4 gap-y-3" aria-label="Filter grants">
+    <label class="flex w-72 max-w-full flex-col gap-1">
+      <span class="text-sm font-medium">Agent or login</span>
+      <input type="text" name="principal" value="{{ principal }}" maxlength="512" class="input input-sm w-full font-mono" placeholder="Search an agent, or type a login id" {{ picker("principals") }} />
     </label>
-    <label class="flex cursor-pointer items-center gap-2 pb-3 text-sm">
-      <input class="checkbox checkbox-sm" type="checkbox" name="include_expired" value="true" {% if include_expired %}checked{% endif %} />
-      Show expired grants
-    </label>
-    <label class="flex cursor-pointer items-center gap-2 pb-3 text-sm">
-      <input class="checkbox checkbox-sm" type="checkbox" name="include_revoked" value="true" {% if include_revoked %}checked{% endif %} />
-      Show revoked service grants
-    </label>
-    <button type="submit" class="btn btn-outline">Apply filters</button>
+    {% if can_write %}
+      <label class="flex flex-col gap-1">
+        <span class="text-sm font-medium">Kind</span>
+        <select name="kind" class="select select-sm">
+          {% for value, label in (("", "Agents and services"), ("agent", "Agents only"), ("service", "Services only")) %}
+            <option value="{{ value }}"{% if kind == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    {% endif %}
+    <input type="hidden" name="limit" value="{{ limit }}" />
+    <label class="flex h-8 cursor-pointer items-center gap-2 text-sm"><input class="checkbox checkbox-sm" type="checkbox" name="include_expired" value="true" {% if include_expired %}checked{% endif %} />Show expired</label>
+    <label class="flex h-8 cursor-pointer items-center gap-2 text-sm"><input class="checkbox checkbox-sm" type="checkbox" name="include_revoked" value="true" {% if include_revoked %}checked{% endif %} />Show revoked service grants</label>
+    <button type="submit" class="btn btn-sm btn-outline">Apply filters</button>
   </form>
 
-  <section class="space-y-3" aria-labelledby="service-grants-heading">
-    <div>
-      <h2 id="service-grants-heading" class="text-lg font-semibold">Service-principal grants</h2>
-      <p class="text-sm text-muted">Exact operation and connector grants. Include revoked history from the filter above when needed.</p>
-    </div>
-    <div class="overflow-x-auto rounded-box border border-base-300">
-      <table class="table table-sm">
-        <thead><tr>
-          <th>Principal</th><th>Operation</th><th>Connector</th><th>Target scope</th><th>Status</th><th>Expiry</th><th>Created by</th>{% if can_write %}<th><span class="sr-only">Actions</span></th>{% endif %}
-        </tr></thead>
-        <tbody>
-          {% for grant in service_rows %}
-            <tr data-grant-id="{{ grant.id }}" data-grant-kind="service">
-              <td class="max-w-xs break-all text-xs">{{ subject(grant.subject) }}</td>
-              <td class="max-w-sm break-all font-mono text-xs">{{ grant.op }}</td>
-              <td class="max-w-xs break-all font-mono text-xs">{{ grant.connector }}</td>
-              <td class="max-w-xs break-all text-xs">{{ grant.target }}</td>
-              <td><span class="badge badge-sm {% if grant.effect in ('revoked', 'expired') %}badge-error{% elif grant.effect == 'orphaned' %}badge-warning{% else %}badge-success{% endif %}">{{ grant.effect }}</span>{% if grant.remediation %}<p class="mt-1 max-w-xs text-xs" data-grant-remediation>{{ grant.remediation }}</p>{% endif %}</td>
-              <td class="whitespace-nowrap text-xs">{{ grant.expires_at or "permanent" }}</td>
-              <td class="max-w-xs break-all text-xs">{{ grant.created_by }}</td>
-              {% if can_write %}
-                <td class="text-right"><form hx-post="/ui/grants/service/{{ grant.id }}/revoke" hx-target="#grants-modal-container" hx-swap="innerHTML" hx-confirm="Revoke this service-principal grant?">{{ button("Revoke", variant="danger", size="xs", type="submit") }}</form></td>
-              {% endif %}
-            </tr>
-          {% else %}
-            <tr><td colspan="{% if can_write %}8{% else %}7{% endif %}" class="py-8 text-center text-muted">No service-principal grants match this filter.</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% if service_offset > 0 or service_has_next %}
-      <nav class="flex justify-end gap-2" aria-label="Service grant pages">
-        {% if service_offset > 0 %}{{ button("Previous", variant="default", href=(page_url([service_offset - limit, 0] | max, agent_offset))) }}{% endif %}
-        {% if service_has_next %}{{ button("Next", variant="default", href=(page_url(service_offset + limit, agent_offset))) }}{% endif %}
-      </nav>
-    {% endif %}
-  </section>
-
-  {% if can_write %}
-    <section class="space-y-3" aria-labelledby="agent-grants-heading">
-      <div>
-        <h2 id="agent-grants-heading" class="text-lg font-semibold">Agent grants</h2>
-        <p class="text-sm text-muted">Agent grants are tenant-admin governance data. Need a time-bounded change window? <button type="button" class="link link-primary" hx-get="/ui/agents/grants/elevate" hx-target="#grants-modal-container" hx-swap="innerHTML" data-action="open-elevate-modal">Elevate an agent grant</button>.</p>
-      </div>
-      {% if agent_offset > 0 or agent_has_next %}
-        <nav class="flex justify-end gap-2" aria-label="Agent grant pages">
-          {% if agent_offset > 0 %}{{ button("Previous", variant="default", href=(page_url(service_offset, [agent_offset - limit, 0] | max))) }}{% endif %}
-          {% if agent_has_next %}{{ button("Next", variant="default", href=(page_url(service_offset, agent_offset + limit))) }}{% endif %}
-        </nav>
-      {% endif %}
-      <div class="overflow-x-auto rounded-box border border-base-300">
-        <table class="table table-sm">
-          <thead><tr><th>Principal</th><th>Op pattern</th><th>Target scope</th><th>Verdict</th><th>Expiry</th><th>Created by</th><th><span class="sr-only">Actions</span></th></tr></thead>
-          <tbody>
-            {% for grant in agent_rows %}
-              <tr data-grant-id="{{ grant.id }}" data-grant-kind="agent">
-                <td class="max-w-xs break-all text-xs">{{ subject(grant.subject) }}</td>
-                <td class="max-w-sm break-all font-mono text-xs">{{ grant.op }}</td>
-                <td class="max-w-xs break-all text-xs">{{ grant.target }}</td>
-                <td>{{ badge(grant.effect, variant="outline") }}</td>
-                <td class="whitespace-nowrap text-xs">{{ grant.expires_at or "permanent" }}</td>
-                <td class="max-w-xs break-all text-xs">{{ grant.created_by }}</td>
-                <td class="text-right"><form hx-post="/ui/grants/agent/{{ grant.id }}/revoke" hx-target="#grants-modal-container" hx-swap="innerHTML" hx-confirm="Revoke this agent grant?">{{ button("Revoke", variant="danger", size="xs", type="submit") }}</form></td>
-              </tr>
-            {% else %}
-              <tr><td colspan="7" class="py-8 text-center text-muted">No agent grants match this filter.</td></tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </section>
+  <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+    <table class="table table-sm [&_td]:align-top" data-grants>
+      <thead class="text-muted"><tr>
+        <th scope="col">Who</th><th scope="col">Operation</th><th scope="col">Target</th><th scope="col">Decision</th><th scope="col">Expires</th><th scope="col">Issued</th>{% if can_write %}<th scope="col"><span class="sr-only">Actions</span></th>{% endif %}
+      </tr></thead>
+      <tbody>
+        {% for grant in rows %}
+          <tr data-grant-id="{{ grant.id }}" data-grant-kind="{{ grant.kind }}">
+            <td class="min-w-32 wrap-anywhere text-xs">
+              <span class="block text-subtle">{{ "Agent" if grant.kind == "agent" else "Service" }}</span>
+              {{ subject(grant.subject) }}
+            </td>
+            <td class="min-w-36 wrap-anywhere font-mono text-xs">{{ grant.op }}{% if grant.connector %}<span class="block text-subtle">{{ grant.connector }}</span>{% endif %}</td>
+            <td class="min-w-24 wrap-anywhere text-xs">{{ grant.target }}</td>
+            <td class="text-xs">
+              <span class="flex flex-col items-start gap-1">
+                <span class="badge badge-soft badge-sm whitespace-nowrap {{ verdict_tones.get(grant.allows, "") }}" data-grant-allows="{{ grant.allows }}">{{ verdict_words.get(grant.allows, grant.allows) }}</span>
+                {% if grant.effect != "active" %}<span class="badge badge-sm {{ effect_tones.get(grant.effect, "badge-error") }}">{{ grant.effect }}</span>{% endif %}
+              </span>
+              {% if grant.remediation %}<p class="mt-1 max-w-56" data-grant-remediation>{{ grant.remediation }}</p>{% endif %}
+            </td>
+            <td class="min-w-26 text-xs">{% if grant.expires_at %}{{ timestamp(grant.expires_at) }}{% else %}never{% endif %}</td>
+            <td class="min-w-44 wrap-anywhere text-xs">{{ timestamp(grant.created_at) }}<span class="flex items-center gap-1 text-subtle"><span class="shrink-0">by</span><span class="min-w-0">{{ copy_id(grant.created_by, name="login id") }}</span></span></td>
+            {% if can_write %}
+              <td class="text-right">{% if grant.effect != "revoked" %}<form hx-post="/ui/grants/{{ grant.kind }}/{{ grant.id }}/revoke" hx-target="#grants-modal-container" hx-swap="innerHTML" hx-confirm="Revoke this grant of {{ grant.subject.sub }}?">{{ button("Revoke", variant="danger", size="xs", type="submit") }}</form>{% endif %}</td>
+            {% endif %}
+          </tr>
+        {% else %}
+          <tr><td colspan="{{ 7 if can_write else 6 }}">{{ empty_state("No grants match this filter.", "Without a grant, a service login waits for approval on every write.") }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if has_next and not next_page %}
+    {{ notice("There are older grants, but the list ends here. Filter by agent or login to see them.", "warning", title="Not all grants are shown") }}
+  {% endif %}
+  {% if offset > 0 or has_next %}
+    <nav class="flex items-center justify-end gap-2" aria-label="Grant pages">
+      <span class="text-sm text-muted">{% if rows %}{{ offset + 1 }} to {{ offset + rows | length }}, newest first{% endif %}</span>
+      {% if offset > 0 %}{{ button("Previous", variant="default", href=page_url([offset - limit, 0] | max)) }}{% endif %}
+      {% if next_page %}{{ button("Next", variant="default", href=page_url(offset + limit)) }}{% endif %}
+    </nav>
   {% endif %}
 </section>
 
 <div id="grants-modal-container" hx-on::before-swap="if (event.detail.xhr.status === 422) { event.detail.shouldSwap = true; event.detail.isError = false; }"></div>
 {% endblock %}
+{% block component_scripts %}<script type="module" src="/ui/static/src/app/grant-targets.js"></script>{% endblock %}

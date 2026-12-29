@@ -30,12 +30,14 @@ from fastapi.testclient import TestClient
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import TenantPolicy
+from meho_backplane.db.models import OperationPolicyOverride, TenantPolicy
 from meho_backplane.main import app as console_app
 from meho_backplane.policy import fixed_rules
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
+from meho_backplane.ui.paths import templates_dir
 from meho_backplane.ui.routes.policy import POLICY_NEEDS_ADMIN, build_policy_router
+from meho_backplane.ui.routes.policy import page as page_route
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests.test_ui_auth_flow import (
     _mock_oidc_metadata,
@@ -57,6 +59,8 @@ from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the auto
 )
 
 _MENU_LINK = 'href="/ui/policy"'
+_RISK_LEVELS = "/ui/policy/risk-levels"
+_TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 
 
 @contextmanager
@@ -160,9 +164,9 @@ def test_page_lists_the_risk_level_edits(monkeypatch: pytest.MonkeyPatch) -> Non
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
     with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
-        empty = client.get("/ui/policy")
+        empty = client.get(_RISK_LEVELS)
         _store_policy_edit(safety_level="dangerous", reason="touches shared storage")
-        page = client.get("/ui/policy")
+        page = client.get(_RISK_LEVELS)
     assert empty.status_code == 200, empty.text
     assert "data-policy-risk-edits-empty" in empty.text
     assert page.status_code == 200, page.text
@@ -175,7 +179,104 @@ def test_page_lists_the_risk_level_edits(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "dangerous" in cells
     assert "touches shared storage" in cells
     assert _OP_ADMIN in cells
-    assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", cells)
+    at = re.search(r'<time datetime="[^"]+"[^>]*>(.*?)</time>', cells)
+    assert at is not None, cells
+    text = re.sub(r"<[^>]+>", "", at.group(1))
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC", text)
+
+
+def test_the_admin_of_another_tenant_sees_no_risk_level_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+    _store_policy_edit(safety_level="dangerous", reason="touches shared storage")
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, tenant_id=_TENANT_B) as (client, _csrf):
+        other = client.get(_RISK_LEVELS)
+    assert other.status_code == 200, other.text
+    assert "data-policy-risk-edits-empty" in other.text
+    assert "touches shared storage" not in other.text and _OP_ID not in other.text
+
+
+@pytest.mark.parametrize(
+    ("mine", "other"), [(_TENANT_A, _TENANT_B), (_TENANT_B, _TENANT_A)], ids=["a", "b"]
+)
+def test_a_platform_admin_sees_only_the_risk_level_edits_of_the_current_tenant(
+    monkeypatch: pytest.MonkeyPatch, mine: uuid.UUID, other: uuid.UUID
+) -> None:
+    """A Platform Admin may read every tenant, but the page says "this tenant"."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    edits = {None: "for the install", _TENANT_A: "for tenant a", _TENANT_B: "for tenant b"}
+
+    async def _store() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            for tenant_id, reason in edits.items():
+                session.add(
+                    OperationPolicyOverride(
+                        tenant_id=tenant_id,
+                        product="vmware",
+                        version="9.0",
+                        impl_id="vmware-rest",
+                        op_id="GET:/made-up",
+                        safety_level="dangerous",
+                        reason=reason,
+                        set_by_sub="fixture",
+                    )
+                )
+
+    asyncio.run(_store())
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, platform_admin=True, tenant_id=mine) as (
+        client,
+        _csrf,
+    ):
+        page = client.get(_RISK_LEVELS)
+    assert page.status_code == 200, page.text
+    rows = re.findall(r"<tr data-policy-risk-edit data-op-id.*?</tr>", page.text, re.S)
+    assert len(rows) == 2
+    for row in rows:
+        assert ("whole install" in row) == (edits[None] in row)
+        assert ("this tenant" in row) == (edits[mine] in row)
+    assert edits[other] not in page.text
+
+
+@pytest.mark.parametrize(
+    "role", [TenantRole.READ_ONLY, TenantRole.OPERATOR], ids=["reader", "operator"]
+)
+def test_the_risk_levels_are_refused_to_everyone_but_an_admin(
+    monkeypatch: pytest.MonkeyPatch, role: TenantRole
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    status, text = _get_as(monkeypatch, role, _RISK_LEVELS, sub=_OP_OPERATOR)
+    assert status == 403
+    assert "data-policy-risk-edits" not in str(text)
+
+
+def _level_row(page: str, level: str) -> str:
+    row = re.search(rf'<tr data-risk-level="{level}">(.*?)</tr>', page, re.S)
+    assert row is not None, page
+    return row.group(1)
+
+
+def test_the_risk_levels_say_who_approves_and_never_guess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a stored policy that cannot be read, everything above safe waits."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
+        readable = client.get(_RISK_LEVELS).text
+        _store_a_policy_that_cannot_be_read()
+        damaged = client.get(_RISK_LEVELS).text
+    assert "cannot be read" not in readable
+    assert _level_row(readable, "safe").count("runs at once") == 2
+    for level in ("caution", "dangerous", "destructive"):
+        assert "runs at once" not in _level_row(readable, level)
+    assert "Operator" in _level_row(readable, "caution")
+    assert "The stored policy of this tenant cannot be read." in damaged
+    assert "Platform Admin" in _level_row(damaged, "caution")
+    for level in ("safe", "caution", "dangerous", "destructive"):
+        assert "runs at once" not in _level_row(damaged, level)
 
 
 def test_page_forms_post_with_htmx_and_have_no_inline_script(
@@ -222,7 +323,7 @@ def test_default_install_shows_the_page_and_its_menu_entry(monkeypatch: pytest.M
     ("role", "sub", "status", "marker"),
     [
         pytest.param(
-            TenantRole.TENANT_ADMIN, _OP_ADMIN, 200, "data-policy-risk-edits", id="case5-admin"
+            TenantRole.TENANT_ADMIN, _OP_ADMIN, 200, "data-policy-fixed-rules", id="case5-admin"
         ),
         pytest.param(
             TenantRole.READ_ONLY, _OP_OPERATOR, 403, "operator_required", id="case6-reader"
@@ -289,23 +390,137 @@ def test_first_line_names_the_parts_and_says_an_import_waits(
     assert status == 200, text
     words = " ".join(str(text).split())
     first_line = (
-        "This page shows the fixed rules, the risk-level edits, the rules for agents and the "
-        "imported policy files. An import waits for approval."
+        "Build a rule for agents, try a call, and then ask for the change. "
+        "Every change waits for approval."
     )
     assert first_line in words
     old_line = "The rules that decide which operations run at once and which wait for a person"
     assert old_line not in words
 
 
+@pytest.mark.parametrize("damaged", ["tenant", "install"])
+def test_a_mistake_in_another_part_of_the_policy_never_lowers_who_approves(
+    monkeypatch: pytest.MonkeyPatch, damaged: str
+) -> None:
+    """The page names the role the approve rule asks for, whatever else cannot be read."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    stricter = {"approvals": {"levels": {"caution": "Admin", "dangerous": "Platform Admin"}}}
+    if damaged == "tenant":
+        _store_tenant_policy({**stricter, "agents": "damaged"})
+    else:
+        _store_tenant_policy(stricter)
+        monkeypatch.setattr(
+            "meho_backplane.policy.service.builtin_install_document", lambda: {"limits": "damaged"}
+        )
+        monkeypatch.setattr(page_route, "builtin_install_document", lambda: {"limits": "damaged"})
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
+        page = client.get(_RISK_LEVELS)
+    assert page.status_code == 200, page.text
+    shown = [
+        re.sub(r"<[^>]+>", "", _level_row(page.text, level).rsplit("<td>", 1)[1]).strip()
+        for level in ("safe", "caution", "dangerous", "destructive")
+    ]
+    assert shown == ["Operator", "Admin", "Platform Admin", "Admin"]
+
+
+_RUNS_ALL = {
+    "agents": [
+        {"name": f"all-{caller}", "caller": caller, "roles": ["Operator"], "up_to": "caution"}
+        for caller in ("personal_agent", "service_agent")
+    ]
+    + [
+        {"name": f"admin-{caller}", "caller": caller, "roles": ["Admin"], "up_to": "dangerous"}
+        for caller in ("personal_agent", "service_agent")
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("install", "personal", "service"),
+    [
+        pytest.param(
+            {"limits": {"personal_agent": "dangerous", "service_agent": "dangerous"}},
+            ["safe", "caution", "dangerous"],
+            ["safe", "caution", "dangerous"],
+            id="limits-above-the-rules",
+        ),
+        pytest.param(
+            {"limits": {"personal_agent": "safe", "service_agent": "caution"}},
+            ["safe"],
+            ["safe", "caution"],
+            id="limits-lowered-later",
+        ),
+        pytest.param({}, ["safe"], ["safe"], id="no-limits"),
+        pytest.param({"limits": "damaged"}, ["safe"], ["safe"], id="limits-not-readable"),
+        pytest.param(
+            {"limits": {"personal_agent": "destructive", "service_agent": 42}},
+            ["safe"],
+            ["safe"],
+            id="limit-values-not-readable",
+        ),
+    ],
+)
+def test_a_rule_above_the_outer_limit_never_shows_as_running(
+    monkeypatch: pytest.MonkeyPatch,
+    install: dict[str, object],
+    personal: list[str],
+    service: list[str],
+) -> None:
+    """Both pages show what a real call does: it waits above the limit of the install."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _store_tenant_policy(_RUNS_ALL)
+    _store_tenant_policy(install, tenant_id=None)
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
+        risk_levels = client.get(_RISK_LEVELS)
+        policy = client.get("/ui/policy")
+    assert (risk_levels.status_code, policy.status_code) == (200, 200)
+    for at, (column, runs) in enumerate((("personal_agent", personal), ("service_agent", service))):
+        shown = {
+            level: "runs at once" in _level_row(risk_levels.text, level).split("<td>")[at + 1]
+            for level in ("safe", "caution", "dangerous", "destructive")
+        }
+        assert [level for level, at_once in shown.items() if at_once] == runs
+        grid_row = policy.text.split(f'data-policy-grid-row="{column}"', 1)[1].split("</tr>")[0]
+        assert re.findall(r'data-policy-cell="(\w+)"', grid_row) == [
+            "run" if level in runs else "wait" for level in ("caution", "dangerous")
+        ]
+
+
+def test_the_rules_of_one_tenant_let_nothing_run_in_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _store_tenant_policy(_RUNS_ALL)
+    _store_tenant_policy(
+        {"limits": {"personal_agent": "dangerous", "service_agent": "dangerous"}}, tenant_id=None
+    )
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN, tenant_id=_TENANT_B) as (client, _csrf):
+        page = client.get(_RISK_LEVELS)
+    assert page.status_code == 200, page.text
+    assert _level_row(page.text, "safe").count("runs at once") == 2
+    for level in ("caution", "dangerous", "destructive"):
+        assert "runs at once" not in _level_row(page.text, level)
+
+
 def _store_a_policy_that_cannot_be_read() -> None:
-    """Write the tenant's stored policy row by hand: no route can store a part MEHO cannot read."""
+    _store_tenant_policy({"approvals": {"levels": {"dangerous": 42}}})
+
+
+def _store_tenant_policy(
+    document: dict[str, object], *, tenant_id: uuid.UUID | None = _TENANT_A
+) -> None:
+    """Write a stored policy row by hand: no route can store a part MEHO cannot read.
+
+    ``tenant_id=None`` is the policy of the install.
+    """
 
     async def _do() -> None:
         async with get_sessionmaker()() as session, session.begin():
             session.add(
                 TenantPolicy(
-                    tenant_id=_TENANT_A,
-                    document={"approvals": {"levels": {"dangerous": 42}}},
+                    tenant_id=tenant_id,
+                    document=document,
                     set_by_sub="fixture",
                 )
             )
@@ -327,3 +542,16 @@ def test_page_says_when_the_stored_policy_cannot_be_read(monkeypatch: pytest.Mon
     assert "only a Platform Admin may approve it" in page
     assert "A Platform Admin must store the policy again" in page
     assert "data-policy-fixed-rules" in page
+
+
+@pytest.mark.parametrize("folder", ["grants", "policy", "principal_blocks", "roles"])
+def test_no_message_of_the_access_hub_is_a_solid_block_of_colour(folder: str) -> None:
+    """A solid alert outshines the whole page in the dark theme."""
+    pages = sorted((templates_dir() / folder).glob("*.html"))
+    assert pages
+    alerts = [
+        (page.name, classes)
+        for page in pages
+        for classes in re.findall(r'class="([^"]*\balert alert-[^"]*)"', page.read_text())
+    ]
+    assert [alert for alert in alerts if "alert-soft" not in alert[1]] == []

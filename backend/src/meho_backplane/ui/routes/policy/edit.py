@@ -20,6 +20,8 @@
   for yourself, for a made-up login with login groups, or for a login of
   the tenant (:mod:`~meho_backplane.policy.explain_logins`). With a policy
   file that is not imported, it also shows the answer that file would give.
+  The preview of a change made in a form brings its file along
+  (``file_b64``), so a drafted rule is tried out before anybody asks for it.
   Runs nothing and stores nothing.
 * ``GET /ui/policy/explain/logins`` -- the logins the explain form can ask for.
 
@@ -90,6 +92,8 @@ POLICY_NEEDS_ADMIN = "The policy page needs the tenant_admin role."
 
 _require_operator_dep = Depends(require_ui_operator)
 _MAX_FORM_PART_BYTES: Final[int] = MAX_POLICY_BYTES * 4 // 3 + 1024
+#: The longest base64 text of a file that is not too large.
+_MAX_ENCODED: Final[int] = (MAX_POLICY_BYTES + 2) // 3 * 4
 _NO_FILE: Final[str] = "Choose a policy file first."
 _TOO_LARGE: Final[str] = f"The file is larger than {MAX_POLICY_BYTES // 1024} KiB."
 
@@ -139,6 +143,8 @@ def _previewed_file(form: FormData) -> bytes | str:
         return NO_PREVIEW
     if not isinstance(encoded, str):
         return _NO_FILE
+    if len(encoded) > _MAX_ENCODED:
+        return _TOO_LARGE
     try:
         return _sized(base64.b64decode(encoded, validate=True))
     except ValueError:
@@ -280,11 +286,18 @@ async def explain_logins(
 
 
 async def _explain_file(request: Request, operator: Operator) -> PolicyPlan | str | None:
-    """The plan of the policy file of the explain form, a refusal, or ``None`` with no file."""
-    upload = (await request.form()).get("file")
-    if not isinstance(upload, UploadFile) or not upload.filename:
+    """The plan of the policy file of the explain form, a refusal, or ``None`` with no file.
+
+    The file is an upload, or ``file_b64``: the change of a preview on the page.
+    """
+    form = await request.form()
+    upload = form.get("file")
+    if "file_b64" in form:
+        content = _previewed_file(form)
+    elif isinstance(upload, UploadFile) and upload.filename:
+        content = await _read_upload(request)
+    else:
         return None
-    content = await _read_upload(request)
     if isinstance(content, str):
         return content
     return await _plan(operator, content, runs_at_once=False)
@@ -345,5 +358,5 @@ async def explain_form(
         context["error"] = "MEHO cannot read which logins are blocked, so it gives no answer."
     except (ExplainInputError, InvalidStoredPolicyError) as exc:
         context["error"] = str(exc)
-    context["login"] = login
+    context |= {"login": login, "draft": "file_b64" in await request.form()}
     return get_templates().TemplateResponse(request, "policy/_explain_result.html", context)

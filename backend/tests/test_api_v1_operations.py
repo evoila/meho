@@ -345,7 +345,10 @@ async def test_get_groups_known_connector_zero_enabled_returns_empty_200(
     client: TestClient,
 ) -> None:
     """Regression guard: a KNOWN connector with no *enabled* groups still
-    returns 200 [] — the "meaningful empty" case must be preserved."""
+    returns 200 [] — the "meaningful empty" case must be preserved.
+
+    The shipped Vault guide comes along, although no target is stored and so
+    no Vault version is known."""
     # A staged (not enabled) group makes the connector known-as-data
     # while leaving zero enabled groups for the operator to see.
     await _seed_group(group_key="staged")
@@ -368,9 +371,13 @@ async def test_get_groups_known_connector_zero_enabled_returns_empty_200(
             headers={"Authorization": f"Bearer {_operator_token(key)}"},
         )
     assert response.status_code == 200
+    body = response.json()
+    guide = body.pop("agent_guide")
+    assert guide["uri"] == "meho://connectors/vault-1.x/guide"
+    assert [entry["id"] for entry in guide["guides"]] == ["vault.kv.replace-password"]
     # G0.18-T5 #1358 — `next_cursor: null` is the documented "end of
     # listing" sentinel under keyset pagination on `group_key`.
-    assert response.json() == {
+    assert body == {
         "connector_id": "vault-1.x",
         "groups": [],
         "next_cursor": None,

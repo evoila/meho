@@ -102,8 +102,8 @@ cannot count (Valkey is away), it answers 503 and sends nothing.
 
 ## Console page
 
-`/ui/approvals/notifications`, linked from the approvals page for a tenant
-admin. Only a person with `tenant_admin` gets in
+`/ui/approvals/notifications`, the "Chat channels" tab of the approvals, which
+only a tenant admin sees. Only a person with `tenant_admin` gets in
 (`require_ui_channel_admin`). It shows the label and the provider of each
 channel, 100 on a page, and the button **Send test pointer**. It calls the
 REST functions for the list and the test, so the checks, the limit and the

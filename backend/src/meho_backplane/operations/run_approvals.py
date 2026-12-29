@@ -87,7 +87,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -961,6 +961,23 @@ class RunApprovalService:
         if status is not None:
             reads = [read for read in reads if read.status == status]
         return reads[offset : offset + limit]
+
+    async def count_pending(self, tenant_id: uuid.UUID) -> int:
+        """How many run approvals of the tenant wait for a person: the ``pending`` ones."""
+        stmt = (
+            select(func.count())
+            .select_from(RunApproval)
+            .where(
+                RunApproval.tenant_id == tenant_id,
+                RunApproval.approved_at.is_(None),
+                RunApproval.revoked_at.is_(None),
+                RunApproval.ended_at.is_(None),
+                RunApproval.expired_at.is_(None),
+                RunApproval.expires_at > datetime.now(UTC),
+            )
+        )
+        async with get_sessionmaker()() as session:
+            return int(await session.scalar(stmt) or 0)
 
     async def get(self, tenant_id: uuid.UUID, run_approval_id: uuid.UUID) -> RunApprovalRead:
         """Return one run approval; :exc:`RunApprovalNotFoundError` across tenants."""

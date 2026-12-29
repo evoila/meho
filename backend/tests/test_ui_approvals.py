@@ -1679,12 +1679,85 @@ def test_index_normal_navigation_renders_full_page() -> None:
     # Full page: the base-layout chrome is present, not the bare modal.
     assert "<!doctype html>" in body.lower()
     assert "MEHO Operator Console" in body
-    # Status tabs + history list + the request row.
-    assert 'role="tablist"' in body
-    assert 'hx-get="/ui/approvals/list?tab=approved"' in body
     assert "vsphere.vm.create" in body
-    # Sidebar highlights the Approvals surface.
-    assert 'aria-current="page"' in body
+    # The Pending page has one status, so no status filter.
+    assert 'role="tablist"' not in body
+    assert '<a href="/ui/approvals" aria-current="page">Pending</a>' in body
+
+
+@pytest.mark.parametrize(
+    "tab", ["all", "approved", "rejected", "expired", "withdrawn", "outcome_unknown"]
+)
+def test_every_other_status_opens_the_history_tab(tab: str) -> None:
+    """An old address with ``?tab=`` still works; the status filter leaves Pending out."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get(f"/ui/approvals?tab={tab}")
+
+    assert response.status_code == 200, response.text
+    body = response.text
+    assert '<a href="/ui/approvals/history" aria-current="page">History</a>' in body
+    assert "Approval history" in body
+    filters = body.split('role="tablist"')[1].split("</div>")[0]
+    assert re.findall(r'aria-selected="true"\s+hx-get="([^"]*)"', filters) == [
+        f"/ui/approvals/list?tab={tab}"
+    ]
+    assert "tab=pending" not in filters
+
+
+def test_the_history_address_shows_every_status_of_one_tenant() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_request(tenant_id=_TENANT_A, op_id="made.up.waits")
+    _seed_request(tenant_id=_TENANT_A, op_id="made.up.rejected", status_value="rejected")
+    _seed_request(tenant_id=_TENANT_B, op_id="made.up.other", status_value="rejected")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get("/ui/approvals/history")
+
+    assert response.status_code == 200, response.text
+    assert "made.up.waits" in response.text
+    assert "made.up.rejected" in response.text
+    assert "made.up.other" not in response.text
+
+
+def test_the_two_tabs_link_to_each_other_for_one_change_ticket() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    ref = "work_ref=gh%3Aevoila/meho%231"
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        pending = client.get(f"/ui/approvals?{ref}").text
+        history = client.get(f"/ui/approvals?tab=rejected&{ref}").text
+        plain = client.get("/ui/approvals").text
+        refused = client.get("/ui/approvals?work_ref=a%0Ab").text
+
+    link = re.compile(r'href="([^"]*)"\s+data-approvals-other-tab')
+    assert link.findall(pending) == [f"/ui/approvals?tab=all&{ref}"]
+    assert link.findall(history) == [f"/ui/approvals?tab=pending&{ref}"]
+    assert link.findall(plain) == link.findall(refused) == []
+
+
+def test_a_row_shows_times_in_utc_and_never_the_stored_text() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    at = datetime(2026, 6, 16, 8, 0, 26, 844448, tzinfo=UTC)
+    _seed_request(tenant_id=_TENANT_A, created_at=at)
+    _seed_request(tenant_id=_TENANT_A, status_value="rejected", decided_at=at)
+    _seed_request(tenant_id=_TENANT_A, status_value="withdrawn", withdrawn_at=at)
+    _seed_request(tenant_id=_TENANT_A, status_value="expired", decided_at=None)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        body = client.get("/ui/approvals/list?tab=all", headers=_HX_HEADERS).text
+
+    seen = re.sub(r"<[^>]*>", "", body)
+    assert seen.count("2026-06-16 08:00 UTC") == 3
+    assert not re.search(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d", seen)
 
 
 def test_index_bell_click_returns_panel_fragment() -> None:

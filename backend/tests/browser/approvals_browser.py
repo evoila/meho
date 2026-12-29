@@ -264,6 +264,9 @@ def _button(window: Locator, name: str) -> Locator:
 
 
 def _tab(page: Page, name: str) -> None:
+    """Open the History tab of the workspace, then the status *name*."""
+    page.locator("nav.meho-tabs").get_by_role("link", name="History", exact=True).click()
+    page.wait_for_url(f"**{_PAGE}/history")  # loaded: a tab works from then on
     page.get_by_role("tab", name=name, exact=True).click()
     expect(page.get_by_role("tab", name=name, exact=True)).to_have_attribute(
         "aria-selected", "true"
@@ -357,6 +360,31 @@ def test_approve_runs_the_operation_and_says_so(
     decision = store.decision(request_id)
     assert (decision["decision"], decision["reason"]) == ("approved", "checked with the team")
     assert decision["self_approved"] is False
+
+
+def test_the_overview_count_follows_a_decision_and_says_when_it_is_old(
+    signed_in: _Open, store: _Store
+) -> None:
+    store.add("made.up.change")
+    with signed_in("otto-operator") as console:
+        page = console.page
+        console.open("/ui/")
+        count = page.locator('[data-pulse="approvals"]')
+        expect(count).to_contain_text("1 request waits for a decision")
+        page.get_by_role("button", name="Open approvals").click()
+        _dialog(page).get_by_role("button", name="Review").click()
+        window = _dialog(page)
+        _button(window, "Deny").click()
+        # Well before the 15 seconds between two refreshes.
+        _button(window, "Confirm deny").click()
+        expect(count).to_contain_text("No request waits", timeout=5000)
+
+        page.route("**/ui/dashboard/pulse", lambda route: route.fulfill(status=500, body="broken"))
+        page.evaluate("document.body.dispatchEvent(new CustomEvent('meho:approval-bump'))")
+        status = page.locator("#dashboard-pulse [data-refresh-status]")
+        expect(status).to_have_text("Refresh failed. Showing older data; retrying.")
+        expect(count).to_contain_text("No request waits")
+        _refused(console, 500, "/ui/dashboard/pulse")
 
 
 def test_reject_with_a_reason_runs_nothing(signed_in: _Open, store: _Store, runs: _Runs) -> None:
@@ -677,9 +705,8 @@ def test_another_tenant_cannot_see_or_decide_a_request(
     card = f"{_PAGE}/{request_id}"
     with signed_in("bela-admin") as console:
         page = console.page
-        console.open(_PAGE)
-        for tab in ("All", "Pending"):
-            _tab(page, tab)
+        for path in (f"{_PAGE}/history", _PAGE):
+            console.open(path)
             expect(page.locator("#approvals-history-rows > li")).to_have_count(1)
             expect(_row(page, "made.up.their.own")).to_be_visible()
         # Their own window sets the CSRF cookie, so the refusals are about the request.
@@ -750,6 +777,10 @@ def test_no_secret_reaches_the_browser(
         expect(_dialog(page)).to_contain_text("Request approved")
         check()
         _button(_dialog(page), "Close").click()
+        expect(page.get_by_text("No pending approvals")).to_be_visible()
+        # The browser drops the answers of a page when the person leaves it.
+        page.wait_for_load_state("networkidle")
+        check()
         _tab(page, "Approved")
         _row(page, "made.up.change").get_by_role("button", name="View").click()
         expect(_dialog(page)).to_contain_text("Approved by ada-admin")

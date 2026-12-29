@@ -30,14 +30,19 @@ import pytest
 import respx
 from cryptography.fernet import Fernet
 from playwright.sync_api import Browser, expect, sync_playwright
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
+    ApprovalChatopsChannel,
     ApprovalRequest,
+    AuditEventClass,
     AuditLog,
+    CheckDashboard,
     GraphEdge,
     GraphNode,
+    RunApproval,
     Target,
     Tenant,
 )
@@ -77,6 +82,14 @@ _CORE_PAGES: tuple[tuple[str, str], ...] = (
     ("memory", "/ui/memory"),
     ("get-started", "/ui/get-started"),
     ("broadcast", "/ui/broadcast"),
+)
+
+#: The tabs of the Approvals workspace -> a text that the seeded page shows.
+_APPROVAL_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("approvals_pending", "/ui/approvals", "POST:/appliance/recovery/backup/job"),
+    ("approvals_history", "/ui/approvals/history", "withdrawn by the sender"),
+    ("run_approvals", "/ui/run-approvals", "gh:example/ops#3100"),
+    ("chat_channels", "/ui/approvals/notifications", "Platform on-call"),
 )
 
 
@@ -467,6 +480,8 @@ async def _seed_realistic_estate(access_token: str) -> uuid.UUID:
             )
         )
 
+        _add_overview_and_approval_rows(session, mapped_targets, now)
+
         made = await create_session(
             session,
             operator_sub="visual-admin",
@@ -478,6 +493,98 @@ async def _seed_realistic_estate(access_token: str) -> uuid.UUID:
             tenant_admin=True,
         )
         return uuid.UUID(str(made.id))
+
+
+def _add_overview_and_approval_rows(
+    session: AsyncSession, targets: list[Target], now: datetime
+) -> None:
+    """Rows for the Overview page and the four approval pages, with long names."""
+    for idx in range(24):
+        session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                operator_sub=f"service-account-nightly-automation-{idx % 3}",
+                target_id=targets[idx % 4].id,
+                method="DISPATCH",
+                path=f"GET:/api/vcenter/namespace-management/software/clusters/{idx}/upgrade",
+                status_code=(200, 200, 500, 202, 403)[idx % 5],
+                request_id=uuid.uuid4(),
+                duration_ms=42,
+                occurred_at=now - timedelta(minutes=17 * idx, microseconds=844448),
+                payload={},
+                event_class=AuditEventClass.OPERATION_EXECUTION,
+            )
+        )
+    levels = ("caution", "safe", "destructive")
+    for idx in range(9):
+        status = ("pending", "approved", "rejected", "expired")[idx % 4]
+        decided = None if status in ("pending", "expired") else now - timedelta(minutes=30 + idx)
+        op = f"PATCH:/api/vcenter/namespace-management/clusters/{idx}/workload-networks/primary"
+        session.add(
+            ApprovalRequest(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                principal_sub="service-account-nightly-automation-0",
+                op_id=op,
+                connector_id="vmware-rest-9.0",
+                target_id=targets[idx % 4].id,
+                params_hash=f"{idx:064d}",
+                preview_hash=f"{idx + 100:064d}",
+                status=status,
+                reviewed_by="visual-admin" if decided else None,
+                work_ref=f"gh:example/ops#{3000 + idx}",
+                created_at=now - timedelta(hours=1, minutes=idx, microseconds=123456),
+                decided_at=decided,
+                expires_at=now + timedelta(hours=1 if status != "expired" else -1),
+                params={},
+                proposed_effect={
+                    "op_id": op,
+                    "safety_level": levels[idx % 3],
+                    "summary": "Change the primary workload network of the cluster, and restart "
+                    "each control plane node one after the other when the change is saved",
+                },
+            )
+        )
+    for idx in range(6):
+        session.add(
+            RunApproval(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                principal_sub=f"service-account-nightly-automation-{idx}",
+                work_ref=f"gh:example/ops#310{idx}",
+                entries=[{"connector_id": "vmware-rest-9.0", "op_id": "vm.power.on"}] * (idx + 1),
+                reason="Nightly patch of the test cluster",
+                requested_at=now - timedelta(hours=idx, microseconds=5),
+                expires_at=now + timedelta(hours=8 if idx < 5 else -1),
+                approved_at=now if idx == 2 else None,
+                approved_by_sub="visual-admin" if idx == 2 else None,
+                revoked_at=now if idx == 3 else None,
+                ended_at=now if idx == 4 else None,
+            )
+        )
+    for label, provider in (
+        ("Platform on-call", "slack"),
+        ("Change board of the data centre team, second and third shift", "teams_workflows"),
+        ("Night shift", "mattermost"),
+    ):
+        session.add(
+            ApprovalChatopsChannel(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT,
+                label=label,
+                provider=provider,
+                webhook_ciphertext=b"made-up",
+                enabled=True,
+                created_by_sub="visual-admin",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    for name in ("Core network", "Backup jobs"):
+        session.add(
+            CheckDashboard(id=uuid.uuid4(), tenant_id=_TENANT, name=name, created_by_sub="x")
+        )
 
 
 @pytest.fixture
@@ -600,26 +707,22 @@ def test_approvals_modal_dense_visual_hygiene(
         console.assert_clean()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefectError,
-    reason="Pre-existing raw microsecond ISO timestamp in approvals/_history_row.html.",
-)
+@pytest.mark.parametrize("theme", _THEMES)
 def test_approvals_list_timestamp_gate(
     browser: Browser,
     console_env: tuple[str, uuid.UUID],
+    theme: str,
 ) -> None:
-    """Locks in clean timestamp formatting on /ui/approvals list rows once fixed."""
+    """Every approval page keeps the layout rules, and shows no raw timestamp."""
     base_url, session_id = console_env
-    width, height = VIEWPORTS["laptop"]
-    with open_console(browser, base_url, session_id, theme="dark") as console:
-        _open_at_viewport(console, "/ui/approvals", width, height)
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for surface, path, text in _APPROVAL_PAGES:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, path, width, height)
+                expect(console.page.locator("main")).to_contain_text(text)
+                capture_snapshot(console.page, f"{surface}_{theme}_{vp_name}")
+                assert_layout_clean(console.page, surface=f"{surface} ({theme}, {vp_name})")
         console.assert_clean()
-        defects = audit_page_layout(console.page)
-        codes = {d.code for d in defects}
-        if codes == {"raw_microsecond_iso"}:
-            raise KnownDefectError(f"Expected pre-existing defect: {defects}")
-        assert_layout_clean(console.page, surface="approvals-list (dark, laptop)")
 
 
 @pytest.mark.parametrize("theme", _THEMES)

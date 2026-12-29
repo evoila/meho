@@ -83,7 +83,7 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         "Home",
         "gauge",
         (
-            NavPage("dashboard", "/ui/", "Dashboard", _READER),
+            NavPage("dashboard", "/ui/", "Overview", _READER),
             NavPage("get-started", "/ui/get-started", "Get started"),
         ),
     ),
@@ -101,8 +101,12 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         "Approvals",
         "shield-check",
         (
-            NavPage("approvals", "/ui/approvals", "Approvals"),
+            NavPage("approvals", "/ui/approvals", "Pending"),
             NavPage("run-approvals", "/ui/run-approvals", "Run approvals"),
+            NavPage("approvals-history", "/ui/approvals/history", "History"),
+            NavPage(
+                "approval-channels", "/ui/approvals/notifications", "Chat channels", _ADMIN, True
+            ),
             NavPage("grants", "/ui/grants", "Grants"),
         ),
     ),

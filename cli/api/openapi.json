@@ -28351,6 +28351,18 @@
               "nullable": true,
               "title": "Work Ref"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
           }
         ],
         "requestBody": {
@@ -28476,7 +28488,7 @@
           "ui-scheduler"
         ],
         "summary": "Ui Scheduler Validate Cron",
-        "description": "``POST /ui/scheduler/validate-cron`` -- live validate + next-fire preview.\n\nTenant_admin-gated (it is part of the create flow); the operator\nargument is the gate only. Reuses the same croniter-backed helpers the\nwire schema validates with so the preview is byte-exact with submit.",
+        "description": "``POST /ui/scheduler/validate-cron`` -- the schedule in words and its next runs.",
         "operationId": "ui_scheduler_validate_cron_ui_scheduler_validate_cron_post",
         "requestBody": {
           "content": {
@@ -28680,8 +28692,88 @@
           "ui-checks"
         ],
         "summary": "Ui Checks List",
-        "description": "Serve ``GET /ui/checks``. See module docstring for the contract.",
+        "description": "Serve ``GET /ui/checks``. See the module text.",
         "operationId": "ui_checks_list_ui_checks_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "State"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "cadence_kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Cadence Kind"
+            }
+          },
+          {
+            "name": "composed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Composed"
+            }
+          },
+          {
+            "name": "dashboards",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Dashboards"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -28689,6 +28781,65 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/sensors": {
+      "get": {
+        "tags": [
+          "ui-checks"
+        ],
+        "summary": "Ui Sensors List",
+        "description": "``GET /ui/sensors`` -- the Sensors are on the health page now.",
+        "operationId": "ui_sensors_list_ui_sensors_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "cadence_kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Cadence Kind"
+            }
+          }
+        ],
+        "responses": {
+          "307": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -28755,62 +28906,6 @@
               "text/html": {
                 "schema": {
                   "type": "string"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/ui/sensors": {
-      "get": {
-        "tags": [
-          "ui-sensors"
-        ],
-        "summary": "Ui Sensors List",
-        "description": "Serve ``GET /ui/sensors[?status=&cadence_kind=]``. See module docstring.",
-        "operationId": "ui_sensors_list_ui_sensors_get",
-        "parameters": [
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 64,
-              "nullable": true,
-              "title": "Status"
-            }
-          },
-          {
-            "name": "cadence_kind",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 64,
-              "nullable": true,
-              "title": "Cadence Kind"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -36874,53 +36969,27 @@
         "properties": {
           "kind": {
             "type": "string",
+            "maxLength": 16,
             "title": "Kind",
             "default": "cron"
           },
           "agent_definition_id": {
             "type": "string",
+            "maxLength": 256,
             "title": "Agent Definition Id",
             "default": ""
-          },
-          "cron_expr": {
-            "type": "string",
-            "maxLength": 128,
-            "nullable": true,
-            "title": "Cron Expr"
-          },
-          "timezone": {
-            "type": "string",
-            "maxLength": 64,
-            "title": "Timezone",
-            "default": "UTC"
           },
           "fire_at": {
             "type": "string",
             "maxLength": 64,
-            "nullable": true,
-            "title": "Fire At"
+            "title": "Fire At",
+            "default": ""
           },
-          "event_filter": {
+          "fire_at_local": {
             "type": "string",
-            "maxLength": 16384,
-            "nullable": true,
-            "title": "Event Filter"
-          },
-          "inputs": {
-            "type": "string",
-            "maxLength": 16384,
-            "nullable": true,
-            "title": "Inputs"
-          },
-          "in_flight_policy": {
-            "type": "string",
-            "title": "In Flight Policy",
-            "default": "fail_into_audit"
-          },
-          "work_ref": {
-            "type": "string",
-            "nullable": true,
-            "title": "Work Ref"
+            "maxLength": 64,
+            "title": "Fire At Local",
+            "default": ""
           },
           "start_on": {
             "type": "string",
@@ -36928,16 +36997,110 @@
             "title": "Start On",
             "default": "custom"
           },
-          "check_source_ref": {
+          "sensor_ref": {
             "type": "string",
-            "maxLength": 64,
-            "nullable": true,
-            "title": "Check Source Ref"
+            "maxLength": 256,
+            "title": "Sensor Ref",
+            "default": ""
+          },
+          "dashboard_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Dashboard Ref",
+            "default": ""
           },
           "only_worsening": {
             "type": "boolean",
             "title": "Only Worsening",
             "default": false
+          },
+          "event_filter": {
+            "type": "string",
+            "maxLength": 16384,
+            "title": "Event Filter",
+            "default": ""
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 16384,
+            "title": "Prompt",
+            "default": ""
+          },
+          "inputs": {
+            "type": "string",
+            "maxLength": 16384,
+            "title": "Inputs",
+            "default": ""
+          },
+          "in_flight_policy": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "In Flight Policy",
+            "default": "fail_into_audit"
+          },
+          "work_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Work Ref",
+            "default": ""
+          },
+          "repeat": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Repeat",
+            "default": "custom"
+          },
+          "every_minutes": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Every Minutes",
+            "default": ""
+          },
+          "every_hours": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Every Hours",
+            "default": ""
+          },
+          "minute": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Minute",
+            "default": ""
+          },
+          "at": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "At",
+            "default": ""
+          },
+          "weekday": {
+            "items": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "type": "array",
+            "maxItems": 16,
+            "nullable": true,
+            "title": "Weekday"
+          },
+          "month_day": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Month Day",
+            "default": ""
+          },
+          "cron_expr": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Cron Expr",
+            "default": ""
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Timezone",
+            "default": "UTC"
           },
           "session_ctx": {
             "$ref": "#/components/schemas/UISessionContext",
@@ -36949,6 +37112,52 @@
       },
       "Body_ui_scheduler_validate_cron_ui_scheduler_validate_cron_post": {
         "properties": {
+          "repeat": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Repeat",
+            "default": "custom"
+          },
+          "every_minutes": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Every Minutes",
+            "default": ""
+          },
+          "every_hours": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Every Hours",
+            "default": ""
+          },
+          "minute": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Minute",
+            "default": ""
+          },
+          "at": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "At",
+            "default": ""
+          },
+          "weekday": {
+            "items": {
+              "type": "string",
+              "maxLength": 16
+            },
+            "type": "array",
+            "maxItems": 16,
+            "nullable": true,
+            "title": "Weekday"
+          },
+          "month_day": {
+            "type": "string",
+            "maxLength": 16,
+            "title": "Month Day",
+            "default": ""
+          },
           "cron_expr": {
             "type": "string",
             "maxLength": 128,

@@ -53,7 +53,6 @@ _AREA_LANDING_TEMPLATES = (
     "runbooks/index.html",
     "scheduler/list.html",
     "checks/list.html",
-    "sensors/list.html",
     "runners/list.html",
     "operations/index.html",
     "keycloak/index.html",
@@ -84,7 +83,7 @@ def test_mapping_covers_exactly_the_pages_of_the_navigation() -> None:
     render chip-less (implicitly claiming GA); a stale mapping key
     would rot unnoticed. Pin set equality in both directions.
     """
-    pages = {page.key for workspace in WORKSPACES for page in workspace.pages}
+    pages = {page.key for workspace in WORKSPACES for page in workspace.all_pages}
     assert set(SURFACE_FEATURE) == pages - _CHROME
 
 

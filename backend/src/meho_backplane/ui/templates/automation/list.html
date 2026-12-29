@@ -17,23 +17,15 @@
   pairing / unpairing stay on the REST surface (``/api/v1/addons/pairings``).
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
 
-{% block page_title %}Automation &middot; MEHO Operator Console{% endblock %}
+{% block page_title %}Automation add-on &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
-<section class="space-y-4">
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Automation{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        The paired automation add-on surface — activated only while an
-        automation add-on is paired and contract-healthy, and gone when it
-        unpairs. Blueprint and workflow identifiers stay the add-on's own
-        data; this panel shows the advertised surface, never per-workflow
-        controls. Read-only.
-      </p>
-    </div>
-  </header>
+<section class="space-y-5">
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {{ page_header("Automation add-on", intro="What a paired automation add-on offers in this tenant. It is here while the add-on is paired and its version fits. This page only shows it: the workflows stay in the add-on.", badge=maturity) }}
+  {% include "_page_views.html" %}
 
   {# ---------- Table ---------- #}
   <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">

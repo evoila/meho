@@ -83,7 +83,7 @@ def _form_context(
     errors: dict[str, str] | None = None,
 ) -> dict[str, object]:
     return {
-        "page_title": "Event Sources",
+        "page_title": "Event sources",
         "active_surface": "event-source",
         "mode": mode,
         "csrf_token": csrf_token,
@@ -266,9 +266,10 @@ async def _list(
     # Mint the session-stable CSRF token so the inline delete forms submit.
     token = mint_csrf_token(str(session_ctx.session_id))
     context = {
-        "page_title": "Event Sources",
+        "page_title": "Event sources",
         "active_surface": "event-source",
         "items": envelope.items,
+        "has_more": envelope.next_cursor is not None,
         "is_tenant_admin": probe.is_tenant_admin,
         "csrf_token": token,
     }

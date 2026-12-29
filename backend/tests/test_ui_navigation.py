@@ -50,7 +50,6 @@ _OLD_MENU = [
     "/ui/runbooks",
     "/ui/topology/estate",
     "/ui/checks",
-    "/ui/sensors",
     "/ui/scheduler",
     "/ui/event-sources",
     "/ui/automation",
@@ -69,6 +68,9 @@ _OLD_MENU = [
     "/ui/policy",
     "/ui/run-approvals",
 ]
+
+#: The Sensors were a page of their own. The address leads to ``/ui/checks``.
+_MOVED = "/ui/sensors"
 
 #: Tabs that came later.
 _NEW_TABS = [
@@ -103,10 +105,10 @@ def _render(**context: Any) -> str:
 
 
 def test_eight_workspaces_and_settings_hold_every_old_page_once() -> None:
-    assert len(_OLD_MENU) == 31
+    assert len(_OLD_MENU) == 30
     assert [w.key for w in WORKSPACES if w.pinned] == ["settings"]
     assert len(WORKSPACES) == 9
-    pages = [page for workspace in WORKSPACES for page in workspace.pages]
+    pages = [page for workspace in WORKSPACES for page in workspace.all_pages]
     assert sorted(page.href for page in pages) == sorted(_OLD_MENU + _NEW_TABS)
     assert len({page.key for page in pages}) == len(pages)
 
@@ -117,8 +119,9 @@ def test_every_page_of_the_navigation_has_a_route() -> None:
         for route in iter_routes(build_router().routes)
         if "GET" in (getattr(route, "methods", None) or ())
     }
+    assert _MOVED in routes
     for workspace in WORKSPACES:
-        for page in workspace.pages:
+        for page in workspace.all_pages:
             assert page.href in routes, page
 
 
@@ -131,8 +134,29 @@ def test_each_page_marks_its_tab_and_its_workspace(workspace: Any) -> None:
         assert [href for href, current in menu.items() if current] == [
             workspace.landing(ADMIN).href
         ]
-        assert list(tabs) == [p.href for p in workspace.pages]
-        assert [href for href, current in tabs.items() if current] == [page.href]
+        # One page needs no tabs: the menu already names it.
+        assert list(tabs) == ([p.href for p in workspace.pages] if len(workspace.pages) > 1 else [])
+        assert [href for href, current in tabs.items() if current] == [page.href] * bool(tabs)
+
+
+@pytest.mark.parametrize(
+    ("surface", "address"),
+    [
+        ("scheduler", "/ui/scheduler"),
+        ("event-source", "/ui/event-sources"),
+        ("automation", "/ui/automation"),
+    ],
+)
+def test_pages_that_share_a_tab_mark_it_and_show_their_own_switch(
+    surface: str, address: str
+) -> None:
+    tabs = _links(_render(active_surface=surface, session_menu_role=ADMIN), "meho-tabs")
+    assert list(tabs) == ["/ui/checks", "/ui/runbooks", "/ui/scheduler"]
+    assert [href for href, current in tabs.items() if current] == ["/ui/scheduler"]
+    views = get_jinja_env().get_template("_page_views.html").render(active_surface=surface)
+    links = dict(re.findall(r'<a\s+[^>]*?href="(/ui/[^"]*)"([^>]*)>', views))
+    assert list(links) == ["/ui/scheduler", "/ui/event-sources", "/ui/automation"]
+    assert [href for href, rest in links.items() if "aria-current" in rest] == [address]
 
 
 @pytest.mark.parametrize("surface", ["", "account", "no-such-page", "<b>", None])
@@ -150,7 +174,7 @@ def test_the_menu_link_opens_a_page_that_the_role_may_open() -> None:
     # The three workspaces with a page for a Reader.
     assert landing[READER]["home"] == "/ui/"
     assert landing[READER]["knowledge"] == "/ui/memory"
-    assert landing[READER]["agents"] == "/ui/automation"
+    assert landing[READER]["automation"] == "/ui/automation"
     assert landing[OPERATOR]["knowledge"] == "/ui/kb"
     # Policy is for an Admin only.
     assert landing[OPERATOR]["settings"] == "/ui/roles"

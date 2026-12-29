@@ -1,28 +1,27 @@
 {% from "_components.html" import badge, button %}
+{% from "_ui_kit.html" import empty_state, notice, page_header %}
 {% extends "base.html" %}
 
-{% block page_title %}Event Sources &middot; MEHO Operator Console{% endblock %}
+{% block page_title %}Event sources &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
-<section class="space-y-4">
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="text-2xl font-semibold">Event Sources</h1>
-      <p class="text-sm text-muted">
-        External producers authorised to publish inbound events into your tenant.
-      </p>
-    </div>
+<section class="space-y-5">
+  {% call page_header("Event sources", intro="Outside systems that may send events to this tenant. A trigger can start an agent on such an event.") %}
     {% if is_tenant_admin %}
       <a href="/ui/event-sources/new" class="btn btn-sm btn-primary" data-action="new-event-source">
         New event source
       </a>
     {% endif %}
-  </header>
+  {% endcall %}
+  {% include "_page_views.html" %}
+  {% if has_more %}
+    {{ notice("The list shows the first " ~ (items | length) ~ " event sources. There are more: use the API or the CLI to read all of them.", tone="warning") }}
+  {% endif %}
 
   <div id="event-source-table">
     {% if items %}
       <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
-        <table class="table table-zebra">
+        <table class="table table-sm">
           <thead>
             <tr>
               <th scope="col">Slug</th>
@@ -37,7 +36,7 @@
             {% for item in items %}
               <tr>
                 <td class="font-mono break-all" data-slug="{{ item.slug }}">{{ item.slug }}</td>
-                <td>{{ item.name }}</td>
+                <td class="wrap-anywhere">{{ item.name }}</td>
                 <td>{{ badge(item.kind.value, variant="outline") }}</td>
                 <td>{{ item.auth_strategy.value }}</td>
                 <td>
@@ -64,8 +63,8 @@
         </table>
       </div>
     {% else %}
-      <div class="rounded-box border border-base-300 bg-base-100 p-8 text-center text-muted">
-        No event sources registered in this tenant.
+      <div class="rounded-box border border-base-300 bg-base-100">
+        {{ empty_state("No event source yet", body="An Admin can add one for each system that sends events.") }}
       </div>
     {% endif %}
   </div>

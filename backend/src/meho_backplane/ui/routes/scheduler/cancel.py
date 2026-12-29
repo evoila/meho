@@ -40,25 +40,16 @@ from fastapi import HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.db.timestamps import as_utc
 from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 from meho_backplane.scheduler.service import SchedulerAdminService
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.routes.scheduler.views import schedule_words
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["render_cancel_modal", "submit_cancel"]
 
 _log = structlog.get_logger(__name__)
-
-
-def _schedule_summary(trigger: ScheduledTriggerRead) -> str:
-    """One-line schedule descriptor for the confirm dialog body."""
-    if trigger.cron_expr is not None:
-        return f"cron: {trigger.cron_expr} ({trigger.timezone})"
-    if trigger.fire_at is not None:
-        return f"one-off: {as_utc(trigger.fire_at).isoformat()}"
-    return "event-driven"
 
 
 async def _load_trigger_or_404(
@@ -94,7 +85,7 @@ async def render_cancel_modal(
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "trigger_id": str(trigger.id),
-        "schedule_summary": _schedule_summary(trigger),
+        "schedule_words": schedule_words(trigger),
         "status": trigger.status.value,
         "csrf_token": csrf_token,
         "error_message": error_message,

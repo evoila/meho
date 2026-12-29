@@ -9,10 +9,12 @@
     {% from "_picker.html" import picker %}
     <input type="text" name="target" class="input input-sm w-full" {{ picker("targets") }} />
 
-  kind             targets, operations, connectors, agents, principals or people.
+  kind             targets, operations, connectors, agents, principals, people,
+                   sensors, dashboards or timezones.
   writes           "name", or "id" when the form needs the id of a target, an
-                   agent or a person: the field shows the name and a hidden field sends the
-                   id. Operations, connectors and principals have one value for both.
+                   agent, a person, a sensor or a dashboard: the field shows the
+                   name and a hidden field sends the id. The other kinds have one
+                   value for both.
   connector_field  for operations: the name of the form field with the connector.
 
   ``static/src/app/picker.js`` does the work and ``ui/routes/pickers.py`` answers.

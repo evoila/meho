@@ -21,9 +21,9 @@ re-derive them):
   renders ``targets`` rows) → ``targets``. The **registry** surface
   (``connectors-registry``) curates ingested connectors → the
   ``connector_ingest`` experimental line.
-* ``checks`` dashboards compose Sensor results — the #2664
-  classification names the beta line "sensors/dashboards", one
-  feature → both ``checks`` and ``sensors`` map to ``sensors``.
+* ``checks`` shows the check dashboards and the Sensors they are made
+  of — the #2664 classification names the beta line
+  "sensors/dashboards", one feature → ``sensors``.
 * ``operations`` (launcher: browse + preview + **dispatch**, incl.
   write verbs), ``vault`` (KV browser + confirm-gated writes via
   ``call_operation``), and ``runbooks`` (curated compositions driven
@@ -86,7 +86,6 @@ SURFACE_FEATURE: dict[str, str] = {
     "runbooks": "write_surfaces",
     "scheduler": "scheduler",
     "checks": "sensors",
-    "sensors": "sensors",
     "runners": "satellite_gateway",
     # event_source registry (#2880): the inbound producer side of the
     # event -> kind=event ScheduledTrigger substrate (#2877).

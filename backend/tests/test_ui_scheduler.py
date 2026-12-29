@@ -379,14 +379,14 @@ def test_list_renders_for_operator() -> None:
         mock.stop()
     assert response.status_code == 200, response.text
     body = response.text
-    assert "Scheduler" in body
+    assert "Schedules &amp; Triggers" in body
     # The schedule summary + resolved agent name render.
     assert "*/15 * * * *" in body
     assert "nightly-summariser" in body
 
 
 def test_list_hides_create_button_from_operator() -> None:
-    """The "Create trigger" button surfaces only for tenant_admin."""
+    """The "New schedule or trigger" button surfaces only for tenant_admin."""
     _seed_tenant(_TENANT_A, "tenant-a")
     admin_client, admin_mock, _ = _client_with_role(
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
@@ -444,9 +444,26 @@ def test_list_htmx_request_returns_fragment_not_full_page() -> None:
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
-    assert 'id="scheduler-table-body"' in response.text
+    assert 'id="scheduler-list"' in response.text
     # No full-page chrome in the fragment.
     assert "<!doctype html>" not in response.text.lower()
+
+
+def test_list_going_back_gets_the_whole_page() -> None:
+    """htmx without its own copy of the page asks for all of it, not for the rows."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock, _ = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    try:
+        back = client.get(
+            "/ui/scheduler",
+            headers={"HX-Request": "true", "HX-History-Restore-Request": "true"},
+        )
+    finally:
+        mock.stop()
+    assert back.status_code == 200, back.text
+    assert "<!doctype html>" in back.text.lower()
 
 
 def test_list_invalid_kind_filter_is_422() -> None:
@@ -716,40 +733,28 @@ def test_create_modal_renders_for_tenant_admin() -> None:
     # migrated flex-column label pattern instead.
     assert "form-control" not in body
     assert "label-text" not in body
-    # #335: a timezone edit must re-validate the cron preview. htmx's
-    # `from:find` searches descendants of the element the trigger sits on,
-    # so the old `change from:find input[name=timezone]` clause on the
-    # (childless) cron input never bound; the timezone input now carries
-    # its own validate-cron wiring.
-    assert "from:find" not in body
-    assert body.count('hx-post="/ui/scheduler/validate-cron"') == 2
+    # One preview for the whole schedule part: a new day or time zone shows new runs.
+    assert body.count('hx-post="/ui/scheduler/validate-cron"') == 1
 
 
-def test_create_modal_carries_fire_at_utc_conversion() -> None:
-    """The one_off fire_at field ships the client-side local->UTC submit conversion (#2339).
+def test_the_time_of_a_single_run_is_sent_in_utc() -> None:
+    """The page loads the script that adds the UTC time to the form (#2339).
 
-    The datetime-local picker posts a naive local wall-clock string the engine
-    stores verbatim as UTC; the modal must carry the ``htmx:configRequest``
-    handler that rewrites ``fire_at`` to a UTC ISO instant plus the live hint
-    that makes the conversion visible. Asserts the load-bearing markers rather
-    than exercising the JS. There is no browser test harness in this repo,
-    so the handler itself is unexercised -- these assertions pin the markers
-    it depends on, nothing more.
+    The browser tests run the script (``tests/browser/automation_hub_browser.py``).
     """
     _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_agent(tenant_id=_TENANT_A)
     client, mock, _ = _client_with_role(
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        response = client.get("/ui/scheduler/create")
+        page = client.get("/ui/scheduler").text
+        form = client.get("/ui/scheduler/create").text
     finally:
         mock.stop()
-    assert response.status_code == 200, response.text
-    body = response.text
-    assert "data-fire-at" in body  # the picker + its live hint are wired
-    assert "htmx:configRequest" in body  # submit-time param rewrite hook
-    assert "toISOString" in body  # DST-aware browser-native UTC conversion
+    assert "src/app/scheduler-create.js" in page
+    assert 'name="fire_at_local"' in form
+    # Without the script the server gets no time, and says so. It never guesses a zone.
+    assert 'name="fire_at"' not in form
 
 
 def test_create_modal_rejects_operator_with_403() -> None:
@@ -1138,6 +1143,8 @@ def test_cancel_modal_renders_terminal_confirm() -> None:
     assert 'id="scheduler-cancel-modal"' in body
     assert "permanent" in body.lower()
     assert "never fire again" in body.lower()
+    assert "data-close-dialog" in body
+    assert "onclick" not in body
 
 
 def test_cancel_submit_cancels_trigger_and_redirects() -> None:
@@ -1249,7 +1256,7 @@ def test_create_submit_event_with_dashboard_pick_stores_filter() -> None:
     try:
         form = client.get("/ui/scheduler/create")
         assert "Only when it gets worse" in form.text
-        assert ">web</option>" in form.text
+        assert 'data-picker="dashboards" data-picker-writes="id"' in form.text
         assert "will not fire until an admin turns them on" not in form.text
         response = client.post(
             "/ui/scheduler/create",
@@ -1257,7 +1264,7 @@ def test_create_submit_event_with_dashboard_pick_stores_filter() -> None:
                 "kind": "event",
                 "agent_definition_id": str(_AGENT_ID),
                 "start_on": "dashboard",
-                "check_source_ref": str(dashboard_id),
+                "dashboard_ref": str(dashboard_id),
                 "only_worsening": "true",
                 "timezone": "UTC",
                 "in_flight_policy": "fail_into_audit",
@@ -1270,7 +1277,7 @@ def test_create_submit_event_with_dashboard_pick_stores_filter() -> None:
                 "kind": "event",
                 "agent_definition_id": str(_AGENT_ID),
                 "start_on": "dashboard",
-                "check_source_ref": str(uuid.uuid4()),
+                "dashboard_ref": str(uuid.uuid4()),
                 "timezone": "UTC",
                 "in_flight_policy": "fail_into_audit",
             },
@@ -1283,3 +1290,290 @@ def test_create_submit_event_with_dashboard_pick_stores_filter() -> None:
     assert asyncio.run(_filters()) == [
         {"source": {"kind": "dashboard", "id": str(dashboard_id)}, "worsening": True}
     ]
+
+
+# --- the schedule builder ------------------------------------------------------
+
+
+def _admin_post(path: str, tenant_id: uuid.UUID = _TENANT_A, **fields: Any) -> Any:
+    client, mock, csrf = _client_with_role(
+        tenant_id=tenant_id, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        return client.post(path, data=fields, headers=_form_headers(csrf))
+    finally:
+        mock.stop()
+
+
+def _create(tenant_id: uuid.UUID = _TENANT_A, **fields: Any) -> Any:
+    base = {
+        "kind": "cron",
+        "agent_definition_id": str(_AGENT_ID),
+        "prompt": "Check the backups.",
+        "timezone": "UTC",
+        "in_flight_policy": "fail_into_audit",
+    }
+    return _admin_post("/ui/scheduler/create", tenant_id, **base | fields)
+
+
+def _stored() -> list[Any]:
+    from meho_backplane.db.models import ScheduledTrigger
+
+    async def _do() -> list[Any]:
+        async with get_sessionmaker()() as session:
+            return list((await session.scalars(select(ScheduledTrigger))).all())
+
+    return asyncio.run(_do())
+
+
+_WEEKLY = {"repeat": "weeks", "weekday": ["4", "1"], "at": "09:30", "timezone": "Europe/Vienna"}
+
+
+def test_the_preview_and_the_saved_trigger_are_the_same_schedule() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    preview = _admin_post("/ui/scheduler/validate-cron", **_WEEKLY)
+    assert "Every Monday and Thursday at 09:30" in preview.text
+    assert "30 9 * * 1,4" in preview.text
+    saved = _create(**_WEEKLY)
+    assert saved.status_code == 204, saved.text
+    [trigger] = _stored()
+    assert (trigger.cron_expr, trigger.timezone) == ("30 9 * * 1,4", "Europe/Vienna")
+    assert trigger.inputs == {"prompt": "Check the backups."}
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"repeat": "weeks", "at": "09:30"}, "Pick at least one day of the week."),
+        ({"repeat": "weeks", "weekday": ["9"], "at": "09:30"}, "Pick the days from the list."),
+        ({"repeat": "days", "at": "25:00"}, "Pick a time of day"),
+        ({"repeat": "months", "at": "09:30", "month_day": "32"}, "from 1 to 31"),
+        ({"repeat": "minutes", "every_minutes": "7"}, "Pick how many minutes"),
+        ({"repeat": "never"}, "Pick how often it runs."),
+        ({"repeat": "custom", "cron_expr": "0 0 31 2 *"}, "the date never comes"),
+        ({"repeat": "days", "at": "09:30", "timezone": "Mars/Base"}, "does not know this time"),
+        ({"repeat": "days", "at": "09:30", "timezone": "../../etc/passwd"}, "does not know this"),
+    ],
+)
+def test_a_wrong_schedule_says_what_is_wrong_and_saves_nothing(
+    fields: dict[str, Any], message: str
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    preview = _admin_post("/ui/scheduler/validate-cron", **fields)
+    assert preview.status_code == 200, preview.text
+    assert 'data-cron-valid="false"' in preview.text
+    assert message in preview.text
+    saved = _create(**fields)
+    assert saved.status_code == 200, saved.text
+    assert message in saved.text
+    assert _stored() == []
+
+
+def test_an_empty_cron_field_is_a_hint_in_the_preview_and_an_error_when_saved() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    preview = _admin_post("/ui/scheduler/validate-cron", repeat="custom", cron_expr=" ")
+    assert "Enter 5 fields" in preview.text
+    assert "text-error" not in preview.text
+    assert "Enter a cron expression" in _create(repeat="custom", cron_expr=" ").text
+    assert _stored() == []
+
+
+def test_after_a_mistake_the_form_still_has_what_the_person_typed() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    page = _create(
+        repeat="weeks",
+        weekday=["2", "6"],
+        at="",
+        timezone="Asia/Tokyo",
+        prompt="Look at <b>this</b>",
+        in_flight_policy="resume",
+        start_on="dashboard",
+        work_ref="gh:example/ops#7",
+    ).text
+    assert "Look at &lt;b&gt;this&lt;/b&gt;" in page
+    assert 'value="Asia/Tokyo"' in page
+    assert 'value="gh:example/ops#7"' in page
+    assert f'value="{_AGENT_ID}"' in page
+    checked = re.findall(r'name="(\w+)" value="([^"]*)"[^>]*?checked', page)
+    assert set(checked) == {
+        ("kind", "cron"),
+        ("repeat", "weeks"),
+        ("weekday", "2"),
+        ("weekday", "6"),
+        ("in_flight_policy", "resume"),
+        ("start_on", "dashboard"),
+    }
+
+
+_EVENT = {"kind": "event", "start_on": "custom"}
+_DAILY = {"repeat": "days", "at": "09:00"}
+_NOT_STORABLE = "has a character that MEHO cannot store"
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"prompt": "a\x00b"}, f"The prompt {_NOT_STORABLE}"),
+        ({"inputs": r'{"site": "a\u0000b"}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": r'{"a\u0000b": 1}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": r'{"a": [1, {"b": ["\u0000"]}]}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": r'{"a": "\ud800"}'}, f"More inputs {_NOT_STORABLE}"),
+        ({"inputs": '{"a": "b\x00"}'}, "More inputs must be valid JSON"),
+        ({"inputs": '{"a": NaN}'}, "More inputs has a number that is not a real number"),
+        ({"inputs": '{"a": [-1e999]}'}, "More inputs has a number that is not a real number"),
+        ({"inputs": '{"a": ' + "9" * 5000 + "}"}, "More inputs must be valid JSON"),
+        ({"inputs": '{"a": ' + "[" * 40 + "]" * 40 + "}"}, "More inputs has more than 32 levels"),
+        ({"inputs": '{"a": ' + "[" * 8000 + "]" * 8000 + "}"}, "More inputs"),
+        ({"inputs": '{"site": "north"'}, "More inputs must be valid JSON"),
+        ({"inputs": '["north"]'}, "More inputs must be a JSON object"),
+        ({"inputs": "null"}, "More inputs must be a JSON object"),
+        ({"inputs": '{"prompt": "Another one."}'}, "The prompt is there twice"),
+        ({"prompt": " ", "inputs": '{"prompt": " "}'}, "non-empty user prompt"),
+        ({"prompt": "", "inputs": "{}"}, "non-empty user prompt"),
+        (_EVENT | {"event_filter": r'{"type": "a\u0000"}'}, f"event_filter {_NOT_STORABLE}"),
+        (_EVENT | {"event_filter": r'{"\u0000": "a"}'}, f"event_filter {_NOT_STORABLE}"),
+        (_EVENT | {"event_filter": "[]"}, "event_filter must be a JSON object"),
+        ({"work_ref": "CHG\x001"}, "control or invisible characters"),
+        ({"timezone": "UTC\x00"}, "does not know this time zone"),
+        ({"agent_definition_id": "\x00"}, "Pick an agent from the list."),
+    ],
+)
+def test_text_that_cannot_be_stored_gives_the_form_back(
+    fields: dict[str, Any], message: str
+) -> None:
+    """PostgreSQL has no NUL in JSONB, so without the check the save is a 500."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    answer = _create(**_DAILY | fields)
+    assert answer.status_code == 200, answer.text
+    assert 'id="scheduler-create-modal"' in answer.text
+    alert = re.search(r'role="alert".*?<p>(.*?)</p>', answer.text, re.S)
+    assert alert is not None
+    assert message in alert[1]
+    assert _stored() == []
+
+
+@pytest.mark.parametrize(
+    ("prompt", "inputs", "stored"),
+    [
+        (" Check it. ", "", {"prompt": "Check it."}),
+        ("Check it.", " {} ", {"prompt": "Check it."}),
+        ("Check it.", '{"site": "north"}', {"prompt": "Check it.", "site": "north"}),
+        (
+            "",
+            '{"prompt": "From JSON.", "n": [1.5, null]}',
+            {"prompt": "From JSON.", "n": [1.5, None]},
+        ),
+        ("Zeile 1\nZeile 2 \U0001f600", "", {"prompt": "Zeile 1\nZeile 2 \U0001f600"}),
+        ("a", r'{"emoji": "\ud83d\ude00"}', {"prompt": "a", "emoji": "\U0001f600"}),
+    ],
+)
+def test_the_prompt_and_more_inputs_are_saved_together(
+    prompt: str, inputs: str, stored: dict[str, Any]
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    answer = _create(**_DAILY, prompt=prompt, inputs=inputs)
+    assert answer.status_code == 204, answer.text
+    [trigger] = _stored()
+    assert trigger.inputs == stored
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"weekday": ["1", "2" * 17]},
+        {"weekday": ["1"] * 17},
+        {"work_ref": "x" * 257},
+        {"prompt": "x" * 16385},
+        {"inputs": "x" * 16385},
+        {"event_filter": "x" * 16385},
+        {"at": "0" * 17},
+        {"cron_expr": "*" * 129},
+        {"timezone": "x" * 65},
+        {"agent_definition_id": "x" * 257},
+    ],
+)
+def test_a_field_that_is_too_long_is_refused(fields: dict[str, Any]) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A)
+    assert _create(**_WEEKLY | fields).status_code == 422
+    assert _stored() == []
+
+
+@pytest.mark.parametrize("kind", ["sensor", "dashboard"])
+def test_an_event_on_a_check_of_another_tenant_is_refused(kind: str) -> None:
+    """The id exists, but not in the tenant of the person."""
+    from meho_backplane.db.models import CheckDashboard
+    from tests.test_ui_health import _seed_sensor
+
+    for tenant, slug in ((_TENANT_A, "tenant-a"), (_TENANT_B, "tenant-b")):
+        _seed_tenant(tenant, slug)
+    _seed_agent(tenant_id=_TENANT_A)
+    if kind == "sensor":
+        theirs = _seed_sensor(tenant_id=_TENANT_B, name="cobalt-disk")
+    else:
+        theirs = uuid.uuid4()
+
+        async def _do() -> None:
+            async with get_sessionmaker()() as session, session.begin():
+                session.add(
+                    CheckDashboard(
+                        id=theirs,
+                        tenant_id=_TENANT_B,
+                        name="cobalt-board",
+                        notify_min_state="critical",
+                        created_by_sub="op-admin",
+                    )
+                )
+
+        asyncio.run(_do())
+    fields = {"kind": "event", "start_on": kind}
+    for bad in (str(theirs), "not-an-id"):
+        answer = _create(**fields | {f"{kind}_ref": bad})
+        assert answer.status_code == 200, answer.text
+        assert "cobalt" not in answer.text
+        assert 'role="alert"' in answer.text
+    assert _stored() == []
+    # An empty field means any check of the tenant.
+    assert _create(**fields | {f"{kind}_ref": ""}).status_code == 204
+    [trigger] = _stored()
+    assert trigger.event_filter == {"source": {"kind": kind}}
+
+
+# --- pages of the list ----------------------------------------------------------
+
+
+def test_every_trigger_is_on_one_of_the_pages_and_no_other_tenant_is() -> None:
+    for tenant, slug in ((_TENANT_A, "tenant-a"), (_TENANT_B, "tenant-b")):
+        _seed_tenant(tenant, slug)
+    _seed_agent(tenant_id=_TENANT_A)
+    ours = {str(_seed_trigger(tenant_id=_TENANT_A)) for _ in range(53)}
+    client, mock, _ = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    try:
+        first, second = (client.get(f"/ui/scheduler?offset={n}").text for n in (0, 50))
+        gone = client.get("/ui/scheduler?offset=500")
+        wrong = client.get("/ui/scheduler?offset=-1")
+    finally:
+        mock.stop()
+    other, mock, _ = _client_with_role(
+        tenant_id=_TENANT_B, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    try:
+        theirs = other.get("/ui/scheduler").text
+    finally:
+        mock.stop()
+    on = [{i for i in ours if i in page} for page in (first, second)]
+    assert [len(part) for part in on] == [50, 3]
+    assert on[0] | on[1] == ours
+    assert "offset=50" in first
+    assert "offset=50" not in second
+    assert gone.status_code == 200
+    assert wrong.status_code == 422
+    assert not any(i in theirs for i in ours)

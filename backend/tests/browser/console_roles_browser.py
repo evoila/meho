@@ -172,18 +172,18 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
         PageRule("/ui/policy/agents/form", "", ADMIN, refusal_only=_FRAGMENT),
     ),
     "automation": (
-        PageRule("/ui/automation", "Automation", READER),
+        PageRule("/ui/automation", "Automation add-on", READER),
         PageRule(
             "/ui/scheduler",
-            "Scheduler",
+            "Schedules & Triggers",
             OPERATOR,
-            {"View": OPERATOR, "Create trigger": ADMIN, "Cancel": ADMIN},
+            {"View": OPERATOR, "New schedule or trigger": ADMIN, "Cancel": ADMIN},
         ),
         PageRule("/ui/scheduler/create", "", ADMIN, refusal_only=_FRAGMENT),
         PageRule("/ui/scheduler/{trigger}", "cron", OPERATOR, {"Cancel trigger": ADMIN}),
         PageRule(
             "/ui/event-sources",
-            "Event Sources",
+            "Event sources",
             OPERATOR,
             {"New event source": ADMIN, "Edit": ADMIN, "Delete": ADMIN},
         ),
@@ -206,8 +206,9 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
             {"Save changes": ADMIN},
         ),
         PageRule("/ui/runbooks/runs", "Runbook runs", OPERATOR, {"Start run": OPERATOR}),
-        PageRule("/ui/checks", "Checks", OPERATOR),
-        PageRule("/ui/sensors", "Sensors", OPERATOR),
+        PageRule("/ui/checks", "Health & Sensors", OPERATOR),
+        # The old address leads to the page above.
+        PageRule("/ui/sensors", "Health & Sensors", OPERATOR),
         PageRule("/ui/topology/estate", "Topology", OPERATOR),
     ),
     "grants": (
@@ -703,7 +704,7 @@ def _hrefs(links: Locator) -> list[str]:
 
 def test_the_menu_picks_its_pages_by_the_roles_of_the_pages() -> None:
     """A page with another lowest role in the menu would send people to a refusal."""
-    pages = [page for workspace in WORKSPACES for page in workspace.pages]
+    pages = [page for workspace in WORKSPACES for page in workspace.all_pages]
     assert {page.href for page in pages} <= _LOWEST.keys(), (
         "give each new menu page its lowest role in PAGES"
     )
@@ -716,18 +717,21 @@ def test_the_menu_picks_its_pages_by_the_roles_of_the_pages() -> None:
 def test_every_role_reaches_its_pages_from_the_menu(
     browser: Browser, base_url: str, people: People, role: str
 ) -> None:
-    """By clicking: the link of each workspace, then what its tabs offer."""
+    """By clicking: the link of each workspace, then what its tabs and their views offer."""
     with _signed_in(browser, base_url, people, role) as person:
         page = person.console.page
         person.opens("/ui/", "Overview")
-        menu, tabs = page.locator("nav.meho-nav li a"), page.locator("nav.meho-tabs a")
+        menu = page.locator("nav.meho-nav li a")
+        # Tabs lead to the views of a tab, so both count.
+        tabs, views = page.locator("nav.meho-tabs a"), page.locator("nav.meho-views a")
         # The tenant box is a link only for a person who can switch.
         switch = page.locator("nav.meho-nav").get_by_test_id("tenant-switch")
         assert switch.count() == (1 if role == PLATFORM_ADMIN else 0)
         links, reached = _hrefs(menu), set[str]()
         assert len(links) == 9
         for number, href in enumerate(links):
-            offered = [p.href for p in WORKSPACES[number].pages]
+            workspace = WORKSPACES[number]
+            offered = [p.href for p in workspace.all_pages]
             if _RANK[role] < _RANK[_LOWEST[href]]:
                 # No page of this workspace is for this role.
                 assert all(_RANK[role] < _RANK[_LOWEST[path]] for path in offered), href
@@ -736,15 +740,30 @@ def test_every_role_reaches_its_pages_from_the_menu(
                 menu.nth(number).click()
             person.settle()
             person.assert_clean()
-            expect(page.locator('nav.meho-tabs a[aria-current="page"]')).to_have_attribute(
-                "href", href
-            )
+            landing = next(p for p in workspace.all_pages if p.href == href)
+            tab = workspace.tab_of(landing.key)
+            assert tab is not None
+            current = page.locator('nav.meho-tabs a[aria-current="page"]')
+            if len(workspace.pages) > 1:
+                expect(current).to_have_attribute("href", tab.href)
+            else:
+                expect(tabs).to_have_count(0)
+                reached.add(href)
+            if tab.views:
+                expect(views.and_(page.locator("[aria-current=page]"))).to_have_attribute(
+                    "href", href
+                )
             expect(page.locator("nav.meho-nav li a[aria-current]")).to_have_attribute("href", href)
-            reached |= set(_hrefs(tabs))
+            reached |= {*_hrefs(tabs), *_hrefs(views)}
+            for other in _hrefs(tabs):
+                if other != tab.href and _RANK[role] >= _RANK[_LOWEST[other]]:
+                    person.go(other)
+                    person.assert_clean()
+                    reached |= set(_hrefs(views))
         allowed = {
             p.href
             for workspace in WORKSPACES
-            for p in workspace.pages
+            for p in workspace.all_pages
             if _RANK[role] >= _RANK[_LOWEST[p.href]]
         }
         assert allowed <= reached

@@ -584,7 +584,52 @@ async def test_shipped_guides_fit_whole_and_name_real_operations() -> None:
         assert block["guides"][0]["body"] == shipped.body, shipped.source
     # The real connector ID, with the operations MEHO registers at start.
     assert await _ids("k8s-1.x") == ["k8s.deployment.safe-change"]
-    assert "agent_guide" not in await _listing("vault-1.x")
+    assert await _ids("vault-1.x") == ["vault.kv.replace-password"]
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        {"version": None},
+        {"version": None, "probed_product": "vault"},
+        {"version": None, "probed_product": "openbao"},
+        {"version": "", "probed_product": "openbao"},
+        {"version": "not-a-version"},
+        {"version": "1.20.4+ent"},
+        {"version": "2.2.0", "probed_product": "openbao"},
+    ],
+    ids=["never-probed", "vault", "openbao", "empty", "no-number", "vault-1.20", "openbao-2.2"],
+)
+@pytest.mark.asyncio
+async def test_the_vault_guide_is_there_whatever_the_probe_found(seen: dict[str, Any]) -> None:
+    await run_typed_op_registrars(embedding_service=embedding_service())
+    await seed_target(_TENANT_A, product="vault", **seen)
+
+    listed = (await _listing("vault-1.x"))["agent_guide"]["guides"]
+    assert [entry["id"] for entry in listed] == ["vault.kv.replace-password"]
+    assert "`vault.kv.generate`" in listed[0]["body"]
+    assert (await _read("vault-1.x"))["guides"] == listed
+
+
+@pytest.mark.asyncio
+async def test_the_vault_guide_does_not_depend_on_a_second_tenant() -> None:
+    await run_typed_op_registrars(embedding_service=embedding_service())
+    await seed_target(_TENANT_A, None, product="vault")
+    await seed_target(_TENANT_B, "1.20.4", product="vault")
+    for tenant_id in (_TENANT_A, _TENANT_B):
+        assert await _ids("vault-1.x", tenant_id) == ["vault.kv.replace-password"]
+
+
+@pytest.mark.asyncio
+async def test_the_vault_guide_stays_hidden_from_a_caller_without_vault() -> None:
+    await run_typed_op_registrars(embedding_service=embedding_service())
+    await seed_target(_TENANT_A, None, product="vault")
+    with (
+        connector_limit(frozenset({"k8s-1.x"})),
+        pytest.raises(McpInvalidParamsError) as refused,
+    ):
+        await _read("vault-1.x")
+    assert refused.value.data == {"reason": "connector_not_allowed"}
 
 
 def test_the_kubernetes_guide_names_real_status_fields() -> None:

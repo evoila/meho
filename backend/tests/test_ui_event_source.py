@@ -203,7 +203,7 @@ def test_list_page_renders_with_new_button_for_admin() -> None:
     finally:
         mock.stop()
     assert resp.status_code == 200, resp.text
-    assert "Event Sources" in resp.text
+    assert "Event sources" in resp.text
     assert "prod-am" in resp.text
     assert "New event source" in resp.text
 

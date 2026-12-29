@@ -358,13 +358,21 @@ def test_the_palette_offers_exactly_the_pages_that_open(
 
 def test_an_admin_finds_every_page_of_the_navigation_in_its_order(_bff_env: None) -> None:
     _save()
-    navigation = [page.href for workspace in WORKSPACES for page in workspace.pages]
+    navigation = [page.href for workspace in WORKSPACES for page in workspace.all_pages]
     assert _links(_ask(None, role=TenantRole.TENANT_ADMIN)) == [*navigation, "/ui/account"]
 
 
 def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
     _save()
-    assert _links(_ask("monitoring")) == ["/ui/checks", "/ui/sensors", "/ui/runners"]
+    # Event sources and the add-on have no tab of their own, and are found too.
+    assert _links(_ask("automation")) == [
+        "/ui/automation",
+        "/ui/checks",
+        "/ui/runbooks",
+        "/ui/scheduler",
+        "/ui/event-sources",
+    ]
+    assert _links(_ask("event sources")) == ["/ui/event-sources"]
     assert _links(_ask("SYSTEMS topo")) == ["/ui/topology/estate"]
     # A page with that name comes before the others of the workspace.
     assert _links(_ask("agents"))[0] == "/ui/agents"
@@ -376,10 +384,10 @@ def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
 
 def test_a_page_shows_its_workspace_unless_it_has_the_same_name(_bff_env: None) -> None:
     _save()
-    assert 'title="Monitoring"' in _ask("sensors").text
-    # The page, and beside the five others an Operator opens: Agent grants is for an Admin.
-    assert _ask("agents").text.count('title="Agents"') == 6
-    assert _ask("agents", role=TenantRole.TENANT_ADMIN).text.count('title="Agents"') == 7
+    assert 'title="Automation"' in _ask("sensors").text
+    # The page, and beside the two others an Operator opens: Agent grants is for an Admin.
+    assert _ask("agents").text.count('title="Agents"') == 3
+    assert _ask("agents", role=TenantRole.TENANT_ADMIN).text.count('title="Agents"') == 4
 
 
 def test_the_read_scope_of_a_service_login_holds(_bff_env: None) -> None:

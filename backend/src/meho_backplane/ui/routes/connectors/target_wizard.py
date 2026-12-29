@@ -36,6 +36,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.targets.schemas import TargetCreate
+from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.forms import (
@@ -46,9 +47,20 @@ from meho_backplane.ui.routes.connectors.forms import (
     target_page_path,
 )
 from meho_backplane.ui.routes.connectors.forms_declared import (
+    EXTRA_PREFIX,
     DeclaredForm,
     declared_view,
     extra_values_from,
+)
+from meho_backplane.ui.routes.connectors.forms_router import (
+    _ALIASES_MAX,
+    _HOST_MAX,
+    _IMPL_MAX,
+    _NAME_MAX,
+    _NOTES_MAX,
+    _PORT_MAX,
+    _PRODUCT_MAX,
+    _SECRET_REF_MAX,
 )
 from meho_backplane.ui.routes.connectors.operator import resolve_person_admin_or_403
 from meho_backplane.ui.routes.connectors.secret_folder import (
@@ -64,13 +76,31 @@ _log = structlog.get_logger(__name__)
 
 _PATH: Final[str] = "/ui/connectors/target-form/new"
 _SECRETS_PATH: Final[str] = "/ui/connectors/target-form/secrets"
-_MAX_REF_LENGTH: Final[int] = 1024
 #: PostgreSQL text cannot hold a NUL character.
 _NO_NUL: Final[str] = r"^[^\x00]*$"
 #: Where the login of the new target comes from.
 _LOGINS: Final[tuple[str, ...]] = ("later", "stored", "typed")
 #: An error in one of these fields opens step 2.
-_LOGIN_FIELDS: Final[frozenset[str]] = frozenset({"login", "secret_ref", "auth_model", "_form"})
+_LOGIN_FIELDS: Final[frozenset[str]] = frozenset({"login", "secret_ref", "auth_model"})
+#: The fields of step 1 that always have a place for their error.
+_SYSTEM_FIELDS: Final[frozenset[str]] = frozenset(
+    {"product", "name", "host", "port", "managed_realm", "aliases", "notes"}
+)
+#: The input with the path of the secret, for each login choice that needs one.
+_REF_INPUTS: Final[dict[str, str]] = {"stored": "secret_ref", "typed": "typed_secret_ref"}
+#: The longest text of each field: the limits of the create form.
+_MAX_LENGTHS: Final[dict[str, int]] = {
+    "product": _PRODUCT_MAX,
+    "name": _NAME_MAX,
+    "host": _HOST_MAX,
+    "port": _PORT_MAX,
+    "managed_realm": _NAME_MAX,
+    "preferred_impl_id": _IMPL_MAX,
+    "aliases": _ALIASES_MAX,
+    "notes": _NOTES_MAX,
+    "secret_ref": _SECRET_REF_MAX,
+    "typed_secret_ref": _SECRET_REF_MAX,
+}
 
 _SECRET_REF_TEXTS: Final[dict[str, str]] = {
     "secret_ref_outside_tenant_scope": (
@@ -100,6 +130,25 @@ def _render(
     return response
 
 
+def _placed(
+    errors: Mapping[str, str], values: Mapping[str, str], declared: DeclaredForm | None
+) -> dict[str, str]:
+    """*errors*, with those that have no field on the page under ``_form``.
+
+    The page shows ``_form`` above both steps, so no refusal is without a reason.
+    """
+    shown = {*_SYSTEM_FIELDS, "login", "auth_model"}
+    if values.get("login") in _REF_INPUTS:
+        shown.add("secret_ref")
+    if declared is not None:
+        shown.update(EXTRA_PREFIX + field.key for field in declared.fields)
+        if declared.needs_choice:
+            shown.add("preferred_impl_id")
+    placed = {name: text for name, text in errors.items() if name in shown}
+    others = dict.fromkeys(text for name, text in errors.items() if name not in shown)
+    return placed | ({"_form": " ".join(others)} if others else {})
+
+
 def _refused(
     request: Request,
     session_ctx: UISessionContext,
@@ -108,11 +157,16 @@ def _refused(
     declared: DeclaredForm | None,
 ) -> HTMLResponse:
     """The form again (422), at the step with the first error."""
+    errors = _placed(errors, values, declared)
+    picked = values.get("secret_ref", "")
+    if len(picked) > _SECRET_REF_MAX or "\x00" in picked:
+        picked = ""  # the list of secrets would refuse it
     context: dict[str, object] = {
         "values": values,
         "errors": errors,
         "step": 2 if errors.keys() <= _LOGIN_FIELDS else 1,
-        "secret_folder": folder_of(values.get("secret_ref", "")),
+        "secret_folder": folder_of(picked),
+        "picked_secret": picked,
     }
     if declared is not None:
         context["declared"] = declared_view(declared, values=values, errors=errors)
@@ -129,7 +183,7 @@ def _login_errors(values: Mapping[str, str]) -> tuple[str | None, dict[str, str]
     """The secret path that the login choice names, and what is wrong with the choice."""
     errors: dict[str, str] = {}
     login = values.get("login", "")
-    ref = values.get("secret_ref" if login == "stored" else "typed_secret_ref", "").strip()
+    ref = values.get(_REF_INPUTS.get(login, ""), "").strip()
     if login not in _LOGINS:
         errors["login"] = "Choose where the login of this system is."
     elif login != "later" and not ref:
@@ -141,12 +195,52 @@ def _login_errors(values: Mapping[str, str]) -> tuple[str | None, dict[str, str]
     return (None if login == "later" else ref), errors
 
 
+def _length_errors(values: Mapping[str, str]) -> dict[str, str]:
+    """An error for each field with more text than the create form takes."""
+    errors: dict[str, str] = {}
+    used_ref = _REF_INPUTS.get(values.get("login", ""))
+    for name, most in _MAX_LENGTHS.items():
+        if len(values.get(name, "")) <= most:
+            continue
+        if name not in _REF_INPUTS.values():
+            errors[name] = f"This text is too long. MEHO takes at most {most} characters."
+        else:
+            errors["secret_ref" if name == used_ref else "_form"] = (
+                f"The path of the secret is too long. MEHO takes at most {most} characters."
+            )
+    return errors
+
+
+def _body_errors(exc: ValueError) -> dict[str, str]:
+    """The field errors of a target that the schema refused."""
+    if not isinstance(exc, ValidationError):
+        return {"_form": "MEHO cannot read a value of this form."}
+    errors = {
+        name: text[:1].upper() + text[1:]
+        for name, message in _validation_errors_by_field(exc).items()
+        if (text := message.removeprefix("Value error, "))
+    }
+    # The check of the address needs host and port, so its error names no field.
+    if any(
+        isinstance(error.get("ctx", {}).get("error"), TargetDestinationBlockedError)
+        for error in exc.errors()
+        if not error["loc"]
+    ):
+        errors["host"] = errors.pop("__root__")
+    return errors
+
+
 async def _read_form(
-    operator: Operator, values: Mapping[str, str]
+    operator: Operator, sent: Mapping[str, str]
 ) -> tuple[TargetCreate | None, dict[str, str], DeclaredForm | None]:
     """The target the form describes, or its field errors."""
-    if any("\x00" in value for value in values.values()):
+    if any("\x00" in value for value in sent.values()):
         return None, {"_form": "A field holds a character that MEHO cannot store."}, None
+    too_long = _length_errors(sent)
+    # A text that is too long is not read any further.
+    values = {
+        name: text for name, text in sent.items() if len(text) <= _MAX_LENGTHS.get(name, len(text))
+    }
     product, realm = values.get("product", ""), values.get("managed_realm")
     declared, extras, impl_id, errors = await _read_declared(
         operator, product, realm, values.get("preferred_impl_id"), extra_values_from(dict(values))
@@ -176,8 +270,9 @@ async def _read_form(
             impl_id=impl_id,
             managed_realm=realm,
         )
-    except ValidationError as exc:
-        errors = _validation_errors_by_field(exc) | errors
+    except ValueError as exc:  # also pydantic's ValidationError
+        errors = _body_errors(exc) | errors
+    errors |= too_long
     return (None if errors else body), errors, declared
 
 
@@ -229,7 +324,6 @@ async def _submit(
         "connectors/_target_wizard_test.html",
         {
             "target": {"name": body.name},
-            "target_page": page,
             "warnings": created.warnings,
             "autostart": values["login"] != "later",
         },
@@ -248,14 +342,14 @@ async def _page(
         request,
         session_ctx,
         "connectors/target_wizard.html",
-        {"step": 1, "secret_folder": ""},
+        {"step": 1, "secret_folder": "", "picked_secret": ""},
     )
 
 
 async def _secrets(
     request: Request,
-    folder: str = Query(default="", max_length=_MAX_REF_LENGTH, pattern=_NO_NUL),
-    picked: str = Query(default="", max_length=_MAX_REF_LENGTH, pattern=_NO_NUL),
+    folder: str = Query(default="", max_length=_SECRET_REF_MAX, pattern=_NO_NUL),
+    picked: str = Query(default="", max_length=_SECRET_REF_MAX, pattern=_NO_NUL),
     _session: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_person_dep,
 ) -> HTMLResponse:

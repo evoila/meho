@@ -6,8 +6,7 @@
   and the test are the ones of the target page. With ``autostart`` the test
   starts by itself, because the login is already stored.
 
-  Context: ``target`` (its name), ``target_page``, ``warnings``, ``autostart``,
-  ``wizard_url``.
+  Context: ``target`` (its name), ``warnings``, ``autostart``.
 -#}
 {% from "_ui_kit.html" import notice %}
 {% from "connectors/_target_wizard_steps.html" import wizard_steps %}
@@ -29,7 +28,7 @@
     {% include "connectors/_test_connection.html" %}
   {% endif %}
   <div class="flex flex-wrap justify-end gap-2">
-    <a href="{{ wizard_url }}" class="btn btn-ghost btn-sm">Add another target</a>
-    <a href="{{ target_page }}" class="btn btn-primary btn-sm">Open target</a>
+    <a href="/ui/connectors/target-form/new" class="btn btn-ghost btn-sm">Add another target</a>
+    <a href="/ui/connectors/target/{{ target.name | urlencode }}" class="btn btn-primary btn-sm">Open target</a>
   </div>
 </div>

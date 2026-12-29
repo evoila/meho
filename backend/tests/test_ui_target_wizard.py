@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import html
+import ipaddress
 import re
 import uuid
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import hvac.exceptions
 import pytest
@@ -34,9 +35,10 @@ from meho_backplane.operations import jsonflux_reducer, result_query, set_defaul
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.settings import get_settings
+from meho_backplane.targets import ssrf_guard
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
-from meho_backplane.ui.routes.connectors import secret_folder
+from meho_backplane.ui.routes.connectors import secret_folder, target_wizard
 from meho_backplane.ui.routes.vault import routes as vault_routes
 from tests._vault_fakes import _FakeClient, empty_list_404, install_fake_client
 from tests.test_operations_jsonflux_reducer_parts import _Valkey
@@ -93,6 +95,7 @@ def _call(
     tenant: uuid.UUID = _A,
     role: TenantRole = TenantRole.TENANT_ADMIN,
     htmx: bool = True,
+    csrf: str | None = None,
     **more: Any,
 ) -> Any:
     clear_jwks_cache()  # each call signs in with a key of its own
@@ -101,7 +104,9 @@ def _call(
     token = mint_csrf_token(str(client.cookies[SESSION_COOKIE_NAME]))
     client.cookies.set(CSRF_COOKIE_NAME, token)
     with mock:
-        headers = {"X-CSRF-Token": token} | ({"HX-Request": "true"} if htmx else {})
+        headers = {"X-CSRF-Token": token if csrf is None else csrf} | (
+            {"HX-Request": "true"} if htmx else {}
+        )
         return client.request(method, path, headers=headers, **more)
 
 
@@ -119,6 +124,14 @@ def _targets() -> list[Target]:
     async def read() -> list[Target]:
         async with get_sessionmaker()() as session:
             return list((await session.execute(select(Target))).scalars().all())
+
+    return asyncio.run(read())
+
+
+def _audit_rows() -> list[AuditLog]:
+    async def read() -> list[AuditLog]:
+        async with get_sessionmaker()() as session:
+            return list((await session.execute(select(AuditLog))).scalars().all())
 
     return asyncio.run(read())
 
@@ -149,6 +162,13 @@ def test_only_an_admin_may_open_it_list_secrets_or_add(
     ]
     assert [a.status_code for a in answers] == [403, 403, 403]
     assert vault.secrets.kv.v2.list_calls == []
+    assert _targets() == []
+
+
+@pytest.mark.parametrize("csrf", ["", "made-up-token"])
+def test_a_form_without_the_token_of_the_page_adds_nothing(csrf: str) -> None:
+    answer = _call("POST", _NEW, csrf=csrf, data=_FORM)
+    assert answer.status_code == 403, answer.text
     assert _targets() == []
 
 
@@ -223,6 +243,9 @@ def test_an_empty_folder_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"status": "ok", "result": None}, "could not read the whole answer"),
         ({"status": "ok", "result": {"keys": "vcenter"}}, "could not read the whole answer"),
         ({"status": "ok", "result": {"keys": [None]}}, "could not read the whole answer"),
+        ({"status": "ok", "result": ["vcenter"]}, "could not read the whole answer"),
+        ({"status": "ok", "result": "vcenter"}, "could not read the whole answer"),
+        ({"status": "error", "error": "No answer.", "extras": "text"}, "No answer."),
         ({"status": "awaiting_approval", "extras": {}}, "waits for approval"),
         ({"status": "denied", "error": "Refused.", "extras": {}}, "Refused."),
     ],
@@ -234,6 +257,32 @@ def test_an_answer_that_is_no_list_of_names_shows_no_secrets(
     body = _list()
     assert 'data-secrets-state="error"' in body
     assert text in body
+
+
+@pytest.mark.parametrize("row", ["vcenter", None, ["vcenter"], {"name": "vcenter"}])
+def test_a_stored_list_with_a_row_that_holds_no_name_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, row: Any
+) -> None:
+    answer = {"status": "ok", "handle": {"handle_id": str(uuid.uuid4())}}
+    monkeypatch.setattr(secret_folder, "_dispatch", AsyncMock(return_value=answer))
+    page = AsyncMock(return_value={"rows": [{"value": "esx"}, row], "total_rows": 2})
+    monkeypatch.setattr(secret_folder, "read_result_window", page)
+    body = _list()
+    assert "could not read the whole answer" in body
+    assert _refs(body) == []
+
+
+@pytest.mark.parametrize("kind", [hvac.exceptions.Forbidden, hvac.exceptions.VaultDown, OSError])
+def test_the_text_of_a_vault_error_stays_out_of_the_page_and_the_audit(
+    monkeypatch: pytest.MonkeyPatch, kind: type[Exception]
+) -> None:
+    install_fake_client(monkeypatch, list_exc=kind(f"password={_PASSWORD}"))
+    body = _list()
+    assert 'data-secrets-state="error"' in body
+    assert _PASSWORD not in body
+    listed = [r for r in _audit_rows() if (r.payload or {}).get("op_id") == "vault.kv.list"]
+    assert len(listed) == 1
+    assert _PASSWORD not in str(listed[0].payload)
 
 
 def test_without_a_vault_connector_it_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -351,10 +400,94 @@ def test_a_refused_form_opens_the_step_with_the_problem_and_adds_nothing(
     assert _targets() == []
 
 
-def test_a_character_that_postgresql_cannot_store_is_refused() -> None:
-    answer = _add(name="vc\x00enter")
+@pytest.mark.parametrize("field", ["name", "secret_ref"])
+def test_a_character_that_postgresql_cannot_store_is_refused(field: str) -> None:
+    answer = _add(login="stored", **{field: "vc\x00enter"})
     assert answer.status_code == 422, answer.text
+    assert _problems(answer.text) == {"_form"}
     assert "MEHO cannot store" in answer.text
+    assert "picked=%00" not in answer.text and "picked=vc" not in answer.text
+    assert _targets() == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "169.254.169.254", "[::1]", "inside.example.test"])
+def test_a_host_that_meho_may_not_reach_is_refused_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST")
+    inside = ipaddress.ip_address("10.20.30.40")
+    monkeypatch.setattr(
+        ssrf_guard,
+        "_resolve_addrs",
+        lambda name: [inside] if name.startswith("inside") else [],
+    )
+    answer = _add(host=host)
+    assert answer.status_code == 422, answer.text
+    assert _problems(answer.text) == {"host"}
+    assert _open_step(answer.text) == ["1"]
+    assert "Target destination is not a public address" in answer.text
+    assert "Value error" not in answer.text
+    assert str(inside) not in answer.text
+    assert _targets() == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem", "step"),
+    [
+        ({"port": "9" * 17}, "port", "1"),
+        ({"port": "9" * 5000}, "port", "1"),
+        ({"name": "x" * 201}, "name", "1"),
+        ({"product": "x" * 101}, "product", "1"),
+        ({"host": "x" * 513}, "host", "1"),
+        ({"aliases": "x" * 2049}, "aliases", "1"),
+        ({"notes": "x" * 8193}, "notes", "1"),
+        ({"managed_realm": "x" * 201}, "managed_realm", "1"),
+        ({"login": "stored", "secret_ref": "x" * 1025}, "secret_ref", "2"),
+        ({"login": "typed", "typed_secret_ref": "x" * 1025}, "secret_ref", "2"),
+        # These have no field on the open page, so the error is above the form.
+        ({"secret_ref": "x" * 1025}, "_form", "1"),
+        ({"login": "typed", "typed_secret_ref": "x", "secret_ref": "x" * 1025}, "_form", "1"),
+        ({"preferred_impl_id": "x" * 201}, "_form", "1"),
+    ],
+)
+def test_a_text_that_is_too_long_is_refused_and_adds_nothing(
+    changes: dict[str, str], problem: str, step: str
+) -> None:
+    answer = _add(**changes)
+    assert answer.status_code == 422, answer.text
+    assert _problems(answer.text) == {problem}
+    assert "too long. MEHO takes at most" in answer.text
+    assert _open_step(answer.text) == [step]
+    assert "picked=x" not in answer.text  # the list of secrets would refuse it
+    assert _targets() == []
+
+
+def test_a_text_of_the_longest_length_is_added() -> None:
+    assert _add(name="x" * 200, notes="n" * 8192, port="0" * 12 + "8443").status_code == 200
+    assert [(t.port, len(t.notes or "")) for t in _targets()] == [(8443, 8192)]
+
+
+def test_a_refusal_without_a_field_shows_above_the_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    too_many = {"list": list(range(100_000))}
+    monkeypatch.setattr(
+        target_wizard, "_read_declared", AsyncMock(return_value=(None, too_many, None, {}))
+    )
+    answer = _add()
+    assert answer.status_code == 422, answer.text
+    assert _problems(answer.text) == {"_form"}
+    assert "extras may hold at most" in answer.text
+    assert _open_step(answer.text) == ["1"]
+    assert _targets() == []
+
+
+def test_a_value_that_cannot_be_read_is_refused_without_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(target_wizard, "_create_body", Mock(side_effect=ValueError(_PASSWORD)))
+    answer = _add()
+    assert answer.status_code == 422, answer.text
+    assert _problems(answer.text) == {"_form"}
+    assert _PASSWORD not in answer.text
     assert _targets() == []
 
 
@@ -435,12 +568,7 @@ def test_a_system_that_does_not_answer_is_never_shown_as_ok(
 def test_adding_and_listing_leave_an_audit_row(vault: _FakeClient) -> None:
     _list()
     assert _add().status_code == 200
-
-    async def read() -> list[AuditLog]:
-        async with get_sessionmaker()() as session:
-            return list((await session.execute(select(AuditLog))).scalars().all())
-
-    rows = asyncio.run(read())
+    rows = _audit_rows()
     assert [r.tenant_id for r in rows if (r.payload or {}).get("op_id") == "vault.kv.list"] == [_A]
     added = [r for r in rows if r.path == _NEW and r.method == "POST"]
     assert [r.target_id for r in added] == [_targets()[0].id]

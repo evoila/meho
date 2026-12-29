@@ -15,6 +15,7 @@ are more, ``complete`` is ``False`` and the page says so.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -88,7 +89,8 @@ async def _names(operator: Operator, envelope: dict[str, Any]) -> tuple[list[str
     """All names of an ``ok`` answer and whether that is all; ``None`` when unreadable."""
     handle_id = _handle_id(envelope)
     if handle_id is None:
-        keys = (envelope.get("result") or {}).get("keys")
+        result = envelope.get("result")
+        keys = result.get("keys") if isinstance(result, Mapping) else None
         if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
             return None
         return keys[:MAX_NAMES], len(keys) <= MAX_NAMES
@@ -98,7 +100,7 @@ async def _names(operator: Operator, envelope: dict[str, Any]) -> tuple[list[str
             page = await read_result_window(operator, handle_id, len(names), _PAGE_ROWS)
         except _HANDLE_READ_ERRORS:
             return None
-        rows = [row.get("value") for row in page["rows"]]
+        rows = [row.get("value") if isinstance(row, Mapping) else None for row in page["rows"]]
         if not all(isinstance(name, str) for name in rows):
             return None
         names += rows

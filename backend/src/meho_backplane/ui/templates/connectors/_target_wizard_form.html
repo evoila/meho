@@ -9,7 +9,9 @@
 
   Context: ``step``, ``values``, ``errors``, ``product_options``,
   ``auth_models``, ``declared`` (see ``_target_declared_fields.html``),
-  ``secret_folder`` (the folder the secret list opens in), ``wizard_url``.
+  ``secret_folder`` (the folder the secret list opens in), ``picked_secret``
+  (the secret to mark there), ``wizard_url``. ``errors["_form"]`` holds what
+  belongs to no field; it shows above both steps.
 -#}
 {% from "_ui_kit.html" import notice %}
 {% from "connectors/_target_wizard_steps.html" import wizard_steps %}
@@ -64,6 +66,9 @@
     class="card border border-base-300 bg-base-100 shadow-sm"
     aria-label="Add target"
   >
+    {% if "_form" in errors %}
+    <div class="px-6 pt-6 outline-none" tabindex="-1" data-error-for="_form">{{ notice(errors["_form"], tone="error", title="The target was not added") }}</div>
+    {% endif %}
     <fieldset class="card-body gap-4" data-wizard-step="1" {% if step != 1 %}hidden{% endif %}>
       <legend class="sr-only">System</legend>
       <div class="grid gap-4 md:grid-cols-2">
@@ -122,7 +127,6 @@
 
     <fieldset class="card-body gap-4" data-wizard-step="2" {% if step != 2 %}hidden{% endif %}>
       <legend class="sr-only">Login</legend>
-      {% if "_form" in errors %}{{ notice(errors["_form"], tone="error", title="The target was not added") }}{% endif %}
       <div role="radiogroup" aria-label="Where the login is" class="grid gap-3 md:grid-cols-3">
         {{ login_choice("later", "Enter it in the next step", "You type the login after the target is added. MEHO keeps it in the secret store.") }}
         {{ login_choice("stored", "Pick it from Vault", "The login is already in your tenant's Vault folder.") }}
@@ -133,7 +137,7 @@
         {% if login == "stored" %}{{ problem("secret_ref") }}{% endif %}
         <div
           id="target-secrets"
-          hx-get="/ui/connectors/target-form/secrets?folder={{ secret_folder | urlencode }}&amp;picked={{ (values.get('secret_ref') or '') | urlencode }}"
+          hx-get="/ui/connectors/target-form/secrets?folder={{ secret_folder | urlencode }}&amp;picked={{ picked_secret | urlencode }}"
           hx-trigger="{% if login == 'stored' %}load{% else %}change from:#target-login-stored once{% endif %}"
           hx-swap="outerHTML"
         >

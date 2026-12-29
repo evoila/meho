@@ -81,5 +81,5 @@ document.addEventListener("htmx:afterSettle", ({ detail }) => {
   const [problem] = all("[data-error-for]");
   const [title] = all("[data-wizard-heading]");
   const field = problem?.closest("label")?.querySelector("input, select, textarea");
-  (field ?? title)?.focus();
+  (field ?? problem ?? title)?.focus();
 });

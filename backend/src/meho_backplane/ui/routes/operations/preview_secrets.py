@@ -32,16 +32,15 @@ from meho_backplane.operations._branches import (
     _unwrap_body,
 )
 from meho_backplane.operations.op_class_of import descriptor_op_class
-from meho_backplane.ui.routes.operations.param_form import (
-    field_kind,
-    joined_schema,
+from meho_backplane.ui.routes.operations.param_form import field_kind
+from meho_backplane.ui.routes.operations.param_schema import (
+    entry_schemas,
+    item_schemas,
     marked_secret,
+    schema_shapes,
 )
 
 __all__ = ["hide_secret_params"]
-
-#: Choices inside choices (``anyOf`` / ``oneOf``) looked at for one value.
-_MAX_CHOICES: Final[int] = 4
 
 #: A shorter value is too common to look for inside a text.
 _MIN_TEXT: Final[int] = 4
@@ -61,7 +60,7 @@ def hide_secret_params(
 
     schema = descriptor.parameter_schema
     walk = _Walk(schema, masks_json=descriptor_op_class(descriptor) in SECRET_REQUEST_OP_CLASSES)
-    hidden = walk.members(params, [joined_schema(schema, schema)], depth=0)
+    hidden = walk.whole(params)
     if not holds_hidden_param_values(hidden):
         return shown
 
@@ -93,7 +92,14 @@ class _Walk:
         #: The hidden values, as text.
         self.secrets: set[str] = set()
 
-    def members(
+    def whole(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """All the params of a call. A mark on the whole object hides each of them."""
+        nodes = list(schema_shapes(self._root, self._root))
+        if any(marked_secret(node) for node in nodes):
+            return {k: None if v is None else self._hide(v) for k, v in params.items()}
+        return self._members(params, nodes, depth=0)
+
+    def _members(
         self, value: Mapping[str, Any], nodes: list[Mapping[str, Any]], *, depth: int | None
     ) -> dict[str, Any]:
         """The entries of an object; *nodes* are the schemas it can have.
@@ -103,18 +109,13 @@ class _Walk:
         """
         out = {}
         for name, item in value.items():
-            subs = []
-            for node in nodes:
-                properties = node.get("properties")
-                if isinstance(properties, Mapping) and name in properties:
-                    subs.append(properties[name])
-                else:
-                    subs.append(node.get("additionalProperties"))
-            out[name] = self._value(name, item, subs, depth)
+            subs = [sub for node in nodes for sub in entry_schemas(node, name)]
+            # An entry that no shape knows can be anything, like free JSON.
+            out[name] = self._value(name, item, subs or [None], depth)
         return out
 
     def _value(self, name: str, value: Any, schemas: list[Any], depth: int | None) -> Any:
-        nodes = [n for schema in schemas for n in self._choices(schema, _MAX_CHOICES)]
+        nodes = [n for schema in schemas for n in schema_shapes(schema, self._root)]
         kinds = {field_kind(node, self._root, depth) for node in nodes} if depth is not None else {}
         if value is not None and (
             any(marked_secret(node) for node in nodes) or (self._masks_json and "json" in kinds)
@@ -125,21 +126,13 @@ class _Walk:
             return self._hide(value)
         below = depth + 1 if depth is not None and "group" in kinds else None
         if isinstance(value, Mapping):
-            return self.members(value, nodes, depth=below)
+            return self._members(value, nodes, depth=below)
         if isinstance(value, list):
-            items = [node.get("items") for node in nodes]
-            return [self._value("", item, items, None) for item in value]
+            return [
+                self._value("", item, [s for n in nodes for s in item_schemas(n, index)], None)
+                for index, item in enumerate(value)
+            ]
         return value
-
-    def _choices(self, schema: Any, left: int) -> Iterator[Mapping[str, Any]]:
-        """The joined *schema*, and each shape it lets a caller choose from."""
-        node = joined_schema(schema, self._root)
-        yield node
-        for word in ("anyOf", "oneOf"):
-            branches = node.get(word)
-            if left and isinstance(branches, list):
-                for branch in branches:
-                    yield from self._choices(branch, left - 1)
 
     def _hide(self, value: Any) -> str:
         self.secrets.update(_texts(value))
@@ -152,7 +145,7 @@ def _texts(value: Any) -> Iterator[str]:
     if isinstance(value, list):
         for item in value:
             yield from _texts(item)
-    elif not isinstance(value, bool) and len(str(value)) >= _MIN_TEXT:
+    elif value is not None and not isinstance(value, bool) and len(str(value)) >= _MIN_TEXT:
         yield str(value)
 
 

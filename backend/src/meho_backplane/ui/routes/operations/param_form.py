@@ -32,7 +32,13 @@ from typing import Any, Final
 
 from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
-from meho_backplane.operations._param_errors import _local_ref
+from meho_backplane.ui.routes.operations.param_schema import (
+    entry_schemas,
+    joined_schema,
+    mapping,
+    marked_secret,
+    schema_shapes,
+)
 
 __all__ = [
     "FIELD_PREFIX",
@@ -40,8 +46,6 @@ __all__ = [
     "ParamForm",
     "ParamFormError",
     "field_kind",
-    "joined_schema",
-    "marked_secret",
     "param_form",
     "param_problems",
     "params_from_form",
@@ -53,11 +57,9 @@ FIELD_PREFIX: Final[str] = "p:"
 #: Objects inside objects get their own fields down to this depth, then one JSON field.
 _MAX_DEPTH: Final[int] = 3
 
-#: Joined ``$ref`` / single-branch steps followed for one field; more is a loop.
-_MAX_JOINS: Final[int] = 8
-
-#: The words of a schema that let a caller choose a shape.
-_CHOICES: Final[tuple[str, ...]] = ("anyOf", "oneOf")
+#: Parts of a schema looked at for a secret inside one field. A field with more
+#: counts as a secret: the page then hides what is typed, and can still show it.
+_MAX_LOOKED_AT: Final[int] = 500
 
 #: More characters than this in a number is no number a system takes.
 _MAX_NUMBER_LENGTH: Final[int] = 40
@@ -171,9 +173,18 @@ def param_form(schema: object, op_class: str | None = None) -> ParamForm:
 
     With an *op_class* whose call carries a secret, its free JSON is hidden too.
     """
-    root = joined_schema(schema, schema)
-    masks_json = op_class in SECRET_REQUEST_OP_CLASSES
-    fields = _fields_of(root, schema, pointer="", uid="param", depth=0, masks_json=masks_json)
+    # A choice at the top draws no fields, but it can say that one is a secret.
+    shapes = list(schema_shapes(schema, schema))
+    root = shapes[0]
+    fields = _fields_of(
+        shapes,
+        schema,
+        pointer="",
+        uid="param",
+        depth=0,
+        masks_json=op_class in SECRET_REQUEST_OP_CLASSES,
+        marked=any(marked_secret(shape) for shape in shapes),
+    )
     closed = root.get("additionalProperties") is False
     return ParamForm(
         fields=fields,
@@ -182,108 +193,37 @@ def param_form(schema: object, op_class: str | None = None) -> ParamForm:
     )
 
 
-def joined_schema(node: object, root: object, joins: int = _MAX_JOINS) -> Mapping[str, Any]:
-    """*node* with its ``$ref``, its ``allOf`` and a lone ``anyOf`` / ``oneOf`` branch put in.
-
-    ``{"anyOf": [X, {"type": "null"}]}`` reads as X. A real choice between two
-    shapes stays, and so becomes a JSON field.
-    """
-    if not isinstance(node, Mapping) or not joins:
-        return {}
-    rest = dict(node)
-    parts: list[object] = []
-    if "$ref" in rest:
-        parts.append(_local_ref(root, rest.pop("$ref")))
-    if isinstance(rest.get("allOf"), list):
-        parts += rest.pop("allOf")
-    for word in _CHOICES:
-        branches = rest.get(word)
-        if isinstance(branches, list):
-            real = [b for b in branches if not (isinstance(b, Mapping) and b.get("type") == "null")]
-            if len(real) == 1:
-                rest.pop(word)
-                parts += real
-    if not parts:
-        return rest
-    return _merged([*(joined_schema(part, root, joins - 1) for part in parts), rest])
-
-
-def _merged(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """One schema for a value that every one of the *parts* describes.
-
-    What one part says about an input stays when another part speaks of the
-    same input: above all that it is a secret. For a word that has no rule
-    here (``description``, ``default``) the last part wins.
-    """
-    out: dict[str, Any] = {}
-    for part in parts:
-        out.update(part)
-    named: dict[str, list[object]] = {}
-    for part in parts:
-        for name, sub in _mapping(part.get("properties")).items():
-            named.setdefault(name, []).append(sub)
-    if named:
-        out["properties"] = {name: _all_of(subs) for name, subs in named.items()}
-    for word in ("items", "additionalProperties"):
-        if word in out:
-            out[word] = _all_of([part[word] for part in parts if word in part])
-    # Joined to one list, no shape gets lost. The dispatcher checks how they go together.
-    for word in ("required", *_CHOICES):
-        listed = [part[word] for part in parts if isinstance(part.get(word), list)]
-        if listed:
-            out[word] = [entry for entries in listed for entry in entries]
-    for word, tightest in (("minimum", max), ("maximum", min)):
-        limits = [part[word] for part in parts if _is_number(part.get(word))]
-        if limits:
-            out[word] = tightest(limits)
-    if any(marked_secret(part) for part in parts):
-        out["writeOnly"] = True
-    return out
-
-
-def _all_of(schemas: Sequence[object]) -> object:
-    """The one schema that stands for all *schemas* of the same input."""
-    if any(schema is False for schema in schemas):
-        return False
-    different: list[object] = []
-    for schema in schemas:
-        if isinstance(schema, Mapping) and schema not in different:
-            different.append(schema)
-    if len(different) > 1:
-        return {"allOf": different}
-    return different[0] if different else schemas[-1]
-
-
-def _is_number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
-
-
-def _mapping(value: object) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
 def _names(value: object) -> list[str]:
     return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
 
 
 def _fields_of(
-    node: Mapping[str, Any],
+    nodes: Sequence[Mapping[str, Any]],
     root: object,
     *,
     pointer: str,
     uid: str,
     depth: int,
     masks_json: bool,
-    marked: bool = False,
+    marked: bool,
 ) -> tuple[ParamField, ...]:
-    properties = _mapping(node.get("properties"))
+    """The fields of the object *nodes*[0]; the other nodes say more about the same object."""
+    node = nodes[0]
+    properties = mapping(node.get("properties"))
     required = set(_names(node.get("required")))
     examples = node.get("examples")
-    example = _mapping(examples[0]) if isinstance(examples, list) and examples else {}
+    example = mapping(examples[0]) if isinstance(examples, list) and examples else {}
     return tuple(
         _field(
             str(name),
-            joined_schema(sub, root),
+            [
+                joined_schema(sub, root),
+                *(
+                    shape
+                    for more in [entry for n in nodes for entry in entry_schemas(n, name)][1:]
+                    for shape in schema_shapes(more, root)
+                ),
+            ],
             root,
             pointer=f"{pointer}/{_escaped(str(name))}",
             uid=f"{uid}-{index}",
@@ -300,7 +240,7 @@ def _fields_of(
 
 def _field(
     name: str,
-    node: Mapping[str, Any],
+    nodes: Sequence[Mapping[str, Any]],
     root: object,
     *,
     pointer: str,
@@ -311,17 +251,21 @@ def _field(
     masks_json: bool,
     marked: bool,
 ) -> ParamField:
+    node = nodes[0]
     kind, options = _kind(node, root, depth)
     # The mark of an object counts for everything in it.
-    marked = marked or marked_secret(node)
+    marked = marked or any(marked_secret(n) for n in nodes)
+    # A group is no secret itself, so that the plain fields in it stay readable.
+    # Its default is not shown when a part of it is one.
+    inside = _holds_secret(nodes, root)
     secret = kind in _TYPED and (
-        marked or scrub_secret_named_values({name: "x"})[1] or (masks_json and kind == "json")
+        marked or inside or _secret_name(name) or (masks_json and kind == "json")
     )
     description = node.get("description")
     children: tuple[ParamField, ...] = ()
     if kind == "group":
         children = _fields_of(
-            node,
+            nodes,
             root,
             pointer=pointer,
             uid=uid,
@@ -341,12 +285,47 @@ def _field(
         kind=kind,
         required=required,
         description=description.strip() if isinstance(description, str) else "",
-        hint="" if secret or marked else _hint(node),
+        hint="" if secret or marked or inside else _hint(node),
         placeholder=placeholder,
         secret=secret,
         options=options,
         children=children,
     )
+
+
+def _secret_name(name: str) -> bool:
+    return scrub_secret_named_values({name: "x"})[1]
+
+
+def _holds_secret(nodes: Iterable[Mapping[str, Any]], root: object) -> bool:
+    """Some part of a value that fits one of the *nodes* is a secret.
+
+    Goes into lists, free keys, choices and objects. A part of a schema is
+    looked at once, so one that refers to itself comes to an end.
+    """
+    left: list[object] = list(nodes)
+    seen: set[str] = set()
+    while left:
+        node = joined_schema(left.pop(), root)
+        known = json.dumps(node, sort_keys=True, default=str)
+        if known in seen:
+            continue
+        if marked_secret(node) or len(seen) == _MAX_LOOKED_AT:
+            return True
+        seen.add(known)
+        named = [
+            *mapping(node.get("properties")).items(),
+            *((p.strip("^$"), s) for p, s in mapping(node.get("patternProperties")).items()),
+        ]
+        for name, sub in named:
+            if _secret_name(name) and _kind(joined_schema(sub, root), root, 0)[0] in _TYPED:
+                return True
+            left.append(sub)
+        for word in ("prefixItems", "anyOf", "oneOf"):
+            entries = node.get(word)
+            left += entries if isinstance(entries, list) else []
+        left += [node.get("items"), node.get("additionalProperties")]
+    return False
 
 
 def _kind(
@@ -360,7 +339,7 @@ def _kind(
         return "json", ()
     types = _types(node)
     if types == {"object"} or (not types and "properties" in node):
-        has_fields = bool(_mapping(node.get("properties")))
+        has_fields = bool(mapping(node.get("properties")))
         return ("group" if has_fields and depth < _MAX_DEPTH - 1 else "json"), ()
     if types == {"array"}:
         items = joined_schema(node.get("items"), root)
@@ -406,11 +385,6 @@ def _listed(node: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     return tuple((json.dumps(v), v if isinstance(v, str) else json.dumps(v)) for v in values)
 
 
-def marked_secret(node: Mapping[str, Any]) -> bool:
-    """The schema itself says that the value is a secret."""
-    return node.get("writeOnly") is True or node.get("format") == "password"
-
-
 def _hint(node: Mapping[str, Any]) -> str:
     parts = []
     low, high = node.get("minimum"), node.get("maximum")
@@ -449,7 +423,7 @@ def _sample(node: Mapping[str, Any], root: object, depth: int) -> object:
         return json.loads(listed[0][0])
     types = _types(node)
     if "properties" in node or types == {"object"}:
-        properties = _mapping(node.get("properties"))
+        properties = mapping(node.get("properties"))
         names = [n for n in _names(node.get("required")) if n in properties]
         return {
             name: _sample(joined_schema(properties[name], root), root, depth + 1)
@@ -628,10 +602,10 @@ def param_problems(envelope: Mapping[str, Any]) -> list[dict[str, str]]:
     whole call) and ``text`` says what to do. The entries of the dispatcher
     hold no value (:func:`~meho_backplane.operations._validate.validate_params`).
     """
-    found = _mapping(envelope.get("extras")).get("validation_errors")
+    found = mapping(envelope.get("extras")).get("validation_errors")
     out = []
     for entry in found if isinstance(found, list) else []:
-        entry = _mapping(entry)
+        entry = mapping(entry)
         path = str(entry.get("path") or "$")
         pointer, at = "", 1
         while step := _PATH_STEP.match(path, at):

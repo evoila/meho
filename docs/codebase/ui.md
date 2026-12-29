@@ -1613,10 +1613,18 @@ operation, so nobody has to write or copy JSON.
 - When several parts of a schema (`allOf`, `$ref` and the words beside it)
   describe the same parameter, the form and the preview join them. A secret
   mark in any part counts, also when another part says `writeOnly: false`.
+  A mark can also stand in a list (`items`, `prefixItems`), on free keys
+  (`additionalProperties`), on names with a pattern (`patternProperties`), in
+  one shape of `anyOf` / `oneOf` (also at the top of the schema), or deeper
+  than the form draws fields. The form then hides the whole field that takes
+  the value; the preview hides only the marked part. A group is never hidden
+  as a whole, so the plain fields in it stay readable. Both read the schema
+  with `ui/routes/operations/param_schema.py`.
 - `static/src/app/operation-params.js` shows a refused preview, marks and
   focuses the named fields, and clears a preview after an edit, so a Run
   never carries the `preview_hash` of other parameters.
-- Tests: `backend/tests/test_ui_operation_param_form.py` and
+- Tests: `backend/tests/test_ui_operation_param_form.py`,
+  `backend/tests/test_ui_operation_param_secrets.py` and
   `backend/tests/browser/activity_hub_browser.py`.
 
 ## Operations page: Run answers at once (#5111)

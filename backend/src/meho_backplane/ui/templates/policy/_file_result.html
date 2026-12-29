@@ -23,6 +23,7 @@
   Such a change can be tried out first: its form carries the same file.
 -#}
 {% from "policy/_explain_form.html" import explain_form %}
+{% from "_ui_kit.html" import notice %}
 {% macro rule_words(rule) -%}
 <span class="wrap-anywhere"><span class="font-mono">{{ rule.name }}</span>: a {{ rule.caller | replace("_", " ") }} with the role {{ rule.roles | join(" or ") }} runs up to {{ rule.up_to }} on {{ rule.get("connectors") | join(", ") if rule.get("connectors") else "every connector" }}.</span>
 {%- endmacro %}
@@ -41,7 +42,7 @@
       <p class="alert alert-error text-sm" data-policy-file-mistake>{{ mistake }}</p>
     {% endfor %}
     {% for warning in plan.warnings %}
-      <p class="alert alert-warning text-sm" data-policy-file-warning>{{ warning }}</p>
+      <div data-policy-file-warning>{{ notice(warning, tone="warning") }}</div>
     {% endfor %}
     {% if plan.no_change %}
       <p class="text-sm" data-policy-file-no-change>No change. {{ "These are the stored limits." if limits else "This is what the policy says now." if edit_target else "The file holds the stored policy." }}</p>

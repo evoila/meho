@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock
 import pytest
 import respx
 from cryptography.fernet import Fernet
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Locator, Page, expect, sync_playwright
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -228,6 +228,13 @@ def _looks_right(page: Page, name: str, size: str) -> None:
     assert low == [], f"{name} {size}"
 
 
+def _is_soft(note: Locator) -> None:
+    """A warning is a tint of the page with a border, never a solid block of colour."""
+    expect(note).to_have_count(1)
+    expect(note).to_have_class(re.compile(r"\balert-soft\b"))
+    expect(note).to_have_class(re.compile(r"\balert-warning\b"))
+
+
 def _pick(page: Page, scope: str, field: str, text: str) -> None:
     page.locator(scope).get_by_role("combobox", name=field).fill(text)
     page.get_by_role("listbox").get_by_role("option").first.click()
@@ -286,18 +293,90 @@ def test_a_rule_is_built_and_simulated_before_anybody_asks(signed_in: _Open) -> 
         console.assert_clean()
 
 
+def _service_grant_form(console: Console) -> Locator:
+    """Open the grant window and fill all but the targets of a service grant."""
+    page = console.page
+    console.open("/ui/grants")
+    page.get_by_role("button", name="Issue a permission grant").click()
+    form = page.locator("#grants-create-modal")
+    form.locator("[name=kind]").select_option("service")
+    form.get_by_label("Principal sub").fill("svc-nightly")
+    _pick(page, "#grants-create-modal", "Exact connector ID", "inslim")
+    _pick(page, "#grants-create-modal", "Exact operation ID", "inslim.vm.restart")
+    form.get_by_label("Reason").fill("Made up.")
+    return form
+
+
+def _targets_of_the_new_grants(tmp_path: Path) -> list[uuid.UUID | None]:
+    with Session(create_engine(f"sqlite:///{tmp_path / 'default.db'}")) as session:
+        return sorted(
+            session.scalars(
+                select(ServicePrincipalGrant.target_id).where(
+                    ServicePrincipalGrant.principal_sub == "svc-nightly"
+                )
+            ),
+            key=str,
+        )
+
+
+@pytest.mark.parametrize("how", ["picked", "pasted"])
+def test_a_target_named_twice_goes_out_once(signed_in: _Open, tmp_path: Path, how: str) -> None:
+    ids = [str(_target_id(name)) for name in _MACHINES[:2]]
+    with signed_in() as console:
+        page = console.page
+        form = _service_grant_form(console)
+        box = form.locator("[name=target_ids]")
+        if how == "picked":
+            for name in (*_MACHINES[:2], _MACHINES[0]):
+                _pick(page, "#grants-create-modal", "Targets", name)
+            expect(box).to_have_value("\n".join(ids))
+        else:
+            form.get_by_text("Or paste target ids").click()
+            box.fill(f"{ids[0]}\n{ids[1]}, {ids[0].upper()}")
+        expect(form.locator("[data-grant-target]")).to_have_count(2)
+        # Nothing else is touched before the form goes out.
+        with page.expect_navigation():
+            form.get_by_role("button", name="Issue grant").click()
+        console.assert_clean()
+    assert _targets_of_the_new_grants(tmp_path) == sorted(map(_target_id, _MACHINES[:2]), key=str)
+
+
+def test_a_refused_list_that_is_too_long_reads_few_names_and_drops_nothing(
+    signed_in: _Open, tmp_path: Path
+) -> None:
+    pasted = ["no-id", *(str(uuid.UUID(int=n + 1)) for n in range(60))]
+    with signed_in() as console:
+        page = console.page
+        form = _service_grant_form(console)
+        form.get_by_text("Or paste target ids").click()
+        form.locator("[name=target_ids]").fill("\n".join(pasted))
+        asked: list[str] = []
+        page.on(
+            "requestfinished",
+            lambda r: asked.append(r.url) if "/ui/pickers/targets" in r.url else None,
+        )
+        # The names are read one after the other: the 50th is the last one.
+        with page.expect_event(
+            "requestfinished", lambda r: r.url.endswith(f"q={pasted[50]}"), timeout=60_000
+        ):
+            form.get_by_role("button", name="Issue grant").click()
+        page.wait_for_timeout(500)
+        expect(form.locator("[data-error-for=target_ids]")).to_be_visible()
+        assert len(asked) == 50
+        assert not any("no-id" in url for url in asked)
+        # The person still sees all that they sent, so nothing leaves the list unseen.
+        expect(form.locator("[name=target_ids]")).to_have_value("\n".join(pasted))
+        console.problems[:] = [p for p in console.problems if "/ui/grants/create" not in p]
+        console.assert_clean()
+    assert _targets_of_the_new_grants(tmp_path) == []
+
+
 def test_the_targets_of_a_grant_are_picked_by_name(signed_in: _Open, tmp_path: Path) -> None:
     names = _MACHINES
     with signed_in() as console:
         page = console.page
-        console.open("/ui/grants")
-        page.get_by_role("button", name="Issue a permission grant").click()
-        form = page.locator("#grants-create-modal")
-        form.locator("[name=kind]").select_option("service")
-        form.get_by_label("Principal sub").fill("svc-nightly")
-        _pick(page, "#grants-create-modal", "Exact connector ID", "inslim")
-        _pick(page, "#grants-create-modal", "Exact operation ID", "inslim.vm.restart")
-        for name in (*names, names[0]):  # a second pick of the same target adds nothing
+        form = _service_grant_form(console)
+        for name in names:
             _pick(page, "#grants-create-modal", "Targets", name)
         chips = form.locator("[data-grant-target]")
         expect(chips).to_have_count(3)
@@ -306,7 +385,6 @@ def test_the_targets_of_a_grant_are_picked_by_name(signed_in: _Open, tmp_path: P
 
         # A refused form comes back with the ids; the chips show the names again.
         form.get_by_label("Expiry (optional)").fill("yesterday")
-        form.get_by_label("Reason").fill("Made up.")
         form.get_by_role("button", name="Issue grant").click()
         expect(form.locator("[data-error-for=expires_at]")).to_be_visible()
         expect(chips.first).to_contain_text(names[0])
@@ -319,13 +397,8 @@ def test_the_targets_of_a_grant_are_picked_by_name(signed_in: _Open, tmp_path: P
         expect(made).to_have_count(2)
         expect(made.filter(has_text=names[2])).to_have_count(1)
         console.assert_clean()
-    with Session(create_engine(f"sqlite:///{tmp_path / 'default.db'}")) as session:
-        stored = session.scalars(
-            select(ServicePrincipalGrant.target_id).where(
-                ServicePrincipalGrant.principal_sub == "svc-nightly"
-            )
-        )
-        assert set(stored) == {_target_id(names[0]), _target_id(names[2])}
+    kept = (_target_id(names[0]), _target_id(names[2]))
+    assert _targets_of_the_new_grants(tmp_path) == sorted(kept, key=str)
 
 
 def test_a_second_tenant_sees_no_rule_grant_edit_or_block(signed_in: _Open) -> None:
@@ -372,6 +445,11 @@ def test_every_page_of_the_hub_fits_and_is_readable(
         expect(page.locator("[data-policy-draft-simulate]")).to_be_visible()
         page.get_by_text("Simulate a call with this change").click()
         _looks_right(page, f"rule-builder_{theme}", size)
+        loosens = page.locator("[data-policy-loosening]")
+        expect(loosens.get_by_role("alert")).to_contain_text("This change loosens the policy")
+        _is_soft(loosens.locator(".alert"))
+        if folder := os.environ.get("MEHO_UI_SNAPSHOT_DIR"):
+            loosens.screenshot(path=Path(folder) / f"loosening_{theme}_{size}.png")
         console.assert_clean()
 
 
@@ -393,4 +471,12 @@ def test_the_grant_window_with_chosen_targets_fits(signed_in: _Open, theme: str)
             # The window itself covers the page, so it is wider than the part it sits in.
             found = [f for f in page.evaluate(_STICKS_OUT) if not f.startswith("dialog ")]
             assert found == []
+            note = page.locator("#grants-create-modal .alert")
+            note.scroll_into_view_if_needed()
+            _is_soft(note)
+            if folder := os.environ.get("MEHO_UI_SNAPSHOT_DIR"):
+                page.screenshot(path=Path(folder) / f"grant-window-note_{theme}_{size}.png")
+            # The focus ring of the search field touches the label above it.
+            page.evaluate("document.activeElement.blur()")
+            assert too_low(page_text(page)) == []
         console.assert_clean()

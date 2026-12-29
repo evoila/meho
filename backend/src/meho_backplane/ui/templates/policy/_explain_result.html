@@ -12,6 +12,7 @@
                     the id of the login asked for, else empty. ``draft``: the
                     file is a change that the page previews, not an upload.
 -#}
+{% from "_ui_kit.html" import notice %}
 {% set new = "this change" if draft else "the file" %}
 {% set tones = {"run": "badge-success", "wait": "badge-warning", "deny": "badge-error"} %}
 {% macro card(answer, title, with_file=false) %}
@@ -32,11 +33,11 @@
   </div>
 {% elif answer %}
   {% if answer.status == "error" %}
-    <p class="alert alert-warning text-sm" data-policy-explain-error>{{ answer.error }}</p>
+    <div data-policy-explain-error>{{ notice(answer.error, tone="warning") }}</div>
   {% else %}
     {{ card(answer, "Now" if with_file else "") }}
     {% if with_file and with_file.status == "error" %}
-      <p class="alert alert-warning text-sm" data-policy-explain-error>{{ with_file.error }}</p>
+      <div data-policy-explain-error>{{ notice(with_file.error, tone="warning") }}</div>
     {% elif with_file %}
       {{ card(with_file, "With " ~ new ~ ", when it is " ~ ("applied" if draft else "imported"), with_file=true) }}
       {% set roles_now = answer.approvers.roles if answer.approvers else [] %}

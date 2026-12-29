@@ -3,16 +3,19 @@
 //
 // The targets of a service grant (templates/grants/_create.html): each target picked in
 // the search field (picker.js) becomes a chip with its name. The form sends the text box
-// "target_ids", one id per line, so what the chips show is what goes out.
+// "target_ids", one id per line, so what the chips show is what goes out. The server
+// refuses a list that names a target twice, so the box never keeps an id twice.
 
 import { readJson } from "./topology-estate-read.js";
 
+const MOST_TARGETS = 50; // MAX_GRANT_TARGETS of the server
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const names = new Map(); // id -> name, for the life of the page
 
-const idsOf = (box) => [...new Set(box.value.split(/[\s,]+/).filter(Boolean))];
+const idsOf = (box) => [...new Set(box.value.toLowerCase().split(/[\s,]+/).filter(Boolean))];
 
 function setIds(root, ids) {
-  root.querySelector("[name=target_ids]").value = ids.join("\n");
+  root.querySelector("[name=target_ids]").value = [...new Set(ids)].join("\n");
   draw(root);
 }
 
@@ -41,14 +44,17 @@ function draw(root) {
   list.replaceChildren(...ids.map((id) => chip(root, id)));
 }
 
-// A form that comes back with an error holds the ids only: read the names again.
+// A form that comes back with an error holds the ids only: read the names again. Text
+// that is no id, and ids above the limit, stay in the box: the server says what is wrong.
 async function setUp(root) {
   if (root.dataset.ready) return;
   root.dataset.ready = "true";
   const box = root.querySelector("[name=target_ids]");
   box.addEventListener("input", () => draw(root));
-  draw(root);
-  for (const id of idsOf(box).filter((known) => !names.has(known))) {
+  box.addEventListener("change", () => setIds(root, idsOf(box)));
+  setIds(root, idsOf(box));
+  const known = idsOf(box).filter((id) => UUID.test(id)).slice(0, MOST_TARGETS);
+  for (const id of known.filter((one) => !names.has(one))) {
     try {
       const page = await readJson("/ui/pickers/targets", { q: id });
       const found = page?.options.find((option) => option.id === id);
@@ -66,9 +72,10 @@ document.addEventListener("change", (event) => {
   const root = search.closest("[data-grant-targets]");
   const picked = search.nextElementSibling; // the hidden field of picker.js
   // Typed text that is no pick stays in the field.
-  if (!picked?.matches("[data-picker-id]") || !/^[0-9a-f-]{36}$/i.test(picked.value)) return;
-  names.set(picked.value, search.value);
-  setIds(root, [...idsOf(root.querySelector("[name=target_ids]")), picked.value]);
+  if (!picked?.matches("[data-picker-id]") || !UUID.test(picked.value.toLowerCase())) return;
+  const id = picked.value.toLowerCase();
+  names.set(id, search.value);
+  setIds(root, [...idsOf(root.querySelector("[name=target_ids]")), id]);
   search.value = picked.value = "";
   picked.nextElementSibling.textContent = "";
 });

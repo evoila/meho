@@ -1,5 +1,6 @@
 {% from "_components.html" import button %}
 {% from "_picker.html" import picker %}
+{% from "_ui_kit.html" import notice %}
 {% set values = values | default({}) %}
 {% set errors = errors | default({}) %}
 {%- macro error_for(field) -%}
@@ -69,7 +70,7 @@
           </details>
         </div>
         <label class="block space-y-1"><span class="text-sm font-medium">Reason</span><textarea name="reason" class="textarea w-full{% if errors.get('reason') %} textarea-error{% endif %}" :required="kind === 'service'" maxlength="2048" rows="3" placeholder="Why this service may run this operation unattended">{{ values.get('reason', '') }}</textarea>{{ error_for('reason') }}</label>
-        <div class="alert alert-warning text-sm"><span>Delete-shaped operations cannot be granted. A multi-step operation needs a grant on the operation itself and one grant on each of its write steps. Without the grant on the operation, the whole call waits for approval. A write step without a grant waits for approval. Read steps need no grant.</span></div>
+        {{ notice("Delete-shaped operations cannot be granted. A multi-step operation needs a grant on the operation itself and one grant on each of its write steps. Without the grant on the operation, the whole call waits for approval. A write step without a grant waits for approval. Read steps need no grant.", tone="warning") }}
       </fieldset>
 
       <label class="block space-y-1">

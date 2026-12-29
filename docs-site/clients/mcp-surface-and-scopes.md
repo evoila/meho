@@ -12,9 +12,9 @@ This page explains the three tiers, how a client opts into the operator
 planes, and why an agent can never approve its own work. It is the same
 model whichever client you wired in [Connect clients](index.md).
 
-## The default working surface (26 tools)
+## The default working surface (27 tools)
 
-Every session lists the **26-tool working surface** with no elevation —
+Every session lists the **27-tool working surface** with no elevation —
 enough to discover connectors, run governed operations, page large
 results, and coordinate with other operators. The tools group into ten
 families:
@@ -24,7 +24,7 @@ families:
 | **Health** | `meho_status` |
 | **Connectors** | `meho_connector_list` |
 | **Operation discovery** | `list_operation_groups`, `search_operations` |
-| **Execution** | `call_operation`, `preview_operation` |
+| **Execution** | `call_operation`, `check_operation_run`, `preview_operation` |
 | **Result handles** | `result_query` |
 | **Knowledge** | `search_knowledge`, `add_to_knowledge` (plus the capability-gated docs add-on: `ask_docs`, `search_docs`, `read_docs`, `list_doc_collections`) |
 | **Memory** | `search_memory`, `add_to_memory` |
@@ -32,14 +32,14 @@ families:
 | **Targets and topology** | `list_targets`, `query_topology` |
 | **Runbooks (run family)** | `meho_runbook_start`, `meho_runbook_next`, `meho_runbook_abort`, `meho_runbook_list_runs`, `meho_runbook_list_templates`, `meho_runbook_show_template` |
 
-Four of the 26 — the grounded-documentation add-on tools `ask_docs`,
+Four of the 27 — the grounded-documentation add-on tools `ask_docs`,
 `search_docs`, `read_docs`, and `list_doc_collections` — appear only when the tenant
 has provisioned the `meho-docs` capability. A session without that
-capability lists the other 22.
+capability lists the other 23.
 
 One more working-surface tool, `meho_automation_list`, is listed only
 while an automation add-on is paired with MEHO and healthy. It is not
-one of the 26.
+one of the 27.
 
 The working surface is the same across every connector. An agent picks a
 connector, lists its operation groups, searches for the operation it
@@ -56,20 +56,21 @@ A useful session almost always walks the same rungs:
 3. `search_operations` — find the operation, optionally scoped to a
    group.
 4. `preview_operation` / `call_operation` — preview, then run against a
-   target.
+   target. For a long call, send `async: true` and read the run with
+   `check_operation_run`.
 5. `result_query` — page a large, set-shaped result back from its
    handle.
 
 ## A smaller tool list for small models (tool profiles)
 
-A small model has a small context window. The 26 tools use a large part
+A small model has a small context window. The 27 tools use a large part
 of it before the user asks anything. So a client can ask for a
 **tool profile**: add `?profile=<name>` to the MEHO MCP URL.
 
 | Profile | What the session can do | Tools |
 |---|---|---|
-| `investigate` | Find and read: connectors, targets, operations, results, knowledge and memory. | `meho_status`, `meho_connector_list`, `list_targets`, `list_operation_groups`, `search_operations`, `call_operation`, `result_query`, `search_knowledge`, `search_memory` |
-| `operate` | Everything in `investigate`, plus preview a change and tell other agents about it. | the 9 above, plus `preview_operation`, `meho_broadcast_recent`, `meho_broadcast_announce`, `meho_broadcast_watch` |
+| `investigate` | Find and read: connectors, targets, operations, results, knowledge and memory. | `meho_status`, `meho_connector_list`, `list_targets`, `list_operation_groups`, `search_operations`, `call_operation`, `check_operation_run`, `result_query`, `search_knowledge`, `search_memory` |
+| `operate` | Everything in `investigate`, plus preview a change and tell other agents about it. | the 10 above, plus `preview_operation`, `meho_broadcast_recent`, `meho_broadcast_announce`, `meho_broadcast_watch` |
 
 Example URL: `https://<meho-host>/mcp?profile=investigate`.
 
@@ -187,7 +188,7 @@ The `meho-mcp` client on your realm must offer `mcp:admin` as an
 **optional** client scope first. If it does not, Keycloak refuses the
 whole login with `invalid_scope` and issues no token — it does not drop
 the scope silently. Leave the scope off entirely and the session stays on
-the 26-tool working surface, which is the right default for almost every
+the 27-tool working surface, which is the right default for almost every
 agent.
 
 ## Which tenant a session works in

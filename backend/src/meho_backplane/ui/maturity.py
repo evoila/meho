@@ -3,7 +3,7 @@
 
 """Area-header maturity-badge resolution for the operator console (#2677).
 
-Maps each ``/ui`` sidebar surface onto its canonical
+Maps each ``/ui`` page of the navigation onto its canonical
 :data:`~meho_backplane.features.FEATURE_MATURITY` key and resolves the
 badge chip the area header renders. The resolution happens server-side
 at template render time (a Jinja global bound in
@@ -59,12 +59,12 @@ __all__ = ["MATURITY_INDEX_URL", "SURFACE_FEATURE", "surface_maturity"]
 #: ``latest`` is the mike alias every tagged deploy re-points.
 MATURITY_INDEX_URL = "https://evoila.github.io/meho/latest/reference/maturity/"
 
-#: Sidebar surface key (``active_surface``, as registered in
-#: ``base.html``'s ``nav_surfaces``) → canonical
-#: :data:`FEATURE_MATURITY` key. Every sidebar surface is mapped —
-#: including GA ones, so a future retier needs no edit here — and the
-#: test suite pins this dict against ``base.html``'s registry so the
-#: two cannot drift silently.
+#: Page key (``active_surface``, as listed in
+#: :data:`~meho_backplane.ui.navigation.WORKSPACES`) → canonical
+#: :data:`FEATURE_MATURITY` key. Every page is mapped, except the two
+#: that are console chrome (the dashboard and the guide) — including GA
+#: ones, so a future retier needs no edit here — and the test suite pins
+#: this dict against the navigation so the two cannot drift silently.
 SURFACE_FEATURE: dict[str, str] = {
     "pairing": "addon_pairing",
     # Paired-surface activation (#3029): the automation panel is part of the
@@ -92,6 +92,8 @@ SURFACE_FEATURE: dict[str, str] = {
     "keycloak": "auth_tenancy",
     "vault": "write_surfaces",
     "approvals": "approvals",
+    "approvals-history": "approvals",
+    "approval-channels": "approvals",
     "grants": "approvals",
     # The policy page shows which operations wait for approval.
     "policy": "approvals",
@@ -115,7 +117,7 @@ class MaturityBadge(TypedDict):
 
 
 def surface_maturity(surface: str) -> MaturityBadge | None:
-    """Resolve the badge chip for a sidebar surface key.
+    """Resolve the badge chip for a page key.
 
     Returns ``None`` — render nothing — for GA areas and for unmapped
     keys (the dashboard, the account page, the empty-string default a

@@ -19,6 +19,7 @@ from structlog.testing import capture_logs
 from meho_backplane.ui.routes.topology import status as status_route
 from meho_backplane.ui.routes.topology.status import MAX_STATUS_GROUPS, MAX_STATUS_NODES
 from tests import test_ui_topology_old_graph as page_tests
+from tests import test_ui_topology_overview as overview_tests
 from tests.test_ui_topology_old_graph import (
     _TENANT_A,
     _TENANT_B,
@@ -26,13 +27,11 @@ from tests.test_ui_topology_old_graph import (
     _seed_edge,
     _seed_node,
     _seed_sensor,
-    _seed_session_sync,
     _seed_tenant_row,
 )
 
 #: The console sign-in setup of the page tests holds for this module too.
 _bff_env = page_tests._bff_env
-_ui_operator_role = page_tests._ui_operator_role
 
 _URL = "/ui/topology/api/status"
 
@@ -54,8 +53,10 @@ def two_tenants(_bff_env: None) -> Iterator[dict[str, uuid.UUID]]:
 
 
 def _get(tenant_id: uuid.UUID, **params: object) -> httpx.Response:
-    client = _authenticated_client(_seed_session_sync(tenant_id=tenant_id))
-    return client.get(_URL, params=params)  # type: ignore[arg-type]
+    """Ask with a real signed token: the route reads the whole login from it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(overview_tests, "_URL", _URL)
+        return overview_tests._get(tenant_id, params=params)  # type: ignore[arg-type]
 
 
 def test_status_of_the_named_nodes_and_groups(two_tenants: dict[str, uuid.UUID]) -> None:

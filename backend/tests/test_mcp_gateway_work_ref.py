@@ -240,12 +240,11 @@ async def test_the_run_approval_of_one_tenant_covers_nothing_in_another(
 
 
 @pytest.mark.usefixtures("_write_op")
-async def test_controls_of_call_operation_do_not_skip_the_check(gateway: TestClient) -> None:
-    """The background start and the check of a call are refused the same way."""
+async def test_a_background_start_does_not_skip_the_check(gateway: TestClient) -> None:
+    """A call that starts in the background is refused the same way."""
     await _approve_run(_APPROVED_RUN)
-    for extra in ({"async": True}, {"run_id": str(uuid.uuid4())}):
-        answer = _write(gateway, _login(), _MISSION, work_ref=_APPROVED_RUN, **extra)
-        _assert_conflict(answer, _APPROVED_RUN)
+    answer = _write(gateway, _login(), _MISSION, work_ref=_APPROVED_RUN, **{"async": True})
+    _assert_conflict(answer, _APPROVED_RUN)
     assert await _audit_rows(AuditLog.method == "DISPATCH") == []
 
 

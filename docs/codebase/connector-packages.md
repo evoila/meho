@@ -1205,8 +1205,9 @@ tested on a real system. It is one small file for every connector family.
 ## Connector guides
 
 A connector folder can hold how-to pages for agents in `guides/*.md`.
-The code is `meho_backplane/connectors/guides.py`. This first part only
-reads and checks the files; nothing shows them to agents yet.
+`meho_backplane/connectors/guides.py` reads and checks the files.
+`meho_backplane/operations/_connector_guides.py` picks the ones that fit a
+caller and shows them to agents (see "How an agent gets a guide" below).
 
 Each file starts with a YAML front block between two `---` lines, then a
 Markdown body:
@@ -1248,11 +1249,72 @@ code. One bad file stops the load with `GuideError`; nothing is skipped.
 `filter_guides_for_estate` keeps the guides whose connectors are all
 installed and where at least one detected version fits a range. Several
 `applies_to` rows for one connector are alternatives. A target with an
-unknown version fits only `"*"`.
+unknown version fits only `"*"`. A version is read the way the connector
+resolver reads it, so `v1.33.5-gke.1080000` counts as `1.33.5`.
 
 `validate_guide_operations` returns each op ID in `operations`, or in a
 body code span that starts with a connector or op prefix the guide names,
 that is missing from the operation catalog.
+`tests/test_connector_guide_surface.py` runs it over the built-in guides.
+
+### How an agent gets a guide
+
+- `list_operation_groups` has `agent_guide` on its first page (no `cursor`,
+  no `group`): `uri`, and `guides` with `id`, `title`, `when_to_use`,
+  `applies_to` and `body`. The field is absent when no guide fits.
+- The MCP resource `meho://connectors/{connector_id}/guide`
+  (`mcp/resources/connector_guide.py`) gives the same guides. A known
+  connector without a fitting guide gives an empty list. An unknown
+  connector, or another tenant's, is refused with `unknown_connector`. So is
+  an ID that no connector can have (empty, over 256 characters, with a control
+  character, a slash or `..`), before any database read.
+
+`applies_to.connector` is the product name, the first part of the connector
+ID: `k8s` for `k8s-1.x`, `vmware` for `vmware-rest-9.0`.
+
+Which version counts:
+
+- The versions of the caller's own targets that the connector serves (the
+  probed version, else the one the operator set). A build text after the
+  number is ignored, as when MEHO picks the connector for a target.
+- When no such target has a known version, the version in the connector ID:
+  `vmware-rest-9.0` counts as 9.0. `k8s-1.x` is not a version number, so it
+  counts as unknown and only a `"*"` guide fits.
+- Every other connector a guide names must be installed and visible to the
+  tenant, with a version that fits.
+- With a connector list (of the session's tool profile or of a hosted
+  agent), targets and connectors outside the list do not count. The resource
+  refuses a connector outside the list, as the tool does.
+- With a read scope on a service login, targets outside the scope do not count.
+
+Limits and errors:
+
+- `agent_guide` stays under 4 KB of the 12 KB answer. A longer `body` is
+  `null`, never cut: read the resource. Keep a guide short enough to fit;
+  a test checks this for the built-in ones. `guides_more` counts guides
+  that are not even named.
+- A guide file that cannot be read never looks like "no guide". The listing
+  still gives the groups, and `agent_guide.error` says so. The resource read
+  fails with `guides_unreadable`. The server log
+  (`connector_guides_unreadable`) names the file and the reason.
+- The guides are read once per process.
+
+The first guide is `connectors/kubernetes/guides/change-a-deployment.md`.
+
+These guides ship today:
+
+| Guide | File under `connectors/` |
+|---|---|
+| `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
+| `vault.kv.replace-password` | `vault/guides/replace-password.md` |
+
+`backend/tests/cross/test_connector_guides_catalog.py` checks every guide of
+a built-in connector against the operations that MEHO registers at
+start-up. When you rename or remove an operation that a guide names, the
+test fails and says which guide to change. In `applies_to`, `connector` is
+the product name of the connector, such as `k8s`, and `versions` should be
+the range the connector supports. The secret check also reads prose: write
+"the rules for it" and not "password" directly before a colon.
 
 ## Known limits
 

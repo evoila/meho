@@ -93,10 +93,10 @@ _REST_INFRA_TAGS = frozenset({"health", "version", "mcp"})
 _REST_UNTAGGED_INFRA_PATHS = frozenset({"/", "/metrics"})
 
 #: ``active_surface`` keys that are console chrome, not feature areas:
-#: the account page (``/ui/account``) and the guide for a new person
-#: (``/ui/get-started``), which only links to other pages. The dashboard
-#: passes no ``active_surface`` at all, so it never reaches the mapping.
-_UI_CHROME_SURFACES = frozenset({"account", "get-started"})
+#: the account page (``/ui/account``), the dashboard (``/ui/``) and the
+#: guide for a new person (``/ui/get-started``), which only links to other
+#: pages.
+_UI_CHROME_SURFACES = frozenset({"account", "dashboard", "get-started"})
 
 _OPERATION_METHODS = frozenset(
     ("get", "put", "post", "delete", "options", "head", "patch", "trace"),
@@ -277,7 +277,7 @@ def test_every_ui_area_surface_resolves_to_a_feature() -> None:
     """Every ``active_surface`` a /ui route passes is mapped or chrome.
 
     Complements :mod:`tests.test_ui_maturity_badge` (which pins
-    ``SURFACE_FEATURE`` ↔ ``base.html``'s sidebar exactly): this class
+    ``SURFACE_FEATURE`` ↔ the console navigation exactly): this class
     catches a new area *route* whose surface key joins neither the
     mapping nor the sidebar.
     """

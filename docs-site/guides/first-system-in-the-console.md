@@ -1,8 +1,8 @@
 # Add your first system in the web console
 
 This page takes you from the first sign-in to the first read of a real
-system, in the web console only. It follows the page **Get started**, the
-first entry in the console menu. That page shows for each step if it is
+system, in the web console only. It follows the page **Get started**, a
+tab under **Home** in the console menu. That page shows for each step if it is
 "done", "not done" or "not known". It changes nothing by itself.
 
 You prefer the command line, or have many systems to add?

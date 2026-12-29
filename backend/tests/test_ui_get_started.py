@@ -508,13 +508,11 @@ def _has_card(role: TenantRole, **kwargs: Any) -> bool:
     return 'data-card="get-started"' in response.text
 
 
-def test_the_menu_shows_get_started_first() -> None:
+def test_the_guide_is_a_tab_next_to_the_dashboard() -> None:
     body = _open_page()
-    menu = body.split("<nav")[1]
-    links = re.findall(r'href="(/ui/[^"]*)"', menu)
-    assert links[:2] == ["/ui/get-started", "/ui/"]
-    current = re.search(r'href="/ui/get-started"[^>]*aria-current="page"', menu)
-    assert current is not None
+    tabs = body.split('<nav class="meho-tabs"')[1].split("</nav>")[0]
+    assert re.findall(r'href="(/ui/[^"]*)"', tabs) == ["/ui/", "/ui/get-started"]
+    assert re.findall(r'href="(/ui/[^"]*)" aria-current="page"', tabs) == ["/ui/get-started"]
 
 
 def test_the_dashboard_card_goes_away_with_the_first_tested_system() -> None:

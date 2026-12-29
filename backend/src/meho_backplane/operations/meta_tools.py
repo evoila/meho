@@ -98,6 +98,7 @@ from meho_backplane.db.models import EndpointDescriptor, OperationGroup, Permiss
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._available_targets import with_available_targets_of_call
 from meho_backplane.operations._code_presence import connector_code_missing
+from meho_backplane.operations._connector_guides import agent_guide_block
 from meho_backplane.operations._contract import UnknownOperationError, build_operation_contract
 from meho_backplane.operations._errors import (
     result_ambiguous_target,
@@ -1086,6 +1087,9 @@ async def list_operation_groups(
     ``None`` (the default) includes them; pass ``False`` to omit them.
     ``group`` is used when *list_operations* is on: it keeps one group.
 
+    The first page, without ``group``, has ``agent_guide`` when a how-to
+    guide of the connector fits the caller (:mod:`._connector_guides`).
+
     A group is returned when it is fully enabled
     (``review_status='enabled'``) **or** still ``staged``/``disabled`` at
     the group level yet holding ≥1 per-op-enabled descriptor (set via
@@ -1241,6 +1245,12 @@ async def list_operation_groups(
     }
     if raw_block is not None:
         answer["raw_operations"] = raw_block
+    if cursor is None and group_filter is None and not code_missing:
+        guide = await agent_guide_block(
+            operator, connector_id, product=product, version=version, impl_id=impl_id
+        )
+        if guide is not None:
+            answer["agent_guide"] = guide
     if op_lines is not None:
         # Whether a call waits, for this caller (#8170).
         op_lines = {

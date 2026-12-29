@@ -9,8 +9,8 @@ hardcoded per surface, so a registry retier (the v0.28 post-eval round)
 never requires a test edit — the same no-drift property the surface
 itself promises. What is pinned structurally:
 
-* the ``SURFACE_FEATURE`` mapping covers exactly ``base.html``'s
-  sidebar registry and points only at real registry keys;
+* the ``SURFACE_FEATURE`` mapping covers exactly the pages of the
+  console navigation and points only at real registry keys;
 * the shared ``_maturity_badge.html`` include renders a chip for every
   non-GA surface (correct tier label, DaisyUI 5 class, maturity-index
   link) and renders nothing for GA / unmapped surfaces;
@@ -22,8 +22,6 @@ itself promises. What is pinned structurally:
 
 from __future__ import annotations
 
-import re
-
 from pytest import MonkeyPatch
 
 from meho_backplane.features import FEATURE_MATURITY
@@ -32,6 +30,7 @@ from meho_backplane.ui.maturity import (
     SURFACE_FEATURE,
     surface_maturity,
 )
+from meho_backplane.ui.navigation import WORKSPACES
 from meho_backplane.ui.paths import templates_dir
 from meho_backplane.ui.templating import get_jinja_env
 
@@ -68,15 +67,8 @@ _AREA_LANDING_TEMPLATES = (
 _INCLUDE_TAG = '{% include "_maturity_badge.html" %}'
 
 
-def _sidebar_surface_keys() -> set[str]:
-    """Extract the surface keys from ``base.html``'s ``nav_surfaces``."""
-    src = (templates_dir() / "base.html").read_text()
-    # The main list, and each entry a switch adds (``nav_surfaces + [...]``).
-    lists = re.findall(r"\{% set nav_surfaces = (.*?) %}", src, re.S)
-    assert lists, "nav_surfaces registry not found in base.html"
-    keys = [key for body in lists for key in re.findall(r'\(\s*"([a-z-]+)"', body)]
-    assert keys, "no surface keys parsed from nav_surfaces"
-    return set(keys)
+#: Pages in the navigation that are console chrome, not feature areas.
+_CHROME = {"dashboard", "get-started"}
 
 
 def _render_badge(active_surface: str) -> str:
@@ -85,14 +77,15 @@ def _render_badge(active_surface: str) -> str:
     )
 
 
-def test_mapping_covers_exactly_the_sidebar_surfaces() -> None:
-    """``SURFACE_FEATURE`` and ``base.html``'s sidebar cannot drift.
+def test_mapping_covers_exactly_the_pages_of_the_navigation() -> None:
+    """``SURFACE_FEATURE`` and the console navigation cannot drift.
 
-    A new sidebar surface without a maturity mapping would silently
+    A new page without a maturity mapping would silently
     render chip-less (implicitly claiming GA); a stale mapping key
     would rot unnoticed. Pin set equality in both directions.
     """
-    assert set(SURFACE_FEATURE) == _sidebar_surface_keys()
+    pages = {page.key for workspace in WORKSPACES for page in workspace.pages}
+    assert set(SURFACE_FEATURE) == pages - _CHROME
 
 
 def test_mapping_targets_are_registry_keys() -> None:
@@ -181,14 +174,13 @@ def test_sidebar_and_dashboard_links_start_with_a_fixed_console_path() -> None:
     from meho_backplane.ui.routes.dashboard import _SURFACE_TILES
 
     src = (templates_dir() / "base.html").read_text()
-    bodies = re.findall(r"\{% set nav_surfaces = (.*?) %}", src, re.S)
-    hrefs = [href for body in bodies for href in re.findall(r'\(\s*"[a-z-]+",\s*"([^"]+)"', body)]
-    assert hrefs
+    hrefs = [page.href for workspace in WORKSPACES for page in workspace.pages]
     assert all(href.startswith("/ui/") for href in hrefs)
     assert all(tile["href"].startswith("/ui/") for tile in _SURFACE_TILES)
     for name in ("base.html", "dashboard.html"):
         page = (templates_dir() / name).read_text()
         assert 'href="{{' not in page, name
-    assert src.count('href="/ui/{{ href[4:] }}"') == 3
+    assert src.count('href="/ui/{{ href[4:] }}"') == 1
+    assert src.count('href="/ui/{{ page.href[4:] }}"') == 1
     dashboard = (templates_dir() / "dashboard.html").read_text()
     assert 'href="/ui/{{ tile.href[4:] }}"' in dashboard

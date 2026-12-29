@@ -75,6 +75,7 @@ _EVERY_PROFILE = [
     f"meho://memory/id/{_ENTRY}",
     "meho://memory/user/a-note",
     "meho://retrieve/a%20question",
+    "meho://connectors/kubernetes-1.x/guide",
 ]
 
 

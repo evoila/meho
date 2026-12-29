@@ -105,6 +105,7 @@ _WORKING_SURFACE: frozenset[str] = frozenset(
         "add_to_memory",
         "ask_docs",
         "call_operation",
+        "check_operation_run",
         "list_doc_collections",
         "list_operation_groups",
         "list_targets",

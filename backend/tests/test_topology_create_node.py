@@ -44,6 +44,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from functools import partial
 
 import pytest
 from sqlalchemy import select
@@ -63,8 +64,13 @@ from meho_backplane.topology import (
     NodeRef,
     annotate_edge,
     create_or_get_node,
+    query,
 )
-from meho_backplane.topology.query import query_history, query_timeline
+from meho_backplane.topology.visibility import EVERY_NODE
+
+#: The tests here ask for the whole tenant. Who sees what is in test_ui_topology_read_scope.py.
+query_history = partial(query.query_history, visibility=EVERY_NODE)
+query_timeline = partial(query.query_timeline, visibility=EVERY_NODE)
 
 
 @pytest.fixture(autouse=True)

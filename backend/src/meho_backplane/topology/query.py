@@ -139,7 +139,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 from uuid import UUID
 
-from sqlalchemy import DateTime, bindparam, text
+from sqlalchemy import DateTime, Text, bindparam, text
 from sqlalchemy import Uuid as SAUuid
 from sqlalchemy.engine import Row
 from sqlalchemy.exc import DBAPIError
@@ -2883,6 +2883,24 @@ _MAX_TIMELINE_LIMIT = 1000
 #      would make the planner choose between two different access
 #      paths, which is precisely the kind of decision that flips
 #      under data growth. Two statements keep each plan obvious.
+# Who sees which row
+# ------------------
+#
+# The timeline, history and diff statements leave out every row that a caller
+# with a limit may not see, before any LIMIT or cap counts it. The rule:
+#
+#   * A node row shows one state: ``after``, or ``before`` when the node was
+#     removed. The target in that state must be visible, and so must the node
+#     as it is now, when it still exists. When that state has no
+#     ``target_id`` key, the row is hidden. The other state never stands in
+#     for it: a node can move, so it can name another target.
+#   * An edge row needs both of its nodes to exist and to be visible. They are
+#     the ones in the state that the row shows.
+#
+# ``visible_states`` holds JSON texts (``"<uuid>"`` or ``null``), because
+# ``->`` keeps "no target" apart from "no such key". ``REPLACE`` takes out the
+# hyphens: SQLite stores an id without them.
+#
 # Cursor compare nuances across the two tables
 # --------------------------------------------
 #
@@ -2922,6 +2940,32 @@ _TIMELINE_NODE_SQL = text(
         h.valid_from    AS valid_from
     FROM graph_node_history h
     WHERE h.tenant_id = :tenant_id
+      AND (
+          CAST(:limited_marker AS text) IS NULL
+          OR (
+              CAST(
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->'target_id'
+                      ELSE h.snapshot->'after'->'target_id'
+                  END
+                  AS text
+              ) IN :visible_states
+              AND (
+                  h.node_id IS NULL
+                  OR h.node_id IN (
+                      SELECT n.id FROM graph_node n
+                      WHERE n.tenant_id = :tenant_id
+                        AND (
+                            n.target_id IN :visible_target_ids
+                            OR (
+                                n.target_id IS NULL
+                                AND CAST(:unassigned_marker AS text) IS NOT NULL
+                            )
+                        )
+                  )
+              )
+          )
+      )
       AND (CAST(:since_marker AS text) IS NULL OR h.valid_from >= :since)
       AND (CAST(:until_marker AS text) IS NULL OR h.valid_from <= :until)
       AND (
@@ -2946,10 +2990,25 @@ _TIMELINE_NODE_SQL = text(
     bindparam("since", type_=DateTime(timezone=True)),
     bindparam("until", type_=DateTime(timezone=True)),
     bindparam("cursor_ts", type_=DateTime(timezone=True)),
+    bindparam("visible_target_ids", type_=SAUuid(), expanding=True),
+    bindparam("visible_states", type_=Text(), expanding=True),
 )
 
 _TIMELINE_EDGE_SQL = text(
     """
+    WITH visible_node AS (
+        SELECT REPLACE(CAST(n.id AS text), '-', '') AS id_key
+        FROM graph_node n
+        WHERE n.tenant_id = :tenant_id
+          AND CAST(:limited_marker AS text) IS NOT NULL
+          AND (
+              n.target_id IN :visible_target_ids
+              OR (
+                  n.target_id IS NULL
+                  AND CAST(:unassigned_marker AS text) IS NOT NULL
+              )
+          )
+    )
     SELECT
         h.history_id    AS history_id,
         h.edge_id       AS resource_id,
@@ -2959,6 +3018,23 @@ _TIMELINE_EDGE_SQL = text(
         h.valid_from    AS valid_from
     FROM graph_edge_history h
     WHERE h.tenant_id = :tenant_id
+      AND (
+          CAST(:limited_marker AS text) IS NULL
+          OR (
+              REPLACE(
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'from_node_id'
+                      ELSE h.snapshot->'after'->>'from_node_id'
+                  END, '-', ''
+              ) IN (SELECT id_key FROM visible_node)
+              AND REPLACE(
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'to_node_id'
+                      ELSE h.snapshot->'after'->>'to_node_id'
+                  END, '-', ''
+              ) IN (SELECT id_key FROM visible_node)
+          )
+      )
       AND (CAST(:since_marker AS text) IS NULL OR h.valid_from >= :since)
       AND (CAST(:until_marker AS text) IS NULL OR h.valid_from <= :until)
       AND (
@@ -3006,6 +3082,7 @@ _TIMELINE_EDGE_SQL = text(
     bindparam("since", type_=DateTime(timezone=True)),
     bindparam("until", type_=DateTime(timezone=True)),
     bindparam("cursor_ts", type_=DateTime(timezone=True)),
+    bindparam("visible_target_ids", type_=SAUuid(), expanding=True),
 )
 
 
@@ -3108,6 +3185,7 @@ def _build_timeline_bind_params(
     until: datetime | None,
     cursor_pos: TimelineCursorPosition | None,
     per_side_fetch: int,
+    visibility: NodeVisibility,
 ) -> dict[str, Any]:
     """Assemble the bind-parameter dict for the two timeline SQL statements.
 
@@ -3139,6 +3217,7 @@ def _build_timeline_bind_params(
         "cursor_marker": "x" if cursor_pos is not None else None,
         "limit": per_side_fetch,
         "show_stitched_marker": _show_stitched_marker(),
+        **visibility.history_binds(),
     }
 
 
@@ -3185,6 +3264,7 @@ def _compute_next_cursor(
 async def query_timeline(
     operator: Operator,
     *,
+    visibility: NodeVisibility,
     target_id: UUID | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
@@ -3203,6 +3283,8 @@ async def query_timeline(
     Args:
         operator: The calling operator. ``tenant_id`` lifted from the
             JWT; never sourced from caller-controllable args.
+        visibility: Which nodes the caller may see
+            (:func:`~meho_backplane.topology.visibility.read_node_visibility`).
         target_id: Optional ``targets.id`` filter -- restrict the
             timeline to history rows for resources belonging to one
             target. Nodes filter on ``graph_node.target_id``; edges
@@ -3250,6 +3332,7 @@ async def query_timeline(
         until=until,
         cursor_pos=cursor_pos,
         per_side_fetch=per_side_fetch,
+        visibility=visibility,
     )
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -3335,6 +3418,16 @@ _HISTORY_NODE_SQL = text(
         h.valid_from    AS valid_from
     FROM graph_node_history h
     WHERE h.tenant_id = :tenant_id
+      AND (
+          CAST(:limited_marker AS text) IS NULL
+          OR CAST(
+              CASE
+                  WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->'target_id'
+                  ELSE h.snapshot->'after'->'target_id'
+              END
+              AS text
+          ) IN :visible_states
+      )
       AND h.node_id = :anchor_node_id
       AND (CAST(:since_marker AS text) IS NULL OR h.valid_from >= :since)
       AND (CAST(:until_marker AS text) IS NULL OR h.valid_from <= :until)
@@ -3346,6 +3439,7 @@ _HISTORY_NODE_SQL = text(
     bindparam("anchor_node_id", type_=SAUuid()),
     bindparam("since", type_=DateTime(timezone=True)),
     bindparam("until", type_=DateTime(timezone=True)),
+    bindparam("visible_states", type_=Text(), expanding=True),
 )
 
 # Edge-side history walk for every edge incident to the anchor. The
@@ -3363,6 +3457,19 @@ _HISTORY_NODE_SQL = text(
 # history row including tombstones.
 _HISTORY_EDGE_SQL = text(
     """
+    WITH visible_node AS (
+        SELECT REPLACE(CAST(n.id AS text), '-', '') AS id_key
+        FROM graph_node n
+        WHERE n.tenant_id = :tenant_id
+          AND CAST(:limited_marker AS text) IS NOT NULL
+          AND (
+              n.target_id IN :visible_target_ids
+              OR (
+                  n.target_id IS NULL
+                  AND CAST(:unassigned_marker AS text) IS NOT NULL
+              )
+          )
+    )
     SELECT
         h.history_id    AS history_id,
         h.edge_id       AS resource_id,
@@ -3372,6 +3479,23 @@ _HISTORY_EDGE_SQL = text(
         h.valid_from    AS valid_from
     FROM graph_edge_history h
     WHERE h.tenant_id = :tenant_id
+      AND (
+          CAST(:limited_marker AS text) IS NULL
+          OR (
+              REPLACE(
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'from_node_id'
+                      ELSE h.snapshot->'after'->>'from_node_id'
+                  END, '-', ''
+              ) IN (SELECT id_key FROM visible_node)
+              AND REPLACE(
+                  CASE
+                      WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'to_node_id'
+                      ELSE h.snapshot->'after'->>'to_node_id'
+                  END, '-', ''
+              ) IN (SELECT id_key FROM visible_node)
+          )
+      )
       AND (
           CAST(:show_stitched_marker AS text) IS NOT NULL
           OR NOT (
@@ -3400,6 +3524,7 @@ _HISTORY_EDGE_SQL = text(
     bindparam("anchor_node_id", type_=SAUuid()),
     bindparam("since", type_=DateTime(timezone=True)),
     bindparam("until", type_=DateTime(timezone=True)),
+    bindparam("visible_target_ids", type_=SAUuid(), expanding=True),
 )
 
 
@@ -3468,6 +3593,23 @@ def _row_to_history_entry(row: Row[Any], source: str) -> TopologyHistoryEntry:
     )
 
 
+def _without_hidden_states(
+    entry: TopologyHistoryEntry, visibility: NodeVisibility
+) -> TopologyHistoryEntry:
+    """*entry* without a state on a target that the caller may not see.
+
+    A node can move from a hidden target to a visible one. The statement checks
+    only the state that the row shows, but the snapshot has both.
+    """
+    snapshot = entry.snapshot or {}
+    hidden = {
+        side: None
+        for side in ("before", "after")
+        if snapshot.get(side) is not None and not visibility.allows_state(snapshot[side])
+    }
+    return entry.model_copy(update={"snapshot": {**snapshot, **hidden}}) if hidden else entry
+
+
 def _merge_history_pages(
     node_rows: list[TopologyHistoryEntry],
     edge_rows: list[TopologyHistoryEntry],
@@ -3513,6 +3655,7 @@ def _history_params(
     since: datetime | None,
     until: datetime | None,
     limit: int,
+    visibility: NodeVisibility,
 ) -> dict[str, Any]:
     """The values for the two history statements of one node."""
     return {
@@ -3524,6 +3667,7 @@ def _history_params(
         "until_marker": "x" if until is not None else None,
         "limit": limit,
         "show_stitched_marker": _show_stitched_marker(),
+        **visibility.history_binds(),
     }
 
 
@@ -3531,6 +3675,7 @@ async def query_history(
     operator: Operator,
     name_or_alias: str,
     *,
+    visibility: NodeVisibility,
     kind: str | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
@@ -3562,6 +3707,10 @@ async def query_history(
             traversal verbs. The argument is named
             ``name_or_alias`` for forward-compat with the planned
             G10 alias substrate.
+        visibility: Which nodes the caller may see
+            (:func:`~meho_backplane.topology.visibility.read_node_visibility`).
+            A hidden node counts as one that does not exist, also for
+            :class:`AmbiguousNodeError`.
         kind: Optional :attr:`GraphNode.kind` pin to disambiguate
             when the bare name resolves to multiple kinds in the
             tenant.
@@ -3602,11 +3751,21 @@ async def query_history(
         # ``CAST(:x AS text) IS NULL OR ...`` idiom is that a NULL
         # anchor would broaden the filter, not narrow it).
         anchor = await resolve_node(
-            session, operator.tenant_id, name_or_alias, kind=kind, node_id=node_id
+            session,
+            operator.tenant_id,
+            name_or_alias,
+            kind=kind,
+            node_id=node_id,
+            visible=visibility.condition(),
         )
-        bind_params = _history_params(operator.tenant_id, anchor.id, since, until, limit)
+        bind_params = _history_params(
+            operator.tenant_id, anchor.id, since, until, limit, visibility
+        )
         node_result = await session.execute(_HISTORY_NODE_SQL, bind_params)
-        node_rows = [_row_to_history_entry(row, "node") for row in node_result.fetchall()]
+        node_rows = [
+            _without_hidden_states(_row_to_history_entry(row, "node"), visibility)
+            for row in node_result.fetchall()
+        ]
         edge_rows: list[TopologyHistoryEntry] = []
         if include_edges:
             edge_result = await session.execute(_HISTORY_EDGE_SQL, bind_params)
@@ -3754,6 +3913,32 @@ _DIFF_NODE_SQL = text(
             )               AS grp_key
         FROM graph_node_history h
         WHERE h.tenant_id = :tenant_id
+          AND (
+              CAST(:limited_marker AS text) IS NULL
+              OR (
+                  CAST(
+                      CASE
+                          WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->'target_id'
+                          ELSE h.snapshot->'after'->'target_id'
+                      END
+                      AS text
+                  ) IN :visible_states
+                  AND (
+                      h.node_id IS NULL
+                      OR h.node_id IN (
+                          SELECT n.id FROM graph_node n
+                          WHERE n.tenant_id = :tenant_id
+                            AND (
+                                n.target_id IN :visible_target_ids
+                                OR (
+                                    n.target_id IS NULL
+                                    AND CAST(:unassigned_marker AS text) IS NOT NULL
+                                )
+                            )
+                      )
+                  )
+              )
+          )
           AND h.valid_from > :ts1
           AND h.valid_from <= :ts2
     ),
@@ -3792,11 +3977,26 @@ _DIFF_NODE_SQL = text(
     bindparam("ts1", type_=DateTime(timezone=True)),
     bindparam("ts2", type_=DateTime(timezone=True)),
     bindparam("resource_cap"),
+    bindparam("visible_target_ids", type_=SAUuid(), expanding=True),
+    bindparam("visible_states", type_=Text(), expanding=True),
 )
 
 _DIFF_EDGE_SQL = text(
     """
-    WITH windowed AS (
+    WITH visible_node AS (
+        SELECT REPLACE(CAST(n.id AS text), '-', '') AS id_key
+        FROM graph_node n
+        WHERE n.tenant_id = :tenant_id
+          AND CAST(:limited_marker AS text) IS NOT NULL
+          AND (
+              n.target_id IN :visible_target_ids
+              OR (
+                  n.target_id IS NULL
+                  AND CAST(:unassigned_marker AS text) IS NOT NULL
+              )
+          )
+    ),
+    windowed AS (
         SELECT
             h.history_id    AS history_id,
             h.edge_id       AS resource_id,
@@ -3809,6 +4009,23 @@ _DIFF_EDGE_SQL = text(
             )               AS grp_key
         FROM graph_edge_history h
         WHERE h.tenant_id = :tenant_id
+          AND (
+              CAST(:limited_marker AS text) IS NULL
+              OR (
+                  REPLACE(
+                      CASE
+                          WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'from_node_id'
+                          ELSE h.snapshot->'after'->>'from_node_id'
+                      END, '-', ''
+                  ) IN (SELECT id_key FROM visible_node)
+                  AND REPLACE(
+                      CASE
+                          WHEN h.change_kind = 'removed' THEN h.snapshot->'before'->>'to_node_id'
+                          ELSE h.snapshot->'after'->>'to_node_id'
+                      END, '-', ''
+                  ) IN (SELECT id_key FROM visible_node)
+              )
+          )
           AND h.valid_from > :ts1
           AND h.valid_from <= :ts2
           AND (
@@ -3859,12 +4076,14 @@ _DIFF_EDGE_SQL = text(
     bindparam("ts1", type_=DateTime(timezone=True)),
     bindparam("ts2", type_=DateTime(timezone=True)),
     bindparam("resource_cap"),
+    bindparam("visible_target_ids", type_=SAUuid(), expanding=True),
 )
 
 
 async def query_diff(
     operator: Operator,
     *,
+    visibility: NodeVisibility,
     ts1: datetime,
     ts2: datetime,
     changed_only: bool = False,
@@ -3883,6 +4102,9 @@ async def query_diff(
     Args:
         operator: The calling operator. ``tenant_id`` lifted from the
             JWT; never sourced from caller-controllable args.
+        visibility: Which nodes the caller may see
+            (:func:`~meho_backplane.topology.visibility.read_node_visibility`).
+            The net change of a resource counts the visible rows only.
         ts1: Exclusive lower bound on ``valid_from``.
         ts2: Inclusive upper bound on ``valid_from``.
         changed_only: When ``True``, suppress ``updated`` entries
@@ -3920,6 +4142,7 @@ async def query_diff(
         # the cap and set ``truncated`` with the same outcome as an
         # unbounded fetch for the unfiltered cohort.
         "resource_cap": _DIFF_FETCH_RESOURCE_CAP,
+        **visibility.history_binds(),
     }
 
     sessionmaker = get_sessionmaker()
@@ -3934,6 +4157,7 @@ async def query_diff(
         edge_rows=edge_rows,
         changed_only=changed_only,
         kind_filter=kind_filter,
+        limited=visibility.hides_nodes,
     )
 
     return TopologyDiffResult(
@@ -3949,6 +4173,7 @@ def _fold_diff_entries(
     edge_rows: Sequence[Row[Any]],
     changed_only: bool,
     kind_filter: str | None,
+    limited: bool,
 ) -> tuple[list[TopologyDiffEntry], bool]:
     """Fold the per-side history rows into net diff entries + a cap flag.
 
@@ -3984,6 +4209,7 @@ def _fold_diff_entries(
                 source=source_label,
                 resource_id=resource_id,
                 changed_only=changed_only,
+                limited=limited,
             )
             if entry is None:
                 continue

@@ -293,6 +293,7 @@ async def load_tree_part(
     tenant_id: uuid.UUID,
     labels: Mapping[uuid.UUID, str],
     *starts: sa.Select[tuple[uuid.UUID]],
+    limited: bool = False,
 ) -> TreePart:
     """Read where some nodes are in the tree. A failed read raises.
 
@@ -300,6 +301,11 @@ async def load_tree_part(
     :func:`load_target_labels` gives. The place of a node depends on
     everything above it, because the parents may form a loop. So this reads
     the start nodes and all their parents, however many steps up.
+
+    *limited* says that a view or a read scope limits the caller. A node that
+    names a target without a label is then left out: it is on no visible target
+    (:mod:`~meho_backplane.topology.visibility`). For any other caller it is in
+    Unassigned.
     """
     contained = sa.and_(*live_edge_conditions(tenant_id), GraphEdge.kind.in_(CONTAINMENT_KINDS))
     first = sa.union(*starts).subquery()
@@ -328,6 +334,8 @@ async def load_tree_part(
     nodes: dict[uuid.UUID, _NodeRow] = {}
     containment: list[GroupedEdge] = []
     for row in rows:
+        if limited and row.target_id is not None and row.target_id not in labels:
+            continue
         nodes[row.id] = _NodeRow(row.id, row.kind, row.name, row.target_id)
         if row.edge_id is not None:
             containment.append(

@@ -17,6 +17,7 @@ from meho_backplane.mcp.registry import ToolDefinition
 from meho_backplane.operations._group_listing_operations import GROUP_OPERATIONS_LINE
 
 __all__ = [
+    "AGENT_GUIDE_OUTPUT_PROPERTY",
     "GROUP_INPUT_PROPERTY",
     "GROUP_NOTE_OUTPUT_PROPERTY",
     "GROUP_OPERATIONS_OUTPUT_PROPERTIES",
@@ -71,6 +72,55 @@ GROUP_NOTE_OUTPUT_PROPERTY: Final[dict[str, Any]] = {
     _NOTE: {
         "type": "string",
         "description": "Set when `group` matches no shown group.",
+    },
+}
+
+#: The ``agent_guide`` field of the answer
+#: (:mod:`meho_backplane.operations._connector_guides`).
+AGENT_GUIDE_OUTPUT_PROPERTY: Final[dict[str, Any]] = {
+    "agent_guide": {
+        "type": "object",
+        "description": "How-to guides of this connector; first page only, when one fits.",
+        "properties": {
+            "uri": {"type": "string", "description": "MCP resource with every `body` whole."},
+            "guides": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "when_to_use": {"type": "string"},
+                        "applies_to": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "connector": {"type": "string"},
+                                    "versions": {"type": "string"},
+                                },
+                                "required": ["connector", "versions"],
+                            },
+                        },
+                        "body": {
+                            "type": ["string", "null"],
+                            "description": "Null when too long for this answer: read `uri`.",
+                        },
+                    },
+                    "required": ["id", "title", "when_to_use", "applies_to", "body"],
+                },
+            },
+            "guides_more": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Guides left out here: read `uri`.",
+            },
+            "error": {
+                "type": "string",
+                "description": "Set when MEHO could not read the guides.",
+            },
+        },
+        "required": ["uri"],
     },
 }
 

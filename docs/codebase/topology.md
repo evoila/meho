@@ -1182,7 +1182,8 @@ neither skips nor repeats a row. Each page is a new read with its own `as_of`.
 **Who sees what.** The bound view of the targets and the read scope of a
 service login both apply. A target the caller may not see is in no number, no
 row and no link. *Unassigned* is left out when the view hides targets, or when
-the read scope has no "no target" entry.
+the read scope has no "no target" entry. A node whose target is gone counts in
+*Unassigned* for a caller without a limit, and is hidden from every other one.
 
 **Errors.** When the database cannot answer, the route says 503 and gives no
 counts. A cursor that MEHO did not make gets 422.
@@ -1221,7 +1222,8 @@ that opens everything gets each live node exactly once.
   service login both apply. A hidden target, a hidden *Unassigned* group, or a
   node inside either gets 404 (same as missing or another tenant). Edges whose
   other end is hidden are left out before counting and truncation, so hidden
-  groups never appear in `edges`, `edges_total_count`, or `other_nodes`.
+  groups never appear in `edges`, `edges_total_count`, or `other_nodes`. A node
+  whose target is gone is hidden from a caller with a limit, as in the overview.
 - **Errors:** 404 for a group or node that is not live or not visible in this
   tenant (another tenant's looks the same), 422 for wrong parameters, 503 when
   the database cannot answer or no target view is bound.
@@ -1267,8 +1269,8 @@ under more than 50 others shows the nearest 50, and `ancestors_complete` or
 `branch_complete` is false.
 
 **Who sees what.** The bound view of the targets and the read scope of a
-service login both apply. A hidden node, a node of another tenant and one that
-is not live get the same 404. A database error gives 503, never an empty list.
+service login both apply, with the rule in `topology/visibility.py`. A hidden
+node, a node of another tenant and one that is not live get the same 404. A database error gives 503, never an empty list.
 
 **No new index.** On PostgreSQL 16 with two tenants of 20,000 nodes and 30,000
 identities each, 95 of 100 searches take less than 170 ms, whatever the text
@@ -1498,7 +1500,9 @@ edges of that kind; repeat it for more, up to 20.
 - **Left out:** the same rows as in `topology/grouping.py`, plus targets
   hidden by the bound target view or a service login's read scope (and
   unassigned nodes when the view or read scope hides them). Edges never cross
-  into a hidden target, and a hidden node gives 404 as the start.
+  into a hidden target, and a hidden node gives 404 as the start. A node whose
+  target is gone is hidden from every caller with a limit. The rule is in
+  `topology/visibility.py`, the same as for the table.
 - **Fields:** only those of the models in `topology/focus.py`. `properties`
   never leave.
 - **Errors:** 404 for a node that is not live and visible to the caller in
@@ -2267,6 +2271,33 @@ Load-bearing details:
   `500 text/plain "Internal Server Error"`. A resolvable connector
   without a topology populator returns 200 with all-zero counts, the
   `no_populator_for_product` slug and the `populated_products` list.
+- **`refresh` that cannot read its target.** `refresh_failure`
+  (`topology/refresh_errors.py`) builds the answer of the REST route, the
+  console route and `meho_topology_refresh`: a status, a stable code in
+  `detail.error`, and in `detail.message` what to fix. A 4xx means a person
+  can fix it in MEHO; a 502 means the target or the secret store did not give
+  what MEHO asked for.
+
+  | Status | `detail.error` |
+  | --- | --- |
+  | 403 | `read_scope_denied`, `agent_no_grant`, `agent_grant_denied`, `policy_denied` |
+  | 409 | `ambiguous_connector` |
+  | 422 | `no_matching_connector` |
+  | 424 | `connector_unsupported`, `connector_insecure_transport`, `target_address_refused`, `ssh_host_key_unpinned`, `connector_login_required`, `target_changed`, `target_no_login`, `target_secret_not_found`, `connector_vault_forbidden`, `target_credentials_unreadable` |
+  | 502 | `connector_tls_verify_failed`, `connector_auth_failed`, `connector_http_403`, `target_name_unresolved`, `connector_unreachable`, `secret_store_error`, `connector_error` |
+
+  The refresh service adds `DISCOVERY_FAILED_NOTE` to every error that the
+  connector raises while it reads the target. An error without that note, for
+  example of MEHO's own database, stays a 500 and is not blamed on the target.
+  When MEHO cannot read its own block list during the read, the refresh raises
+  `PrincipalBlockUnavailableError`, and the app answers 503
+  `principal_block_check_unavailable`, never 403.
+  A certificate error names the host that showed the certificate: for a
+  sign-in host the answer does not advise `tls_ca_pin`.
+  The answer and the log line `topology_refresh_failed` never hold the text of
+  an error that MEHO did not write itself, because it can hold a password or a
+  URL. The log line has the class of the error and the file and line that
+  raised it. The graph stays as it was.
 - **Curated-edge writes are `tenant_admin`.** `POST /edges` and
   `DELETE /edges/{id}` sit behind `require_role(TenantRole.TENANT_ADMIN)`
   — Initiative #364 §5: annotation is a policy-layer assertion, so an
@@ -2846,8 +2877,10 @@ view that polls. `?node=<id>` (at most 100) and `?group=<target id>` or
   `last_seen` cannot answer this, because a normal read moves it too. MEHO
   does not store why a scheduled refresh failed: such a target turns `stale`.
 - **Sensor gaps:** sensors with no answer, late, skipped, paused, and
-  `not_on_map` (on no live node, so no node shows their state).
-- **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant.
+  `not_on_map` (on no live node, so no node shows their state). A caller with a
+  limit gets the sensors of the nodes it may see, and `null` for `not_on_map`.
+- **`missing_nodes`, `missing_groups`:** ids that are not live in this tenant, or
+  that the caller may not see.
   An id of another tenant looks the same as one that never existed.
 - **`structure`**, only with `?structure=true`: the structure mark of the estate
   page (below). `?cursor=` is the cursor of that page.

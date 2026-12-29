@@ -3,7 +3,7 @@
 
 """Hosted agents get the MCP working surface, or a written reason (#5852).
 
-* Every one of the 26 working-surface MCP tools is either in the hosted
+* Every one of the 27 working-surface MCP tools is either in the hosted
   catalog or in the "left out" list, and the table in
   ``docs/codebase/agent-runtime.md`` names each one with the same answer.
 * The five tools added here (``add_to_memory``, ``add_to_knowledge``,
@@ -71,6 +71,7 @@ _ADDED_TOOLS: tuple[str, ...] = (*WRITE_META_TOOL_NAMES, *DOCS_META_TOOL_NAMES)
 _LEFT_OUT: frozenset[str] = frozenset(
     {
         "ask_docs",
+        "check_operation_run",
         "meho_runbook_start",
         "meho_runbook_next",
         "meho_runbook_abort",
@@ -167,12 +168,12 @@ def _record_roles(monkeypatch: pytest.MonkeyPatch, name: str) -> list[TenantRole
 
 
 # ---------------------------------------------------------------------------
-# The 26 tools: hosted, or a written reason
+# The 27 tools: hosted, or a written reason
 # ---------------------------------------------------------------------------
 
 
 def _working_surface() -> set[str]:
-    """The 26 working-surface tools. Add-on tools are not part of it."""
+    """The 27 working-surface tools. Add-on tools are not part of it."""
     eager_import_mcp_modules()
     names = set()
     for name in registered_tool_names():
@@ -195,7 +196,7 @@ def _doc_table() -> dict[str, str]:
 
 def test_every_working_surface_tool_is_hosted_or_left_out() -> None:
     working = _working_surface()
-    assert len(working) == 26
+    assert len(working) == 27
     hosted = {name for name in working if _HOSTED_NAME.get(name, name) in META_TOOL_NAMES}
     assert working - hosted == _LEFT_OUT
 

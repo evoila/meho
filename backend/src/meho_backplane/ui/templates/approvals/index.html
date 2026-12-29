@@ -2,14 +2,13 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Approvals console page: a full-page, status-filterable decision history
-  over the same approval-request substrate the bell modal acts on.
+  Two tabs of the Approvals workspace, over the same approval requests the
+  bell modal acts on: "Pending" (``/ui/approvals``) and "History" (every
+  other ``?tab=``, with a status filter). ``history`` says which one.
 
-  Initiative #1824 (G10.8), Task #1827. Upgrades the chrome-less
-  pending-only panel into a browsable console: status tabs (Pending /
-  Approved / Rejected / Expired / All), a work_ref filter, and an offset
-  pager -- so an operator can answer "who approved that Vault write" / "why
-  was X rejected", not only "what is waiting on me".
+  Initiative #1824 (G10.8), Task #1827. A work_ref filter and an offset
+  pager on both -- so an operator can answer "who approved that Vault
+  write" / "why was X rejected", not only "what is waiting on me".
 
   Content negotiation: ``GET /ui/approvals`` returns THIS page on a normal
   navigation (no ``HX-Request``); the bell's ``hx-get`` (``HX-Request:
@@ -25,26 +24,24 @@
 -#}
 {% extends "base.html" %}
 {% from "_tenant_label.html" import tenant_label %}
+{% from "_ui_kit.html" import page_header %}
 
-{% block page_title %}Approvals &middot; MEHO Operator Console{% endblock %}
+{% block page_title %}{{ "Approval history" if history else "Pending approvals" }} &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section class="space-y-4">
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Approvals{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        Review pending agent actions and browse the decision history for
-        {% if session_tenant is not none %}tenant
-        <span class="font-mono" data-tenant>{{ tenant_label(session_tenant) }}</span>{% else %}this tenant{% endif %}.
-      </p>
-    </div>
-    {% if show_channels_link %}
-    <a class="btn btn-sm btn-ghost" href="/ui/approvals/notifications" data-chat-channels-link>Chat channels</a>
-    {% endif %}
-  </header>
+  {% set tenant_words %}{% if session_tenant is not none %}tenant <span class="font-mono" data-tenant>{{ tenant_label(session_tenant) }}</span>{% else %}this tenant{% endif %}{% endset %}
+  {% set intro %}
+    {%- if history -%}
+      Every request of {{ tenant_words }}: who decided it, when, and how the run ended.
+    {%- else -%}
+      The requests of {{ tenant_words }} that wait for a decision.
+    {%- endif -%}
+  {% endset %}
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {{ page_header("Approval history" if history else "Pending approvals", intro, maturity) }}
 
-  {# ---------- Status tabs + work_ref filter + history list ---------- #}
+  {# ---------- Filters + list ---------- #}
   {% include "approvals/_history.html" %}
 </section>
 {% endblock %}

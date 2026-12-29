@@ -18,7 +18,8 @@ dispatcher and real target rows:
   gets the answer of a name that no target has;
 * ``list_targets`` shows only the targets of the profile's connectors, and
   its ``next_cursor`` never names another target;
-* a background run is read only under the profile that started it;
+* a background run is read only under the profile that started it, and it
+  and an approval request only while the connector is on the profile's list;
 * every tool of a built-in tool list that may change something is in the
   write tool list.
 """
@@ -54,6 +55,8 @@ from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools._call_operation_async import poll_call
 from meho_backplane.operations import operation_run as run_lifecycle
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations._validate import compute_params_hash
+from meho_backplane.operations.approval_queue import create_pending_request
 from meho_backplane.operations.ingest import parse_openapi, register_ingested_operations
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.settings import get_settings
@@ -567,7 +570,9 @@ async def test_list_targets_without_a_connector_list_keeps_the_row_cursor(
 # ---------------------------------------------------------------------------
 
 
-async def _run(tenant_id: uuid.UUID, profile: str | None) -> uuid.UUID:
+async def _run(
+    tenant_id: uuid.UUID, profile: str | None, *, connector_id: str = _CONNECTOR_ID
+) -> uuid.UUID:
     async with get_sessionmaker()() as session, session.begin():
         session.add(Tenant(id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", name="t"))
         await session.flush()
@@ -576,7 +581,7 @@ async def _run(tenant_id: uuid.UUID, profile: str | None) -> uuid.UUID:
             tenant_id=tenant_id,
             identity_sub="op-profile-target",
             origin=OperationRunOrigin.DIRECT,
-            connector_id=_CONNECTOR_ID,
+            connector_id=connector_id,
             op_id=_INGESTED_OP,
             mcp_profile=result_profile_scope(profile),
         )
@@ -584,8 +589,7 @@ async def _run(tenant_id: uuid.UUID, profile: str | None) -> uuid.UUID:
 
 
 async def _poll(operator: Operator, run_id: uuid.UUID) -> dict[str, Any]:
-    arguments = {"connector_id": _CONNECTOR_ID, "op_id": _INGESTED_OP}
-    return await poll_call(operator, arguments, str(run_id))
+    return await poll_call(operator, str(run_id))
 
 
 @pytest.mark.parametrize(
@@ -615,6 +619,52 @@ async def test_a_run_is_read_only_under_the_profile_that_started_it(
     with pytest.raises(McpInvalidParamsError) as caught:
         await _poll(operator, run_id)
     assert caught.value.data["reason"] == "unknown_run"
+
+
+@pytest.mark.asyncio
+async def test_a_run_on_a_connector_that_left_the_profile_list_is_unknown() -> None:
+    """The profile's list can get shorter after the run started: the list of now counts."""
+    tenant_id = uuid.uuid4()
+    run_id = await _run(tenant_id, "fence-only", connector_id="outside-rest-1.0")
+
+    with pytest.raises(McpInvalidParamsError) as caught:
+        await _poll(_operator(tenant_id, "fence-only"), run_id)
+    assert caught.value.data["reason"] == "unknown_run"
+    assert "outside-rest" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("connector_id", "reason"),
+    [
+        (_CONNECTOR_ID, "run_id_is_approval_request"),
+        ("outside-rest-1.0", "unknown_run"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_approval_request_id_names_the_request_only_while_its_connector_is_on_the_list(
+    connector_id: str, reason: str
+) -> None:
+    """The pointer to the caller's own request follows the same list as a run."""
+    tenant_id = uuid.uuid4()
+    operator = _operator(tenant_id, "fence-only")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", name="t"))
+        await session.flush()
+        request = await create_pending_request(
+            session,
+            operator=operator,
+            connector_id=connector_id,
+            op_id=_INGESTED_OP,
+            target=None,
+            params={},
+            params_hash=compute_params_hash({}),
+        )
+        request_id = request.id
+
+    with pytest.raises(McpInvalidParamsError) as caught:
+        await _poll(operator, request_id)
+    assert caught.value.data["reason"] == reason
+    assert "outside-rest" not in str(caught.value)
 
 
 # ---------------------------------------------------------------------------

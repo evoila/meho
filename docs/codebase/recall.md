@@ -73,7 +73,7 @@ When the block is added:
 - Only when the call names a target that resolves. No target, or an
   unknown target, gives no block.
 - Not on a `rate_limited` answer, and not on a check of a background
-  call (`run_id`). A call started with `async: true` gets the block on
+  call (`check_operation_run`). A call started with `async: true` gets the block on
   its first answer, the `pending` one, so the agent sees it before the
   long operation ends.
 - A `call_operation` answer keeps its wire limit

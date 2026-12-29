@@ -42,6 +42,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
@@ -58,11 +59,12 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.settings import get_settings
-from meho_backplane.topology.query import (
-    _DIFF_FETCH_RESOURCE_CAP,
-    _DIFF_NODE_SQL,
-    query_diff,
-)
+from meho_backplane.topology import query
+from meho_backplane.topology.query import _DIFF_FETCH_RESOURCE_CAP, _DIFF_NODE_SQL
+from meho_backplane.topology.visibility import EVERY_NODE
+
+#: The tests here ask for the whole tenant. Who sees what is in test_ui_topology_read_scope.py.
+query_diff = partial(query.query_diff, visibility=EVERY_NODE)
 
 
 @pytest.fixture(autouse=True)
@@ -670,6 +672,7 @@ async def test_diff_sql_bounds_fetch_at_resource_cap(session: AsyncSession) -> N
             "ts1": base,
             "ts2": base + timedelta(seconds=seeded + 10),
             "resource_cap": _DIFF_FETCH_RESOURCE_CAP,
+            **EVERY_NODE.history_binds(),
         },
     )
     rows = result.fetchall()

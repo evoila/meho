@@ -28,6 +28,7 @@ the token and pick up the right :class:`TenantRole`.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -507,7 +508,7 @@ def test_list_card_carries_view_link_and_visible_identity_for_operator() -> None
     assert response.status_code == 200
     body = response.text
     # Visible identity link on the name heading (never the hover-only style).
-    assert 'class="link link-primary font-mono font-semibold break-all"' in body
+    assert 'class="link link-primary min-w-0 font-mono font-semibold wrap-anywhere"' in body
     assert "link link-hover" not in body
     # A View link in card-actions to the detail page -- rendered for the
     # operator despite the toggle being hidden (no write privileges).
@@ -548,11 +549,8 @@ def test_detail_renders_full_definition() -> None:
     # is `YYYY-MM-DD HH:MM UTC`. A bare `+00:00<` would mean the raw
     # isoformat is still the element's text.
     assert "<time datetime=" in body
-    assert "UTC</time>" in body
+    assert re.search(r">\d{4}-\d\d-\d\d <span[^>]*>\d\d:\d\d UTC</span></time>", body)
     assert "+00:00<" not in body
-    # The existing hooks keep carrying the full ISO instant.
-    assert "data-created-at=" in body
-    assert "data-updated-at=" in body
 
 
 def test_detail_missing_agent_returns_404() -> None:

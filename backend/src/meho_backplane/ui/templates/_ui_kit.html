@@ -40,15 +40,16 @@
 {%- endmacro %}
 
 {#- An id, cut to `keep` characters, with a button that copies the whole
-    of it (static/src/app/ui-kit.js). `keep=none` shows all that fits.
+    of it (static/src/app/ui-kit.js). `keep=none` shows all that fits,
+    and with `wrap=true` all of it, on more lines.
     `name` says what the id is: screen readers hear "Copy request id".
     Never pass a secret: the whole value is in the page. -#}
-{% macro copy_id(id, name="id", keep=12) -%}
+{% macro copy_id(id, name="id", keep=12, wrap=false) -%}
 {%- set _full = id | copyable -%}
 {%- if _full -%}
 <span class="inline-flex max-w-full flex-wrap items-center gap-x-1 align-middle" data-meho-copy-root>
   <span class="inline-flex min-w-0 max-w-full items-center gap-1">
-    <code class="min-w-0 truncate pr-0.5 font-mono text-xs selection:bg-primary/15!" title="{{ _full | visible_marks }}" data-meho-copy-text>{{ (_full if keep is none else _full | short_id(keep)) | visible_marks }}</code>
+    <code class="min-w-0 {{ "wrap-anywhere" if wrap else "truncate" }} pr-0.5 font-mono text-xs selection:bg-primary/15!" title="{{ _full | visible_marks }}" data-meho-copy-text>{{ (_full if keep is none else _full | short_id(keep)) | visible_marks }}</code>
     <button type="button" class="group btn btn-ghost btn-square btn-xs shrink-0" title="Copy {{ name }}" aria-label="Copy {{ name }}" data-meho-copy="{{ _full }}">
       {{ icon("copy", class="size-3.5 group-data-[copy-state=copied]:hidden") }}
       {{ icon("check", class="hidden size-3.5 text-success group-data-[copy-state=copied]:block") }}

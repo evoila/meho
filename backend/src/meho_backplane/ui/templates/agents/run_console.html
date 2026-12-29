@@ -3,8 +3,8 @@
   Copyright (c) 2026 evoila Group
 
   Full-page render of the Agent run console (Initiative #1824 Task
-  #1829). Extends ``base.html``. Invoke one agent and watch it reason
-  live: the run form (prompt + optional work_ref + Run button) posts to
+  #1829). A page of the agent (``_agent_page.html``), under its Runs tab.
+  Invoke one agent and watch it reason live: the run form (prompt + optional work_ref + Run button) posts to
   the CSRF-gated ``POST /ui/agents/{name}/run``, which authorises the run
   and swaps in the transcript fragment whose ``EventSource`` subscribes
   to the cookie-authed SSE bridge.
@@ -22,7 +22,7 @@
   does not cancel the run. The operator run-cancel backend (T8 #1828)
   and its Stop button (T9 #1833) are separate Tasks.
 -#}
-{% extends "base.html" %}
+{% extends "agents/_agent_page.html" %}
 
 {% block page_title %}Run {{ agent_name }} &middot; MEHO Operator Console{% endblock %}
 
@@ -30,11 +30,6 @@
   <script src="/ui/static/src/app/agent-run-console.js" defer></script>
 {% endblock %}
 
-{% block content %}
-<section
-  class="space-y-4"
-  hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
->
+{% block agent_tab_body %}
   {% include "agents/_run_console_body.html" %}
-</section>
 {% endblock %}

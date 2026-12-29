@@ -23,7 +23,7 @@ import uuid
 from datetime import UTC, datetime
 
 from meho_backplane.agents.schemas import AgentDefinitionRead
-from meho_backplane.ui.routes.agents.views import _card_context, _detail_context
+from meho_backplane.ui.routes.agents.views import _card_context, agent_context
 
 _NAIVE = datetime(2026, 6, 18, 9, 30, 12, 483920)
 _AWARE = datetime(2026, 6, 18, 9, 30, 12, 483920, tzinfo=UTC)
@@ -49,7 +49,7 @@ def _read(*, created_at: datetime, updated_at: datetime) -> AgentDefinitionRead:
 
 def test_detail_context_coerces_naive_timestamps_to_utc() -> None:
     """Naive SQLite round-trip values reach the template tz-aware."""
-    context = _detail_context(_read(created_at=_NAIVE, updated_at=_NAIVE), can_write=False)
+    context = agent_context(_read(created_at=_NAIVE, updated_at=_NAIVE), can_write=False)
     created = context["created_at"]
     updated = context["updated_at"]
     assert isinstance(created, datetime) and isinstance(updated, datetime)
@@ -61,7 +61,7 @@ def test_detail_context_coerces_naive_timestamps_to_utc() -> None:
 
 def test_detail_context_passes_aware_timestamps_through() -> None:
     """An already-aware value (the PostgreSQL path) is unchanged."""
-    context = _detail_context(_read(created_at=_AWARE, updated_at=_AWARE), can_write=False)
+    context = agent_context(_read(created_at=_AWARE, updated_at=_AWARE), can_write=False)
     assert context["created_at"] == _AWARE
     assert context["updated_at"] == _AWARE
 

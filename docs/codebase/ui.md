@@ -1271,7 +1271,7 @@ bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
 | Systems | Targets, Topology, Connectors, Runners |
 | Operations | Operations |
 | Automation | Health & Sensors, Runbooks, Schedules & Triggers |
-| Agents | Agents |
+| Agents | Agents, Runs, Principals, Agent grants (Admin only) |
 | Knowledge | Knowledge Base, Docs Corpus, Memory, Conventions, Retrieval |
 | Settings | Policy, Roles, Blocked people, Keycloak, Vault, Pairing, Settings file |
 
@@ -4585,14 +4585,33 @@ T2 #1829, run history T3 #1830, principals T4 #1831, grants T5 #1832).
   read-only `system_prompt` in a monospace block, and `toolset` /
   `output_schema` as collapsible pretty-printed JSON. A non-existent /
   cross-tenant name → 404 (the service returns `None` for both — the
-  existence-leak collapse the REST surface holds). A "Recent runs →" link
-  in the breadcrumb row points at the runs list, and a Run button opens
-  the run console at `/ui/agents/{name}/run` (see
-  [`ui-agent-run-console.md`](ui-agent-run-console.md)).
+  existence-leak collapse the REST surface holds). This is the Overview
+  tab of the agent, see "The tabs of one agent" below.
 - `POST/GET /ui/agents/create`, `GET /ui/agents/{name}/edit` +
   `PATCH /ui/agents/{name}` (edit),
   `POST /ui/agents/{name}/toggle` (enable/disable), `GET/POST
   /ui/agents/{name}/delete` — the write surface, **tenant_admin only**.
+
+### The tabs of one agent
+
+Every page of one agent extends `agents/_agent_page.html`: the same name,
+state, buttons and tabs. Each tab has its own address, so a link opens it.
+An unknown name and an agent of another tenant both answer 404.
+
+| Tab | Address | Who | Shows |
+|---|---|---|---|
+| Overview | `/ui/agents/{name}` | Operator | login, budget, system prompt, tools, output schema |
+| Runs | `/ui/agents/{name}/runs` | Operator | the runs of this agent, 50 on a page |
+| Identity | `/ui/agents/{name}/identity` | Operator | the login: active, revoked or not registered; its owner; other agents with the same login |
+| Grants | `/ui/agents/{name}/grants` | Admin | what the login may do now; `?include_expired=true` adds the ended grants |
+
+The run console (`/ui/agents/{name}/run`, see
+[`ui-agent-run-console.md`](ui-agent-run-console.md)) is a page under Runs.
+
+"New grant" and "Elevate" on the Grants tab send `?agent={name}`. The form
+then has the login filled in and locked, and a saved grant leads back to the
+tab. The server reads the name of the agent again; it never follows an address
+from the form.
 
 ### RBAC posture
 
@@ -4649,6 +4668,8 @@ surfacing is the accepted shape per the #1825 issue body.
 * `backend/src/meho_backplane/ui/routes/agents/views.py` — read renders
   (list + detail) + the row projections (system-prompt summary, tool
   count, pretty-printed JSON).
+* `backend/src/meho_backplane/ui/routes/agents/agent_tabs.py` — the Runs,
+  Identity and Grants tabs.
 * `backend/src/meho_backplane/ui/routes/agents/forms.py` — write renders
   (create / edit / delete modal) + submit handlers (create / edit /
   toggle / delete), with the inline error mapping.
@@ -4660,7 +4681,8 @@ surfacing is the accepted shape per the #1825 issue body.
   console (`run.py`, `run_token.py`, `run_console.html` and its partials)
   is described in [`ui-agent-run-console.md`](ui-agent-run-console.md).
 * `backend/src/meho_backplane/ui/templates/agents/index.html`,
-  `_cards.html`, `detail.html`, `_detail_body.html`,
+  `_cards.html`, `_agent_page.html`, `detail.html`, `_detail_body.html`,
+  `tab_runs.html`, `tab_identity.html`, `tab_grants.html`,
   `_agent_form_fields.html`, `_create_modal.html`, `_edit_modal.html`,
   `_delete_modal.html` — the surface templates.
 * Nav + dashboard wiring: the `('agents', '/ui/agents', 'bot', 'Agents')`
@@ -4682,24 +4704,25 @@ read-only console face of the agent run-history read path
 (`api/v1/agent_runs.py` — `GET /api/v1/agents/runs` +
 `GET /api/v1/agents/runs/{handle}`): before this Task an operator could
 see run history / poll a run's durable status only from the CLI / REST.
-Hung off the `/ui/agents` scaffold (#1825) as a **Runs sub-tab** rather
-than a new sidebar entry (`active_surface` stays `agents`); a
-Definitions/Runs tab strip on the agents list and the runs list switches
-between the two agents surfaces, and the agent detail page carries a
-"Recent runs →" link.
+It is the **Runs** tab of the Agents workspace (`active_surface` is
+`agent-runs`). The Runs tab of one agent shows the same table without the
+Agent column.
 
 `meho_backplane.ui.routes.agents.runs` ships:
 
 - `GET /ui/agents/runs` — the cross-agent run list, newest-first. One
   handler serves both shapes (branch on `HX-Request`): the full
   `agents/runs/list.html` page on a browser nav, the
-  `agents/runs/_table_rows.html` `<tbody>` fragment on a filter swap.
-  Filters: `status` (the runtime `AgentRunStatus` `StrEnum` used directly
-  as the `Query` type — an out-of-enum value 422s) + `work_ref` (whole
-  ticket id). Both ride `hx-push-url` so the filtered view is bookmarkable.
+  `agents/runs/_runs_table.html` fragment on a filter swap.
+  Filters: `agent` (the whole name, with a search field), `status` (the
+  runtime `AgentRunStatus` `StrEnum` used directly as the `Query` type — an
+  out-of-enum value 422s) + `work_ref` (whole ticket id). All ride
+  `hx-push-url` so the filtered view is bookmarkable.
+  A page has 50 runs, with links to the newer and the older ones (`offset`,
+  at most 10000; past that the page says that older runs exist).
   Columns: run-id prefix, status pill, agent name, trigger provenance,
-  model + provider + tier, turns, work_ref chip, relative created,
-  duration.
+  model + provider + tier, work_ref chip, relative created, duration with
+  the turns.
   An `awaiting_approval` row deep-links to `/ui/approvals` (T7).
 - `GET /ui/agents/runs/{handle}` — the per-run detail. The status panel
   (`agents/runs/_status_panel.html`) **polls after the fact** (not the
@@ -4737,14 +4760,15 @@ Each run row carries `agent_definition_id` and the definition's
 `agent_name` (`AgentRunSummary` in `agent/invocation.py`). The name is
 empty for an ad-hoc run or a deleted definition. The runs list shows it
 in an Agent column, and the run detail shows it as a badge. The console
-list filters only by `status` and `work_ref`; the REST list
-(`GET /api/v1/agents/runs`) also takes `agent_name`. The agent detail
-page's "Recent runs →" link opens the list with no filter.
+list filters by it with `agent`, the REST list (`GET /api/v1/agents/runs`)
+with `agent_name`.
 
 ### Files
 
 * `backend/src/meho_backplane/ui/routes/agents/runs/list_view.py` — the
-  list handler (full page + `<tbody>` fragment).
+  list handler (full page + table fragment).
+* `backend/src/meho_backplane/ui/routes/agents/runs/pages.py` — reads one
+  page of runs, for the list and for the Runs tab of an agent.
 * `backend/src/meho_backplane/ui/routes/agents/runs/detail.py` — the
   detail handler (full page + self-polling status-panel fragment).
 * `backend/src/meho_backplane/ui/routes/agents/runs/views.py` — the
@@ -4753,7 +4777,7 @@ page's "Recent runs →" link opens the list with no filter.
 * `backend/src/meho_backplane/ui/routes/agents/runs/operator.py` — the
   read-path `Operator` lift + the re-exported role probe.
 * `backend/src/meho_backplane/ui/templates/agents/runs/list.html`,
-  `_table_rows.html`, `detail.html`, `_status_panel.html`.
+  `_runs_table.html`, `_table_rows.html`, `detail.html`, `_status_panel.html`.
 
 The `build_runs_router()` aggregate is included in `ui/routes/__init__`'s
 `build_router()` **before** `build_agents_router()` so the literal
@@ -4781,7 +4805,8 @@ same first-match discipline `/ui/agents/create` follows).
   `agents/principals/index.html` page on a browser nav, the
   `agents/principals/_table.html` fragment on the `include_revoked` toggle
   swap. One row per principal: name, `keycloak_client_id`, a revoked /
-  active pill, `owner_sub`, `created_by_sub`, `created_at`. The internal
+  active pill, the agents that act as it, the owner, when and by whom it was
+  registered. The internal
   `keycloak_internal_id` is never surfaced. The `include_revoked` toggle
   flips the service query so revoked rows join the inventory for audit.
 - `GET/POST /ui/agents/principals/register` — register a new principal
@@ -4839,9 +4864,9 @@ CLI use); `POST` is CSRF-double-submit-gated by the chassis
   the `/ui/agents/{name}` read route.
 * `backend/src/meho_backplane/ui/templates/agents/principals/index.html`,
   `_table.html`, `_register_modal.html`, `_revoke_modal.html` — the
-  surface templates. The principals surface keeps `active_surface="agents"`
-  (it is a sub-surface; the sidebar highlights Agents) and is reached via a
-  "Principals" link on the agents list header.
+  surface templates. The surface is the **Principals** tab of the Agents
+  workspace (`active_surface="agent-principals"`). The owner of a new
+  principal is searched by name (`picker("people", writes="id")`).
 
 ## Agent grants surface (G10.8-T5 #1832)
 
@@ -4864,15 +4889,16 @@ carries `require_role(TenantRole.TENANT_ADMIN)`. The gate is
 which reuses the shared operator lift the agents console ships
 (`ui/routes/agents/operator.py::_lift_operator`) and wires it onto the read
 paths too; a non-admin caller gets a 403 the page cannot bypass. The
-agents list links to `/ui/agents/grants` only for admins (a non-admin would
-403 the route).
+**Agent grants** tab of the workspace and the **Grants** tab of an agent
+show only for admins.
 
 ### Routes
 
 `meho_backplane.ui.routes.agents.grants` ships:
 
 - `GET /ui/agents/grants` — the per-tenant grants table (or the HTMX
-  `_rows.html` tbody fragment on a filter swap). Filters: `principal_sub`
+  `_table.html` fragment on a filter swap: the count, the notice that
+  more grants exist, and the table). Filters: `principal_sub`
   (exact match) + `include_expired` (off by default, so expired elevations
   are hidden). The verdict renders as a colour-coded badge whose colour AND
   label both derive from the same verdict string
@@ -4904,9 +4930,8 @@ every non-safe method under `/ui/`; each modal re-mints + re-sets the
 writes call `AgentGrantService` in-process so the UI and REST surfaces share
 one validation + persist code path.
 
-The `principal_sub` field is free-text for now (the picker over registered
-principals is T4 #1831; until it lands a free-text field is the accepted
-shape — the same precedent #1825 set for `identity_ref`). The grant service
+The `principal_sub` field searches the registered principals
+(`picker("principals")`) and still takes typed text. The grant service
 does not validate `principal_sub` against registered principals, so a grant
 may be issued ahead of a principal's first login — the UI mirrors that
 backend contract.
@@ -4931,7 +4956,7 @@ route for the same reason.
   field for inline surfacing.
 * `.../grants/operator.py` — the all-paths `tenant_admin` gate.
 * `backend/src/meho_backplane/ui/templates/agents/grants/index.html`,
-  `_rows.html`, `detail.html`, `_detail_body.html`,
+  `_table.html`, `detail.html`, `_detail_body.html`,
   `_grant_form_fields.html`, `_create_modal.html`, `_elevate_modal.html`,
   `_revoke_modal.html` — the surface templates.
 

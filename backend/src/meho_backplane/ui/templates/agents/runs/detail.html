@@ -18,7 +18,7 @@
   without a final event shows "unfinished" and its last saved event.
 -#}
 
-{% from "_components.html" import badge %}
+{% from "_ui_kit.html" import copy_id, timestamp %}
 {% extends "base.html" %}
 
 {% block page_title %}Agent run &middot; MEHO Operator Console{% endblock %}
@@ -26,24 +26,21 @@
 {% block content %}
 <section class="space-y-5">
   <header class="space-y-1">
-    {# Full breadcrumb back through the runs list to the agents console, so
-       the operator has a one-click return to ``/ui/agents`` (not only to
-       the runs list) matching the other agents sub-views (#2347). #}
     <nav class="text-sm text-muted" aria-label="Breadcrumb">
-      <a href="/ui/agents" class="link link-hover">Agents</a>
-      <span aria-hidden="true">/</span>
-      <a href="/ui/agents/runs" class="link link-hover">Runs</a>
-      <span aria-hidden="true">/</span>
-      <span class="font-mono">{{ run.run_id }}</span>
-    </nav>
-    <h1 class="text-xl font-semibold flex items-center gap-3">
-      <span>Run</span>
-      <span class="font-mono text-sm text-muted">{{ run.run_id }}</span>
       {% if run.agent_name %}
-        {# The producing agent's back-link (#2472); absent for an ad-hoc run
-           or a definition deleted after the run. #}
-        {{ badge(run.agent_name, variant="outline") }}
+        <a href="/ui/agents" class="link link-hover">Agents</a>
+        <span aria-hidden="true">/</span>
+        <a href="/ui/agents/{{ run.agent_name | urlencode }}" class="link link-hover font-mono wrap-anywhere">{{ run.agent_name }}</a>
+        <span aria-hidden="true">/</span>
+        <a href="/ui/agents/{{ run.agent_name | urlencode }}/runs" class="link link-hover">Runs</a>
+      {% else %}
+        {# An ad-hoc run, or the definition was deleted after the run (#2472). #}
+        <a href="/ui/agents/runs" class="link link-hover">Runs</a>
       {% endif %}
+    </nav>
+    <h1 class="flex flex-wrap items-center gap-x-3 text-2xl font-semibold">
+      <span>Agent run</span>
+      {{ copy_id(run.run_id, name="run id", keep=none) }}
     </h1>
   </header>
 
@@ -87,7 +84,7 @@
             <div class="flex items-center gap-2">
               <span class="font-mono text-subtle">#{{ event.seq }}</span>
               <span class="badge badge-xs badge-outline" data-role="event-kind">{{ event.kind }}</span>
-              <span class="text-subtle">{{ event.at }}</span>
+              <span class="text-subtle">{{ timestamp(event.at) }}</span>
             </div>
             {% if event.withheld %}
               <p class="mt-1 text-muted">Only the person who started this run can read this event.</p>

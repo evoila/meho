@@ -65,7 +65,11 @@ from meho_backplane.ui.csrf import (
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
+    "LIST_LIMIT",
     "NAME_MAX_LENGTH",
+    "agent_context",
+    "fetch_agent_or_404",
+    "is_agent_name",
     "is_htmx_request",
     "render_detail",
     "render_index",
@@ -85,10 +89,7 @@ NAME_MAX_LENGTH: Final[int] = 128
 #: reaching the service, matching the memory surface's slug posture.
 _NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_\-\.]+$")
 
-#: Maximum number of agent definitions pulled per list fetch. Agent
-#: corpora per tenant are small (a handful of named agents); the
-#: service default cap (100) is plenty, but pin it here so the list
-#: render and the service call agree.
+#: The most agents the list shows. With more, the page says so.
 LIST_LIMIT: Final[int] = 200
 
 
@@ -101,6 +102,19 @@ def is_htmx_request(request: Request) -> bool:
     return request.headers.get("hx-request", "").lower() == "true"
 
 
+def is_agent_name(name: str) -> bool:
+    """Whether *name* can be the name of an agent, so it is safe in an address.
+
+    "." and ".." are not: a browser reads them as steps in the path, so
+    ``/ui/agents/../grants`` would open another page.
+    """
+    return (
+        name not in (".", "..")
+        and len(name) <= NAME_MAX_LENGTH
+        and _NAME_RE.fullmatch(name) is not None
+    )
+
+
 def validate_name(name: str) -> None:
     """Translate a malformed agent name into 404 at the path-param stage.
 
@@ -109,7 +123,7 @@ def validate_name(name: str) -> None:
     posture: a malformed name surfaces as 404 (info-leak avoidance), not
     422, on the read path.
     """
-    if len(name) > NAME_MAX_LENGTH or not _NAME_RE.fullmatch(name):
+    if not is_agent_name(name):
         raise HTTPException(status_code=404, detail="agent_not_found")
 
 
@@ -164,7 +178,7 @@ def _card_context(agent: AgentDefinitionRead) -> dict[str, object]:
     }
 
 
-def _detail_context(agent: AgentDefinitionRead, *, can_write: bool) -> dict[str, object]:
+def agent_context(agent: AgentDefinitionRead, *, can_write: bool) -> dict[str, object]:
     """Project an :class:`AgentDefinitionRead` into the detail-template shape."""
     return {
         "name": agent.name,
@@ -225,13 +239,16 @@ async def render_index(
     ``meho_csrf`` cookie is set on the full-page render only (#1754).
     """
     service = AgentDefinitionService()
-    agents = await service.list_(session_ctx.tenant_id, limit=LIST_LIMIT)
+    agents = await service.list_(session_ctx.tenant_id, limit=LIST_LIMIT + 1)
+    more = len(agents) > LIST_LIMIT
+    agents = agents[:LIST_LIMIT]
     is_htmx = is_htmx_request(request)
     csrf_token, set_csrf = _resolve_list_csrf(request, str(session_ctx.session_id), is_htmx=is_htmx)
     context: dict[str, object] = {
         **_common_context(session_ctx, csrf_token),
         "agents": [_card_context(agent) for agent in agents],
         "agent_count": len(agents),
+        "more_agents": more,
         "can_write": is_tenant_admin,
     }
     template_name = "agents/_cards.html" if is_htmx else "agents/index.html"
@@ -241,7 +258,7 @@ async def render_index(
     return response
 
 
-async def _fetch_agent_or_404(
+async def fetch_agent_or_404(
     session_ctx: UISessionContext,
     name: str,
 ) -> AgentDefinitionRead:
@@ -275,11 +292,12 @@ async def render_detail(
     render only when ``can_write`` (tenant_admin); the write routes
     re-check server-side.
     """
-    agent = await _fetch_agent_or_404(session_ctx, name)
+    agent = await fetch_agent_or_404(session_ctx, name)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         **_common_context(session_ctx, csrf_token),
-        "agent": _detail_context(agent, can_write=is_tenant_admin),
+        "agent": agent_context(agent, can_write=is_tenant_admin),
+        "agent_tab": "overview",
     }
     template_name = "agents/_detail_body.html" if is_htmx_request(request) else "agents/detail.html"
     response = get_templates().TemplateResponse(request, template_name, context)

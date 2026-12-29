@@ -71,6 +71,7 @@ from meho_backplane.ui.routes.agents.grants.views import (
     render_detail,
     render_index,
 )
+from meho_backplane.ui.routes.agents.views import NAME_MAX_LENGTH
 
 __all__ = ["build_agent_grants_router"]
 
@@ -82,6 +83,9 @@ _require_session_dep = Depends(require_ui_session)
 _require_admin_dep = Depends(resolve_grants_admin_or_403)
 #: Create and elevate also need a person.
 _require_human_admin_dep = Depends(resolve_grants_human_admin_or_403)
+#: The agent whose Grants tab opened the form; empty for the list of all grants.
+_agent_query = Query(default="", max_length=NAME_MAX_LENGTH)
+_agent_form = Form(default="", max_length=NAME_MAX_LENGTH)
 
 #: Filter-field length cap so the ``principal_sub`` query filter cannot
 #: be used to push an unbounded string through the form-body parse.
@@ -107,12 +111,13 @@ async def _list_handler(
 
 async def _create_modal_handler(
     request: Request,
+    agent: str = _agent_query,
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
     """``GET /ui/agents/grants/create`` -- HTMX-loaded create modal fragment."""
     del operator  # gate only; render needs no operator-specific context.
-    return await render_create_modal(request, session_ctx)
+    return await render_create_modal(request, session_ctx, agent=agent)
 
 
 async def _create_submit_handler(
@@ -126,6 +131,7 @@ async def _create_submit_handler(
     target_scope: str | None = Form(default=None, max_length=TARGET_SCOPE_MAX),
     verdict: str = Form(default=""),
     expires_at: str | None = Form(default=None, max_length=EXPIRES_AT_MAX),
+    agent: str = _agent_form,
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_human_admin_dep,
 ) -> HTMLResponse:
@@ -139,17 +145,19 @@ async def _create_submit_handler(
         target_scope=target_scope,
         verdict=verdict,
         expires_at=expires_at,
+        agent=agent,
     )
 
 
 async def _elevate_modal_handler(
     request: Request,
+    agent: str = _agent_query,
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
     """``GET /ui/agents/grants/elevate`` -- HTMX-loaded elevate modal fragment."""
     del operator  # gate only.
-    return await render_elevate_modal(request, session_ctx)
+    return await render_elevate_modal(request, session_ctx, agent=agent)
 
 
 async def _elevate_submit_handler(
@@ -159,6 +167,7 @@ async def _elevate_submit_handler(
     target_scope: str | None = Form(default=None, max_length=TARGET_SCOPE_MAX),
     verdict: str = Form(default=""),
     expires_at: str | None = Form(default=None, max_length=EXPIRES_AT_MAX),
+    agent: str = _agent_form,
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_human_admin_dep,
 ) -> HTMLResponse:
@@ -172,6 +181,7 @@ async def _elevate_submit_handler(
         target_scope=target_scope,
         verdict=verdict,
         expires_at=expires_at,
+        agent=agent,
     )
 
 
@@ -190,23 +200,25 @@ async def _detail_handler(
 async def _revoke_modal_handler(
     request: Request,
     grant_id: str,
+    agent: str = _agent_query,
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
     """``GET /ui/agents/grants/{grant_id}/revoke`` -- revoke-confirm modal."""
     del operator  # gate only.
     parsed = parse_grant_id_or_404(grant_id)
-    return await render_revoke_modal(request, session_ctx, grant_id=parsed)
+    return await render_revoke_modal(request, session_ctx, grant_id=parsed, agent=agent)
 
 
 async def _revoke_submit_handler(
     grant_id: str,
+    agent: str = _agent_form,
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
     """``POST /ui/agents/grants/{grant_id}/revoke`` -- revoke one grant."""
     parsed = parse_grant_id_or_404(grant_id)
-    return await submit_revoke(session_ctx, operator, grant_id=parsed)
+    return await submit_revoke(session_ctx, operator, grant_id=parsed, agent=agent)
 
 
 def _register_static_prefix_routes(router: APIRouter) -> None:

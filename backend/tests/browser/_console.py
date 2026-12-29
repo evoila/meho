@@ -88,16 +88,20 @@ class Console:
 
 @contextmanager
 def open_console(
-    browser: Browser, base_url: str, session_id: object, theme: str = "system-light"
+    browser: Browser,
+    base_url: str,
+    session_id: object,
+    theme: str = "system-light",
+    time_zone: str = "UTC",
 ) -> Iterator[Console]:
-    """Open a fresh browser window, signed in with *session_id*, in *theme*."""
+    """Open a fresh browser window, signed in with *session_id*, in *theme* and *time_zone*."""
     choice, _, computer = THEMES[theme]
     context = browser.new_context(
         viewport={"width": 1440, "height": 1400},
         color_scheme=computer,
         reduced_motion="reduce",
         locale="en-US",
-        timezone_id="UTC",
+        timezone_id=time_zone,
         service_workers="block",
     )
     try:

@@ -22,6 +22,7 @@
 -#}
 
 {% from "_components.html" import badge %}
+{% from "_ui_kit.html" import copy_id %}
 {% extends "base.html" %}
 
 {% block page_title %}Scheduled trigger &middot; MEHO Operator Console{% endblock %}
@@ -35,12 +36,13 @@
 
   <header class="flex flex-wrap items-center justify-between gap-4">
     <div class="space-y-1">
-      <a href="/ui/scheduler" class="link link-hover text-sm text-muted">&larr; Scheduler</a>
-      <h1 class="text-xl font-semibold flex items-center gap-3">
+      <a href="/ui/scheduler" class="link link-hover text-sm text-muted">&larr; Schedules &amp; Triggers</a>
+      <h1 class="flex flex-wrap items-center gap-3 text-xl font-semibold">
+        <span class="min-w-0 wrap-anywhere">{{ trigger.schedule_words }}</span>
         {{ badge(trigger.kind, variant="quiet", size="md") }}
         <span class="badge {{ trigger.status_badge }}">{{ trigger.status }}</span>
-        <span class="font-mono text-sm text-muted">{{ trigger.id }}</span>
       </h1>
+      {{ copy_id(trigger.id, name="trigger id", keep=none) }}
     </div>
     {% if can_cancel %}
       <button
@@ -65,7 +67,7 @@
     <div class="card bg-base-100 border-base-300 border shadow-sm">
       <div class="card-body">
         <h2 class="card-title text-base">Schedule</h2>
-        <dl class="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
+        <dl class="grid grid-cols-[10rem_minmax(0,1fr)] gap-y-2 text-sm">
           <dt class="text-subtle">Kind</dt>
           <dd>{{ trigger.kind }}</dd>
 
@@ -126,7 +128,7 @@
     <div class="card bg-base-100 border-base-300 border shadow-sm">
       <div class="card-body">
         <h2 class="card-title text-base">Governance</h2>
-        <dl class="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
+        <dl class="grid grid-cols-[10rem_minmax(0,1fr)] gap-y-2 text-sm">
           <dt class="text-subtle">Agent</dt>
           <dd>
             {% if trigger.agent_name %}

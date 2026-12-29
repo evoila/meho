@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 from meho_backplane.db.models import (
     ScheduledTriggerInFlightPolicy,
@@ -22,7 +21,6 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 from meho_backplane.ui.routes.scheduler.views import (
-    build_agent_name_map,
     project_trigger_to_view,
     status_badge_class,
 )
@@ -78,18 +76,19 @@ def test_status_badge_mapping() -> None:
 
 
 def test_project_cron_trigger_summary() -> None:
-    """A cron trigger projects its raw expression as the schedule summary."""
+    """A cron trigger says its schedule in words, and keeps its expression."""
     view = project_trigger_to_view(
         _read(kind=ScheduledTriggerKind.CRON, cron_expr="0 9 * * *"),
         agent_names={_AGENT_ID: "nightly"},
     )
-    assert view["schedule_summary"] == "0 9 * * *"
+    assert view["schedule_words"] == "Every day at 09:00"
+    assert view["cron_expr"] == "0 9 * * *"
     assert view["agent_name"] == "nightly"
     assert view["status_badge"] == "badge-success"
 
 
 def test_project_one_off_trigger_summary() -> None:
-    """A one-off trigger projects its fire_at instant as the schedule summary."""
+    """A one-off trigger says its moment to the minute, in UTC."""
     fire = datetime(2026, 7, 1, 9, 30, tzinfo=UTC)
     view = project_trigger_to_view(
         _read(
@@ -99,7 +98,7 @@ def test_project_one_off_trigger_summary() -> None:
         ),
         agent_names={},
     )
-    assert view["schedule_summary"] == fire.isoformat()
+    assert view["schedule_words"] == "Once, 2026-07-01 09:30 UTC"
     # No name in the map -> short-id fallback.
     assert str(view["agent_name"]).endswith("…")
 
@@ -131,12 +130,3 @@ def test_project_healthy_trigger_has_zero_skip_count() -> None:
     view = project_trigger_to_view(_read(), agent_names={_AGENT_ID: "nightly"})
     assert view["skip_count"] == 0
     assert view["last_skip_reason"] is None
-
-
-def test_build_agent_name_map_filters_bad_shapes() -> None:
-    """The map builder keeps well-shaped (UUID id, str name) rows only."""
-    good = SimpleNamespace(id=_AGENT_ID, name="nightly")
-    bad_id = SimpleNamespace(id="not-a-uuid", name="x")
-    bad_name = SimpleNamespace(id=uuid.uuid4(), name=None)
-    mapping = build_agent_name_map([good, bad_id, bad_name])
-    assert mapping == {_AGENT_ID: "nightly"}

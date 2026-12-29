@@ -29,6 +29,7 @@
     * Empty: friendly empty-state card (filter-aware copy when a filter is
       active).
 -#}
+{% from "_ui_kit.html" import timestamp %}
 <div id="runbooks-list" class="space-y-3"
      {% if is_admin %}x-data="{ confirmKey: '' }"{% endif %}>
   {% if summaries %}
@@ -57,15 +58,15 @@
                     state; ``aria-label`` carries the same signal so the
                     colour is never the only cue (WCAG 1.4.1). -#}
                 {% if tpl.status == "published" %}
-                  <span class="badge badge-success badge-outline" aria-label="Status: published">
+                  <span class="badge badge-success badge-outline badge-sm" aria-label="Status: published">
                     published
                   </span>
                 {% elif tpl.status == "draft" %}
-                  <span class="badge badge-warning badge-outline" aria-label="Status: draft">
+                  <span class="badge badge-warning badge-outline badge-sm" aria-label="Status: draft">
                     draft
                   </span>
                 {% else %}
-                  <span class="badge badge-ghost badge-outline" aria-label="Status: deprecated">
+                  <span class="badge badge-ghost badge-outline badge-sm" aria-label="Status: deprecated">
                     deprecated
                   </span>
                 {% endif %}
@@ -75,7 +76,7 @@
                 {{ tpl.target_kind or "—" }}
               </td>
               <td class="hidden lg:table-cell text-xs text-muted">
-                {{ tpl.edited_at.strftime("%Y-%m-%d %H:%M") }}
+                {{ timestamp(tpl.edited_at, class="whitespace-nowrap") }}
               </td>
               <td>
                 <div class="flex items-center justify-end gap-1">

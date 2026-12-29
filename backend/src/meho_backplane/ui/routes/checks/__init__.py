@@ -1,41 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Checks UI routes: Dashboard list + detail (Initiative #2416, Task #2506).
+"""Health & Sensors: the check dashboards and the Sensors of a tenant.
 
-The operator-console face of the deterministic check layer (Goal #221's G10.x
-console family): the Sensor registry (#2503), the rollup (#2506), and the REST
-CRUD already exist, but an operator could only compose + inspect Dashboards
-from the CLI / REST. This surface adds the ``/ui/checks`` read pages on the
-established HTMX/Jinja chassis, answering "is everything OK?" at a glance.
-
-Why a session BFF and not the Bearer ``/api/v1/checks/dashboards*`` routes
--------------------------------------------------------------------------
-
-The REST routes are Bearer-gated over a verified JWT; a browser carrying only
-the BFF session cookie cannot authenticate them. So this module's sub-routes
-are ``require_ui_operator``-gated and call the in-process
-:class:`~meho_backplane.checks.dashboard_service.CheckDashboardAdminService`
-(the same ``list_`` / ``get`` the REST surface uses) -- the same
-console-surface pattern the scheduler / connectors surfaces use.
-
-Module layout
--------------
-
-* :mod:`~meho_backplane.ui.routes.checks.list_view` -- ``GET /ui/checks``.
-  One handler serves the full page (browser nav) and the table-rows fragment
-  (30s auto-refresh poll). Operator-readable.
+* :mod:`~meho_backplane.ui.routes.checks.list_view` -- ``GET /ui/checks``: one
+  page with a count for each state, the dashboards and every Sensor, also those
+  on no dashboard. The old address ``/ui/sensors`` leads to it.
 * :mod:`~meho_backplane.ui.routes.checks.detail` -- ``GET
-  /ui/checks/{dashboard_id}``. The rollup badge + member table.
-  Operator-readable; cross-tenant / absent id collapses to 404.
-* :mod:`~meho_backplane.ui.routes.checks.views` -- row-to-view projection +
-  five-state badge vocabulary + UTC coercion shared by the list + detail
-  handlers.
+  /ui/checks/{dashboard_id}``: one dashboard with its members. An id of another
+  tenant is 404.
+* :mod:`~meho_backplane.ui.routes.checks.views` -- the rows and the words for the
+  states, shared by both.
 
-Out of scope (v1): no create / edit / delete affordances -- the REST CRUD is
-the single write path; "edit" is delete + recreate (the Sensor / trigger
-immutability posture). A console write modal is a G10.x follow-up if operators
-ask.
+The pages read with the services of the REST routes: a browser has only the
+session cookie, and the REST routes want a token. They need the ``operator`` role.
+They change nothing: ``meho sensor`` and ``meho dashboard`` create and delete.
 """
 
 from __future__ import annotations

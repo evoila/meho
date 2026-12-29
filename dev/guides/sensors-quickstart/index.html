@@ -4051,7 +4051,7 @@ does not cover it.</p>
 last probe, so it is always up to date:</p>
 <ul>
 <li>
-<p><strong><code>meho sensor list</code></strong> and the <strong>Sensors</strong> page (<code>/ui/sensors</code>) show a
+<p><strong><code>meho sensor list</code></strong> and the <strong>Health &amp; Sensors</strong> page (<code>/ui/checks</code>) show a
   warning for each sensor whose connector does not fit its target. The
   warning names the connector that fits, when there is one:</p>
 <div class="highlight"><pre><span></span><code>warning: sensor vm-count: The target runs vmware 8.0.3. Connector
@@ -4145,7 +4145,7 @@ with these rules:</p>
   as <em>pending</em> in the member breakdown.</li>
 <li>Zero members rolls up <code>unknown</code>; all-<code>skip</code> rolls up <code>skip</code>.</li>
 </ul>
-<p>The same view lives in the operator console at <code>/ui/checks</code> (list)
+<p>The same view lives in the operator console at <code>/ui/checks</code> (all sensors and dashboards)
 and <code>/ui/checks/{dashboard_id}</code> (member breakdown). Dashboards have
 CLI, REST, and UI surfaces; sensors additionally have MCP tools
 (<code>meho_sensor_list</code> / <code>meho_sensor_create</code> / <code>meho_sensor_delete</code> /

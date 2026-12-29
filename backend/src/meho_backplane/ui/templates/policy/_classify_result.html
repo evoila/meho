@@ -34,23 +34,23 @@
   {%- endif -%}
 {%- endmacro -%}
 {% if error %}
-  <p class="alert alert-error text-sm" data-classify-error>{{ error }}</p>
+  <p class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-classify-error>{{ error }}</p>
 {% elif requested %}
   {% if requested.status == "ok" %}
-    <p class="alert alert-success text-sm" data-classify-done>
+    <p class="alert alert-soft alert-success border border-success/40 text-base-content text-sm" data-classify-done>
       Done. The change for {{ requested.matched_operations }} operation(s) is stored.
     </p>
   {% elif requested.status == "awaiting_approval" %}
-    <p class="alert alert-info text-sm" data-classify-requested data-approval-request-id="{{ requested.approval_request_id }}">
+    <p class="alert alert-soft alert-info border border-info/40 text-base-content text-sm" data-classify-requested data-approval-request-id="{{ requested.approval_request_id }}">
       The change for {{ requested.matched_operations }} operation(s) waits for
       approval.
       <a class="link" href="/ui/approvals">Open the approvals page</a>
     </p>
     {% if requested.approval_note %}
-      <p class="alert alert-warning text-sm [overflow-wrap:anywhere]" data-classify-approval-note>{{ requested.approval_note }}</p>
+      <p class="alert alert-soft alert-warning border border-warning/40 text-base-content text-sm [overflow-wrap:anywhere]" data-classify-approval-note>{{ requested.approval_note }}</p>
     {% endif %}
   {% else %}
-    <p class="alert alert-warning text-sm" data-classify-request-status="{{ requested.status }}">
+    <p class="alert alert-soft alert-warning border border-warning/40 text-base-content text-sm" data-classify-request-status="{{ requested.status }}">
       {{ requested.error or requested.status }}
     </p>
   {% endif %}
@@ -62,9 +62,9 @@
       {{ preview.changed_operations }} of them change. Nothing is stored yet.
     </p>
     {% if preview.conflict %}
-      <p class="alert alert-error text-sm" data-classify-conflict>{{ preview.conflict }}</p>
+      <p class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-classify-conflict>{{ preview.conflict }}</p>
     {% elif preview.matched_operations == 0 %}
-      <p class="alert alert-warning text-sm" data-classify-no-match>
+      <p class="alert alert-soft alert-warning border border-warning/40 text-base-content text-sm" data-classify-no-match>
         The match finds no operation your tenant can see.
       </p>
     {% else %}

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The console navigation: eight workspaces, Settings, and the tabs of each.
+"""The console navigation: nine workspaces, Settings, and the tabs of each.
 
 The browser tests (``tests/browser/console_roles_browser.py``) check that every
 role reaches its pages by clicking. Here: no page got lost on the way from the
@@ -76,6 +76,7 @@ _MOVED = "/ui/sensors"
 _NEW_TABS = [
     "/ui/approvals/history",
     "/ui/approvals/notifications",
+    "/ui/policy/risk-levels",
     "/ui/agents/runs",
     "/ui/agents/principals",
     "/ui/agents/grants",
@@ -104,10 +105,10 @@ def _render(**context: Any) -> str:
     return get_jinja_env().get_template("base.html").render(ready=True, **context)
 
 
-def test_eight_workspaces_and_settings_hold_every_old_page_once() -> None:
+def test_nine_workspaces_and_settings_hold_every_old_page_once() -> None:
     assert len(_OLD_MENU) == 30
     assert [w.key for w in WORKSPACES if w.pinned] == ["settings"]
-    assert len(WORKSPACES) == 9
+    assert len(WORKSPACES) == 10
     pages = [page for workspace in WORKSPACES for page in workspace.all_pages]
     assert sorted(page.href for page in pages) == sorted(_OLD_MENU + _NEW_TABS)
     assert len({page.key for page in pages}) == len(pages)
@@ -130,7 +131,7 @@ def test_each_page_marks_its_tab_and_its_workspace(workspace: Any) -> None:
     for page in workspace.pages:
         html = _render(active_surface=page.key, session_menu_role=ADMIN)
         menu, tabs = _links(html, "meho-nav"), _links(html, "meho-tabs")
-        assert len(menu) == 9
+        assert len(menu) == 10
         assert [href for href, current in menu.items() if current] == [
             workspace.landing(ADMIN).href
         ]
@@ -177,10 +178,23 @@ def test_the_menu_link_opens_a_page_that_the_role_may_open() -> None:
     assert landing[READER]["automation"] == "/ui/automation"
     assert landing[OPERATOR]["knowledge"] == "/ui/kb"
     # Policy is for an Admin only.
-    assert landing[OPERATOR]["settings"] == "/ui/roles"
+    assert landing[OPERATOR]["access"] == "/ui/grants"
     for workspace in WORKSPACES:
         assert workspace.landing(ADMIN) == workspace.pages[0]
         assert workspace.landing(OPERATOR).lowest <= OPERATOR
+
+
+def test_the_access_hub_holds_the_pages_about_rules_grants_and_people() -> None:
+    hub = workspace_of("policy")
+    assert hub is not None
+    assert [p.label for p in hub.tabs(ADMIN)] == [
+        "Policy",
+        "Grants",
+        "Risk levels",
+        "Roles",
+        "Blocked people",
+    ]
+    assert {workspace_of(p.key) for p in hub.pages} == {hub}
 
 
 @pytest.mark.parametrize("role", [None, READER, OPERATOR, ADMIN])
@@ -218,10 +232,10 @@ def test_a_reader_of_one_tenant_is_no_reader_of_the_next_one() -> None:
 
 
 @pytest.mark.parametrize(
-    ("role", "platform_admin", "knowledge", "settings"),
+    ("role", "platform_admin", "knowledge", "access"),
     [
         (TenantRole.READ_ONLY, None, "/ui/memory", "/ui/policy"),
-        (TenantRole.OPERATOR, None, "/ui/kb", "/ui/roles"),
+        (TenantRole.OPERATOR, None, "/ui/kb", "/ui/grants"),
         (TenantRole.TENANT_ADMIN, None, "/ui/kb", "/ui/policy"),
         (TenantRole.READ_ONLY, True, "/ui/kb", "/ui/policy"),
     ],
@@ -232,7 +246,7 @@ def test_the_menu_knows_the_role_from_the_sign_in_and_from_a_token_check(
     role: TenantRole,
     platform_admin: bool | None,
     knowledge: str,
-    settings: str,
+    access: str,
 ) -> None:
     _tenants()
     client, mock, session_id = _signed_in(
@@ -249,7 +263,7 @@ def test_the_menu_knows_the_role_from_the_sign_in_and_from_a_token_check(
     for page in pages:
         assert page.status_code == 200, page.text
         menu = _links(page.text, "meho-nav")
-        assert {knowledge, settings} <= set(menu)
+        assert {knowledge, access} <= set(menu)
         assert menu[knowledge] is True
     reader = role is TenantRole.READ_ONLY and not platform_admin
     assert revalidation.session_is_reader(session_id, _TENANT_A) is reader

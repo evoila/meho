@@ -10,13 +10,10 @@
   Context contract:
     * ``fixed_rules`` -- list[(id, sentence)]: each fixed rule, with its
                   id ``floor:<id>``, from ``policy/fixed_rules.py``.
-    * ``rows`` -- list[dict]: the risk-level edits, the rows of the
-                  override report ({connector_id, op_id, scope, tenant_id,
-                  safety_level, requires_approval, reason, set_by_sub,
-                  set_at, ...}).
     * ``policy_not_readable`` -- str: the stored policy whose part cannot
                   be read ("the install", "this tenant"), else empty.
     * ``grid`` -- list[(column, [cell per level], outer limit)]: the agent grid.
+                  A cell above the outer limit is "wait".
     * ``grid_levels`` -- the levels of the grid's cells (caution, dangerous).
     * ``limit_levels`` -- the levels an outer limit can have, lowest first.
     * ``may_edit_limits`` -- bool: a Platform Admin gets the form of the outer limits.
@@ -38,23 +35,24 @@
 -#}
 
 {% extends "base.html" %}
-{% from "_picker.html" import picker %}
+{% from "_ui_kit.html" import page_header, timestamp %}
+{% from "policy/_explain_form.html" import explain_form %}
 
 {% block page_title %}Policy &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 {% set may_edit_tenant = may_edit and not tenant_edit_error %}
 <section class="space-y-6" data-policy-page>
-  <header class="space-y-1">
-    <h1 class="flex items-center gap-2 text-2xl font-semibold">Policy{% include "_maturity_badge.html" %}</h1>
-    <p class="text-sm text-muted">
-      This page shows the fixed rules, the risk-level edits, the rules for
-      agents and the imported policy files. An import waits for approval.
-    </p>
-  </header>
+  {% set badge %}{% include "_maturity_badge.html" %}{% endset %}
+  {{ page_header("Policy", "Build a rule for agents, try a call, and then ask for the change. Every change waits for approval.", badge=badge) }}
+  <nav class="flex flex-wrap gap-x-4 gap-y-1 text-sm" aria-label="On this page">
+    {% for id, label in (("rules", "Rules for agents"), ("simulate", "Simulate a call"), ("approvals", "Stricter approvals"), ("limits", "Outer limits"), ("file", "Policy file"), ("history", "Imported files"), ("fixed-rules", "Fixed rules")) %}
+      <a class="link" href="#policy-{{ id }}">{{ label }}</a>
+    {% endfor %}
+  </nav>
 
   {% if policy_not_readable %}
-    <div role="alert" class="alert alert-error text-sm" data-policy-not-readable>
+    <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-not-readable>
       <p>
         The stored policy of {{ policy_not_readable }} cannot be read. Every call
         waits for a person, and only a Platform Admin may approve it. A Platform
@@ -64,74 +62,45 @@
     </div>
   {% endif %}
 
-  {% include "policy/_where.html" %}
-
-  <section class="space-y-2" data-policy-fixed-rules>
-    <h2 class="text-lg font-semibold">Fixed rules</h2>
-    <p class="text-sm text-muted">
-      A fixed rule is one of MEHO's own checks. These checks decide whether a
-      call runs or waits for a person. Nothing after them lets a call run
-      where they make it wait: no standing grant, no run approval and no
-      policy rule.
-    </p>
-    <ul class="space-y-2">
-      {% for rule_id, sentence in fixed_rules %}
-        <li class="rounded-box border border-base-300 p-3" data-policy-fixed-rule="{{ rule_id }}">
-          <span class="block font-mono text-xs text-muted">{{ rule_id }}</span>
-          <span class="text-sm">{{ sentence }}</span>
-        </li>
-      {% endfor %}
-    </ul>
-  </section>
-
-  <section class="space-y-2" data-policy-risk-edits>
-    <h2 class="text-lg font-semibold">Risk-level edits</h2>
-    <p class="text-sm text-muted">
-      The operations whose risk level or approval an admin changed, with the
-      reason, who did it and when. A row with the scope "whole install" holds
-      for every tenant.
-    </p>
-    {% if rows %}
+  <section id="policy-rules" class="scroll-mt-24 space-y-3 rounded-box border border-base-300 bg-base-100 p-5" data-policy-agent-rules>
+    <h2 class="text-lg font-semibold">Rules for agents</h2>
+    {% if agent_rules_error %}
+      <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-agent-rules-error>
+        <p>{{ agent_rules_error }}</p>
+      </div>
+    {% elif agent_rules %}
       <div class="overflow-x-auto">
-        <table class="table table-sm">
-          <thead>
-            <tr>
-              <th>Connector</th>
-              <th>Operation</th>
-              <th>Risk level</th>
-              <th>Approval</th>
-              <th>Scope</th>
-              <th>Who</th>
-              <th>When</th>
-              <th>Reason</th>
+      <table class="table table-sm">
+        <thead class="text-muted"><tr><th>Name</th><th>Who calls</th><th>Roles</th><th>Runs up to</th><th>Connectors</th>{% if may_edit_tenant %}<th><span class="sr-only">Change</span></th>{% endif %}</tr></thead>
+        <tbody>
+          {% for rule in agent_rules %}
+            <tr data-policy-agent-rule="{{ rule.name }}">
+              <td class="font-mono text-xs">{{ rule.name }}</td>
+              <td>{{ rule.caller | replace("_", " ") }}</td>
+              <td>{{ rule.roles | sort | join(", ") }}</td>
+              <td>{{ rule.up_to }}</td>
+              <td class="font-mono text-xs">{{ rule.connectors | sort | join(", ") or "all" }}</td>
+              {% if may_edit_tenant %}
+                <td><button type="button" class="btn btn-xs btn-outline" hx-get="/ui/policy/agents/form?rule={{ rule.name | urlencode }}"
+                            hx-target="#policy-rule-form" hx-swap="innerHTML"
+                            aria-label="Change or remove the rule {{ rule.name }}" data-policy-rule-edit="{{ rule.name }}">Change or remove</button></td>
+              {% endif %}
             </tr>
-          </thead>
-          <tbody>
-            {% for row in rows %}
-              <tr data-policy-risk-edit data-op-id="{{ row.op_id }}">
-                <td class="font-mono text-xs">{{ row.connector_id }}</td>
-                <td class="font-mono text-xs">{{ row.op_id }}</td>
-                <td>{{ row.safety_level or "(from code)" }}</td>
-                <td>
-                  {% if row.requires_approval is none %}
-                    (from code)
-                  {% elif row.requires_approval %}
-                    required
-                  {% else %}
-                    not required
-                  {% endif %}
-                </td>
-                <td>{{ "whole install" if row.scope == "install" else "tenant " ~ row.tenant_id }}</td>
-                <td class="text-xs">{{ row.set_by_sub }}</td>
-                <td class="text-xs">{{ row.set_at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
-                <td class="text-xs">{{ row.reason or "" }}</td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
+          {% endfor %}
+        </tbody>
+      </table>
       </div>
     {% else %}
-      <p class="text-sm text-muted" data-policy-risk-edits-empty>No risk-level edits.</p>
+      <p class="text-sm text-muted" data-policy-agent-rules-empty>The tenant's policy file has no rules for agents.</p>
+    {% endif %}
+    {% if may_edit_tenant %}
+      <button type="button" class="btn btn-sm btn-primary" hx-get="/ui/policy/agents/form" hx-target="#policy-rule-form"
+              hx-swap="innerHTML" data-policy-rule-add>Add a rule</button>
+      <div id="policy-rule-form" aria-live="polite"></div>
+    {% elif may_edit %}
+      <p role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-tenant-edit-error>{{ tenant_edit_error }}</p>
+    {% else %}
+      <p class="text-sm text-muted" data-policy-read-only>You can see the policy here. Only a person who is an Admin can change it.</p>
     {% endif %}
   </section>
 
@@ -140,10 +109,11 @@
     <p class="text-sm text-muted">
       What a call of an agent does at each risk level. A call runs only up to
       the outer limit of the install. A safe call always runs, and a
-      destructive call always waits for a person.
+      destructive call always waits for a person. "wait" also stands here when
+      a rule lets only some roles or connectors run: simulate the call to know.
     </p>
     <table class="table table-sm w-auto">
-      <thead><tr><th>Who calls</th>{% for level in grid_levels %}<th>{{ level }}</th>{% endfor %}<th>Outer limit</th></tr></thead>
+      <thead class="text-muted"><tr><th>Who calls</th>{% for level in grid_levels %}<th>{{ level }}</th>{% endfor %}<th>Outer limit</th></tr></thead>
       <tbody>
         {% for column, cells, limit in grid %}
           <tr data-policy-grid-row="{{ column }}">
@@ -163,7 +133,19 @@
     {% endif %}
   </section>
 
-  <section class="space-y-2" data-policy-limits>
+  <section id="policy-simulate" class="scroll-mt-24 space-y-3 rounded-box border border-base-300 bg-base-100 p-5" data-policy-explain>
+    <h2 class="text-lg font-semibold">Simulate a call</h2>
+    <p class="max-w-prose text-sm text-muted">
+      See whether a call runs, waits or is denied with the stored policy, and
+      who may approve it. MEHO runs nothing and stores nothing. With a policy
+      file you also see the answer after an import of that file.
+    </p>
+    {{ explain_form("policy-explain", csrf_token) }}
+  </section>
+
+  {% include "policy/_approvals_edit.html" %}
+
+  <section id="policy-limits" class="scroll-mt-24 space-y-2" data-policy-limits>
     <h2 class="text-lg font-semibold">Outer limits of the install</h2>
     <p class="text-sm text-muted">
       How far a rule of any tenant may let an agent run without a person. The
@@ -176,13 +158,13 @@
       {% endfor %}
     </ul>
     {% if install_limits_error %}
-      <p role="alert" class="alert alert-error text-sm" data-policy-limits-error>{{ install_limits_error }}</p>
+      <p role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-limits-error>{{ install_limits_error }}</p>
     {% elif may_edit_limits %}
       <form hx-post="/ui/policy/limits/preview" hx-target="#policy-limits-result" hx-swap="innerHTML"
             hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="flex flex-wrap items-end gap-3" data-policy-limits-form>
         {% for column, _cells, limit in grid %}
           <label class="text-sm">{{ column | replace("_", " ") }}
-            <select name="{{ column }}" class="select select-bordered select-sm">
+            <select name="{{ column }}" class="select select-sm">
               {% for level in limit_levels %}<option value="{{ level }}"{% if level == limit %} selected{% endif %}>{{ level }}</option>{% endfor %}
             </select>
           </label>
@@ -195,51 +177,7 @@
     {% endif %}
   </section>
 
-  <section class="space-y-2" data-policy-agent-rules>
-    <h2 class="text-lg font-semibold">Rules for agents</h2>
-    {% if agent_rules_error %}
-      <div role="alert" class="alert alert-error text-sm" data-policy-agent-rules-error>
-        <p>{{ agent_rules_error }}</p>
-      </div>
-    {% elif agent_rules %}
-      <div class="overflow-x-auto">
-      <table class="table table-sm">
-        <thead><tr><th>Name</th><th>Who calls</th><th>Roles</th><th>Runs up to</th><th>Connectors</th>{% if may_edit_tenant %}<th><span class="sr-only">Change</span></th>{% endif %}</tr></thead>
-        <tbody>
-          {% for rule in agent_rules %}
-            <tr data-policy-agent-rule="{{ rule.name }}">
-              <td class="font-mono text-xs">{{ rule.name }}</td>
-              <td>{{ rule.caller | replace("_", " ") }}</td>
-              <td>{{ rule.roles | sort | join(", ") }}</td>
-              <td>{{ rule.up_to }}</td>
-              <td class="font-mono text-xs">{{ rule.connectors | sort | join(", ") or "all" }}</td>
-              {% if may_edit_tenant %}
-                <td><button type="button" class="btn btn-xs" hx-get="/ui/policy/agents/form?rule={{ rule.name | urlencode }}"
-                            hx-target="#policy-rule-form" hx-swap="innerHTML"
-                            aria-label="Change or remove the rule {{ rule.name }}" data-policy-rule-edit="{{ rule.name }}">Change or remove</button></td>
-              {% endif %}
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-      </div>
-    {% else %}
-      <p class="text-sm text-muted" data-policy-agent-rules-empty>The tenant's policy file has no rules for agents.</p>
-    {% endif %}
-    {% if may_edit_tenant %}
-      <button type="button" class="btn btn-sm" hx-get="/ui/policy/agents/form" hx-target="#policy-rule-form"
-              hx-swap="innerHTML" data-policy-rule-add>Add a rule</button>
-      <div id="policy-rule-form" aria-live="polite"></div>
-    {% elif may_edit %}
-      <p role="alert" class="alert alert-error text-sm" data-policy-tenant-edit-error>{{ tenant_edit_error }}</p>
-    {% else %}
-      <p class="text-sm text-muted" data-policy-read-only>You can see the policy here. Only a person who is an Admin can change it.</p>
-    {% endif %}
-  </section>
-
-  {% include "policy/_approvals_edit.html" %}
-
-  <section class="space-y-2" data-policy-file>
+  <section id="policy-file" class="scroll-mt-24 space-y-2" data-policy-file>
     <h2 class="text-lg font-semibold">Import a policy file</h2>
     <p class="text-sm text-muted">
       The file replaces the whole policy of this tenant. First MEHO shows what
@@ -249,55 +187,20 @@
     <form hx-post="/ui/policy/file/preview" hx-encoding="multipart/form-data"
           hx-target="#policy-file-result" hx-swap="innerHTML"
           hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="flex flex-wrap items-end gap-3">
-      <input type="file" name="file" accept=".yaml,.yml,.json" class="file-input file-input-bordered file-input-sm" />
+      <input type="file" name="file" accept=".yaml,.yml,.json" class="file-input file-input-sm" />
       <button type="submit" class="btn btn-sm btn-primary" data-policy-file-preview>Show what changes</button>
     </form>
     <div id="policy-file-result" aria-live="polite"></div>
     {% endif %}
   </section>
 
-  <section class="space-y-2" data-policy-explain>
-    <h2 class="text-lg font-semibold">Explain a call</h2>
-    <p class="text-sm text-muted">
-      Ask whether a call runs, waits or is denied with the stored policy, and
-      who may approve it. MEHO runs nothing. Leave the login and the groups
-      empty to ask for yourself. With a policy file, MEHO also shows the
-      answer after an import of that file. It does not store the file.
-    </p>
-    <form hx-post="/ui/policy/explain" hx-encoding="multipart/form-data" hx-target="#policy-explain-result" hx-swap="innerHTML"
-          hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}' class="grid gap-2 sm:grid-cols-3 max-w-3xl">
-      <input name="connector_id" required maxlength="256" placeholder="<connector-id>" class="input input-sm w-full" aria-label="Connector" {{ picker("connectors") }} />
-      <input name="op_id" required maxlength="512" placeholder="<op-id>" class="input input-sm w-full" aria-label="Operation" {{ picker("operations", connector_field="connector_id") }} />
-      <input name="target" maxlength="256" placeholder="target name (optional)" class="input input-sm w-full" aria-label="Target" {{ picker("targets") }} />
-      <input name="groups" maxlength="512" placeholder="login groups, e.g. Operators" class="input input-bordered input-sm" />
-      <select name="principal" class="select select-bordered select-sm">
-        <option value="person">a person</option>
-        <option value="agent">an agent</option>
-        <option value="service">a service</option>
-      </select>
-      <select name="via" aria-label="How a person calls" class="select select-bordered select-sm">
-        <option value="token">a person with a tool</option>
-        <option value="web">a person in the web console</option>
-      </select>
-      <div id="policy-explain-logins" class="sm:col-span-2">
-        <button type="button" class="btn btn-sm" hx-get="/ui/policy/explain/logins"
-                hx-target="#policy-explain-logins" hx-swap="innerHTML" data-policy-explain-pick>Choose a real login</button>
-      </div>
-      <label class="text-sm sm:col-span-3">Policy file (optional)
-        <input type="file" name="file" accept=".yaml,.yml,.json" class="file-input file-input-bordered file-input-sm" />
-      </label>
-      <button type="submit" class="btn btn-sm" data-policy-explain-ask>Explain</button>
-    </form>
-    <div id="policy-explain-result" aria-live="polite"></div>
-  </section>
-
-  <section class="space-y-2" data-policy-history>
+  <section id="policy-history" class="scroll-mt-24 space-y-2" data-policy-history>
     <h2 class="text-lg font-semibold">Imported files</h2>
     {% if history %}
       <ul class="space-y-2">
         {% for rev in history %}
           <li class="rounded-box border border-base-300 p-3 text-sm" data-policy-revision="{{ rev.id }}">
-            {{ rev.ts.strftime("%Y-%m-%d %H:%M UTC") }}: imported by {{ rev.imported_by_sub }},
+            {{ timestamp(rev.ts) }}: imported by {{ rev.imported_by_sub }},
             approved by {{ rev.approved_by_sub }}.
             <details><summary class="cursor-pointer">The file</summary><pre class="text-xs whitespace-pre-wrap">{{ rev.file }}</pre></details>
           </li>
@@ -307,5 +210,26 @@
       <p class="text-sm text-muted" data-policy-history-empty>No policy file was imported yet.</p>
     {% endif %}
   </section>
+
+  <section id="policy-fixed-rules" class="scroll-mt-24 space-y-2" data-policy-fixed-rules>
+    <h2 class="text-lg font-semibold">Fixed rules</h2>
+    <p class="text-sm text-muted">
+      A fixed rule is one of MEHO's own checks. These checks decide whether a
+      call runs or waits for a person. Nothing after them lets a call run
+      where they make it wait: no standing grant, no run approval and no
+      policy rule.
+    </p>
+    <ul class="space-y-2">
+      {% for rule_id, sentence in fixed_rules %}
+        <li class="rounded-box border border-base-300 p-3" data-policy-fixed-rule="{{ rule_id }}">
+          <span class="block font-mono text-xs text-muted">{{ rule_id }}</span>
+          <span class="text-sm">{{ sentence }}</span>
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  {% include "policy/_where.html" %}
 </section>
 {% endblock %}
+{% block component_scripts %}<script type="module" src="/ui/static/src/app/policy-rule-builder.js"></script>{% endblock %}

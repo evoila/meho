@@ -32,7 +32,7 @@
   </header>
 
   {% if policy_not_readable %}
-    <div role="alert" class="alert alert-error text-sm" data-roles-policy-not-readable>
+    <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-roles-policy-not-readable>
       <p>
         The stored policy of {{ policy_not_readable }} cannot be read. Until a
         Platform Admin stores it again, only a Platform Admin may approve.
@@ -42,7 +42,7 @@
 
   <div class="overflow-x-auto rounded-box border border-base-300">
     <table class="table table-sm">
-      <thead>
+      <thead class="text-muted [&_th]:align-bottom [&_th]:whitespace-normal">
         <tr>
           <th scope="col">Role</th>
           <th scope="col">Login group ends with</th>

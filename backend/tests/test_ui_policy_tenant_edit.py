@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import logging
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.datastructures import FormData
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import TenantRole
@@ -32,7 +34,7 @@ from meho_backplane.db.models import (
     TenantOperationSetting,
     TenantPolicy,
 )
-from meho_backplane.policy.document import canonical_sha256
+from meho_backplane.policy.document import MAX_POLICY_BYTES, canonical_sha256
 from meho_backplane.policy.service import INSTALL_POLICY_UNREADABLE
 from meho_backplane.policy.tenant_edit import (
     CHANGED_SINCE_PAGE,
@@ -47,6 +49,7 @@ from meho_backplane.policy.tenant_edit import (
     without_operation,
     without_rule,
 )
+from meho_backplane.ui.routes.policy import edit
 from meho_backplane.ui.routes.policy.tenant_edit import _UNKNOWN_OPERATION
 from tests import _install_limits_helpers as h
 from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the autouse fixture applies by import
@@ -383,7 +386,7 @@ def test_the_same_values_change_nothing(monkeypatch: pytest.MonkeyPatch) -> None
         )
         levels = {"action": "levels", **_NO_LEVELS, "dangerous": "Admin", **_based_on()}
         same_levels = _post(client, csrf, _APPROVALS, levels)
-    assert '<option value="service_agent" selected>' in form
+    assert 'name="caller" value="service_agent" data-limit="safe" checked' in form
     assert 'name="roles" value="Operator" checked' in form
     assert 'value="Admin" selected>Admin or higher' in page.text
     for answer in (same_rule, same_levels):
@@ -452,6 +455,109 @@ def test_an_admin_sees_and_changes_only_the_own_tenant(monkeypatch: pytest.Monke
         assert NO_SUCH_RULE in answer
     assert CHANGED_SINCE_PAGE in with_hash_of_a
     assert _document() == _FULL
+
+
+# --- A drafted change is tried out before anybody asks for it -------------------------------
+
+_EXPLAIN = "/ui/policy/explain"
+_CALL = {"connector_id": _INSLIM, "op_id": "inslim.vm.restart", "via": "token"}
+
+
+def test_a_drafted_rule_is_simulated_and_nothing_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _change_install({**_INSTALL, "approvals": {}})
+    with _admin(monkeypatch) as (client, _csrf):
+        page = _open(client, "/ui/policy")
+        form = _open(client, _FORM)
+        form.ids |= page.ids
+        add = _form(form, _RULE, "add")
+        add.fields.update(connector_scope="every", roles="Admin")
+        del add.fields["connectors"]
+        preview = _submit(client, form, add, {"name": "first", "up_to": "caution"})
+        answer = _submit(client, preview, preview.form(_EXPLAIN), _CALL)
+        web = _submit(client, preview, preview.form(_EXPLAIN), {**_CALL, "via": "web"})
+    assert preview.form(_EXPLAIN).target == "#policy-rule-result-explain-result"
+    said = "a personal agent with the role Admin runs up to caution on every connector."
+    assert said in preview.text
+    assert "This change changes the answer: wait now, run with this change." in answer.text
+    assert "the file" not in answer.text
+    assert 'data-policy-explain-change="none"' in web.text
+    assert _approval_requests() == []
+    assert _stored(TenantPolicy, _TENANT_A) == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "says"),
+    [
+        ({"file_b64": ""}, "data-policy-explain-error"),
+        ({"file_b64": "%%%"}, "Choose a policy file first."),
+        ({"file_b64": "cG9saWN5OiB2MQp6ejogMQo="}, "data-policy-explain-mistake"),
+        ({"file_b64": "cG9saWN5OiB2MQo=", "file": "x"}, "data-policy-explain-error"),
+    ],
+    ids=["empty", "no-base64", "mistake", "two-files"],
+)
+def test_a_broken_draft_gives_no_answer(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, str], says: str
+) -> None:
+    with _admin(monkeypatch) as (client, csrf):
+        answer = _post(client, csrf, _EXPLAIN, {**_CALL, **fields})
+    assert says in answer
+    assert "data-policy-explain-answer" not in answer
+    assert "data-policy-explain-with-file" not in answer
+
+
+def test_a_draft_that_is_too_large_is_refused_before_it_is_decoded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoded: list[int] = []
+    real = base64.b64decode
+
+    def record(text: str, **options: Any) -> bytes:
+        decoded.append(len(text))
+        return real(text, **options)
+
+    monkeypatch.setattr(edit.base64, "b64decode", record)
+    largest = base64.b64encode(b"#" * MAX_POLICY_BYTES).decode()
+    assert edit._previewed_file(FormData({"file_b64": largest})) == b"#" * MAX_POLICY_BYTES
+    assert decoded == [len(largest)]
+    # One byte more has the same length in base64, so only decoding can tell.
+    one_more = base64.b64encode(b"#" * (MAX_POLICY_BYTES + 1)).decode()
+    assert edit._previewed_file(FormData({"file_b64": one_more})) == edit._TOO_LARGE
+    decoded.clear()
+    for text in (largest + "AAAA", "%" * (len(largest) + 1)):
+        assert edit._previewed_file(FormData({"file_b64": text})) == edit._TOO_LARGE
+    assert decoded == []
+
+
+def test_a_draft_is_simulated_with_the_operations_of_the_own_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_own_operations()
+    with _admin(monkeypatch, tenant_id=_TENANT_B) as (client, csrf):
+        preview = _post(client, csrf, _RULE, {**_RULE_ADD, **_based_on({})})
+        draft = {"file_b64": _hidden(preview)["file_b64"], "via": "token"}
+        mine, theirs = (
+            _post(client, csrf, _EXPLAIN, {**draft, "connector_id": c, "op_id": f"GET:/{i}"})
+            for c, i in (("mine-1", "mine"), ("theirs-1", "theirs"))
+        )
+    assert "data-policy-explain-answer" not in mine + theirs
+    # Tenant B has its own operation and may ask about it; the one of tenant A is unknown.
+    assert "target_required" in theirs and "target_required" not in mine
+
+
+def test_the_rule_form_knows_the_outer_limit_of_each_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _admin(monkeypatch) as (client, _csrf):
+        form = client.get(_FORM).text
+        _change_install({"limits": _SECRET})
+        damaged = client.get(_FORM).text
+    assert 'value="personal_agent" data-limit="caution"' in form
+    assert 'value="service_agent" data-limit="safe"' in form
+    # A limit that cannot be read is the strictest one.
+    assert damaged.count('data-limit="safe"') == 2
+    assert _SECRET not in damaged
 
 
 def test_a_platform_admin_changes_a_rule_of_the_tenant_they_work_in(

@@ -1,0 +1,89 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The "Risk levels" page (``GET /ui/policy/risk-levels``). It only reads.
+
+    * ``grid``, ``grid_levels`` -- as on the Policy page.
+    * ``approvers`` -- dict: risk level to the lowest role that approves it.
+    * ``rows`` -- list[OperationOverrideRow]: the risk-level edits of the
+                  install and of this tenant only.
+    * ``policy_not_readable`` -- str: the stored policy that cannot be read, else empty.
+-#}
+{% extends "base.html" %}
+{% from "_ui_kit.html" import copy_id, empty_state, notice, page_header, timestamp %}
+
+{% block page_title %}Risk levels &middot; MEHO Operator Console{% endblock %}
+
+{% macro cell(what) %}<span class="badge badge-soft badge-sm {{ "badge-success" if what == "run" else "badge-warning" }}">{{ "runs at once" if what == "run" else "waits" }}</span>{% endmacro %}
+
+{% block content %}
+{% set badge %}{% include "_maturity_badge.html" %}{% endset %}
+<section class="space-y-6" data-risk-levels-page>
+  {% call page_header("Risk levels", "Every operation has one risk level. It decides whether a call of an agent runs at once, and who approves a call that waits.", badge=badge) %}
+    <a class="btn btn-sm btn-outline" href="/ui/policy/classify">Classify operations</a>
+    <a class="btn btn-sm btn-outline" href="/ui/connectors/registry">Change a risk level</a>
+  {% endcall %}
+
+  {% if policy_not_readable %}
+    {{ notice("The stored policy of " ~ policy_not_readable ~ " cannot be read. Every call waits for a person, and only a Platform Admin may approve it.", "error") }}
+  {% endif %}
+
+  <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+    <table class="table table-sm">
+      <thead class="text-muted"><tr>
+        <th scope="col">Risk level</th>
+        {% for column, _cells, _limit in grid %}<th scope="col">A {{ column | replace("_", " ") }}</th>{% endfor %}
+        <th scope="col">Lowest role that approves</th>
+      </tr></thead>
+      <tbody>
+        {% for level in approvers %}
+          <tr data-risk-level="{{ level }}">
+            <th scope="row" class="font-mono">{{ level }}</th>
+            {% for _column, cells, _limit in grid %}
+              <td>{{ cell("wait" if policy_not_readable or level == "destructive" else "run" if level == "safe" else cells[grid_levels.index(level)]) }}</td>
+            {% endfor %}
+            <td>{{ approvers[level] }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="max-w-prose text-sm text-muted">
+    "Waits" means that not every such call runs at once. No rule lets a call run above the
+    outer limit of the install. Up to that limit, a rule for some roles or connectors can
+    still let a call run: <a class="link" href="/ui/policy#policy-simulate">simulate the call</a>
+    to know. A fixed rule or a high-risk target can make any call wait.
+  </p>
+
+  <section class="space-y-2" data-policy-risk-edits>
+    <h2 class="text-lg font-semibold">Risk-level edits</h2>
+    <p class="max-w-prose text-sm text-muted">
+      The operations whose risk level or approval an admin changed. A row for the whole install holds for every tenant.
+    </p>
+    <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+      <table class="table table-sm [&_td]:align-top">
+        {% if rows %}
+          <thead class="text-muted"><tr>
+            <th scope="col">Operation</th><th scope="col">Risk level</th><th scope="col">Approval</th><th scope="col">Holds for</th><th scope="col">Changed</th><th scope="col">Reason</th>
+          </tr></thead>
+        {% endif %}
+        <tbody>
+          {% for row in rows %}
+            <tr data-policy-risk-edit data-op-id="{{ row.op_id }}">
+              <td class="min-w-48 wrap-anywhere font-mono text-xs">{{ row.op_id }}<span class="block text-subtle">{{ row.connector_id }}</span></td>
+              <td class="font-mono text-xs">{{ row.safety_level or "(from code)" }}</td>
+              <td class="text-xs">{{ "(from code)" if row.requires_approval is none else "required" if row.requires_approval else "not required" }}</td>
+              <td class="text-xs whitespace-nowrap">{{ "whole install" if row.scope == "install" else "this tenant" }}</td>
+              <td class="min-w-44 wrap-anywhere text-xs">{{ timestamp(row.set_at) }}<span class="flex items-center gap-1 text-subtle"><span class="shrink-0">by</span><span class="min-w-0">{{ copy_id(row.set_by_sub, name="login id") }}</span></span></td>
+              <td class="min-w-40 wrap-anywhere text-xs">{{ row.reason or "—" }}</td>
+            </tr>
+          {% else %}
+            <tr data-policy-risk-edits-empty><td>{{ empty_state("No risk-level edits.", "Every operation has the risk level that its connector ships with.") }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</section>
+{% endblock %}

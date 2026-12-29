@@ -1618,6 +1618,13 @@ const (
 	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetParamsPreferTenant  UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetParamsPrefer = "tenant"
 )
 
+// Defines values for IndexUiGrantsGetParamsKind.
+const (
+	IndexUiGrantsGetParamsKindAgent   IndexUiGrantsGetParamsKind = "agent"
+	IndexUiGrantsGetParamsKindEmpty   IndexUiGrantsGetParamsKind = ""
+	IndexUiGrantsGetParamsKindService IndexUiGrantsGetParamsKind = "service"
+)
+
 // Defines values for RunbooksIndexUiRunbooksGetParamsStatus.
 const (
 	RunbooksIndexUiRunbooksGetParamsStatusDeprecated RunbooksIndexUiRunbooksGetParamsStatus = "deprecated"
@@ -17541,13 +17548,16 @@ type UiGetStartedUiGetStartedGetParams struct {
 
 // IndexUiGrantsGetParams defines parameters for IndexUiGrantsGet.
 type IndexUiGrantsGetParams struct {
-	Principal      *string `form:"principal,omitempty" json:"principal,omitempty"`
-	IncludeExpired *bool   `form:"include_expired,omitempty" json:"include_expired,omitempty"`
-	IncludeRevoked *bool   `form:"include_revoked,omitempty" json:"include_revoked,omitempty"`
-	ServiceOffset  *int    `form:"service_offset,omitempty" json:"service_offset,omitempty"`
-	AgentOffset    *int    `form:"agent_offset,omitempty" json:"agent_offset,omitempty"`
-	Limit          *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Kind           *IndexUiGrantsGetParamsKind `form:"kind,omitempty" json:"kind,omitempty"`
+	Principal      *string                     `form:"principal,omitempty" json:"principal,omitempty"`
+	IncludeExpired *bool                       `form:"include_expired,omitempty" json:"include_expired,omitempty"`
+	IncludeRevoked *bool                       `form:"include_revoked,omitempty" json:"include_revoked,omitempty"`
+	Offset         *int                        `form:"offset,omitempty" json:"offset,omitempty"`
+	Limit          *int                        `form:"limit,omitempty" json:"limit,omitempty"`
 }
+
+// IndexUiGrantsGetParamsKind defines parameters for IndexUiGrantsGet.
+type IndexUiGrantsGetParamsKind string
 
 // GrantTouchFinishUiGrantsTouchFinishGetParams defines parameters for GrantTouchFinishUiGrantsTouchFinishGet.
 type GrantTouchFinishUiGrantsTouchFinishGetParams struct {
@@ -58171,6 +58181,22 @@ func NewIndexUiGrantsGetRequest(server string, params *IndexUiGrantsGetParams) (
 	if params != nil {
 		queryValues := queryURL.Query()
 
+		if params.Kind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "kind", runtime.ParamLocationQuery, *params.Kind); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		if params.Principal != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "principal", runtime.ParamLocationQuery, *params.Principal); err != nil {
@@ -58219,25 +58245,9 @@ func NewIndexUiGrantsGetRequest(server string, params *IndexUiGrantsGetParams) (
 
 		}
 
-		if params.ServiceOffset != nil {
+		if params.Offset != nil {
 
-			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "service_offset", runtime.ParamLocationQuery, *params.ServiceOffset); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		if params.AgentOffset != nil {
-
-			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "agent_offset", runtime.ParamLocationQuery, *params.AgentOffset); err != nil {
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

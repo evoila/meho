@@ -383,8 +383,18 @@ def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
     assert _links(_ask("INFRASTRUCTURE topo")) == ["/ui/topology/estate"]
     # A page with that name comes before the others of the workspace.
     assert _links(_ask("agents"))[0] == "/ui/agents"
-    # Only the pages that open: Policy, Blocked people and Settings file are for an Admin.
-    assert _links(_ask("settings")) == ["/ui/roles", "/ui/keycloak", "/ui/vault"]
+    # Only the pages that open: Policy, Risk levels and Blocked people are for an Admin.
+    assert _links(_ask("access")) == ["/ui/grants", "/ui/roles"]
+    assert _links(_ask("access", role=TenantRole.TENANT_ADMIN)) == [
+        "/ui/policy",
+        "/ui/grants",
+        "/ui/policy/risk-levels",
+        "/ui/roles",
+        "/ui/blocked-people",
+    ]
+    assert _links(_ask("access", role=TenantRole.READ_ONLY)) == []
+    # The Settings file is for an Admin too.
+    assert _links(_ask("settings")) == ["/ui/keycloak", "/ui/vault"]
     assert _links(_ask("settings", role=TenantRole.READ_ONLY)) == []
     assert _links(_ask("knowledge", role=TenantRole.READ_ONLY)) == ["/ui/memory"]
 

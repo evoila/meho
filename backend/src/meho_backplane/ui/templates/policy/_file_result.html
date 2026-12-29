@@ -20,23 +20,29 @@
   ``edit_target`` is the id of the element that shows the answer, for a form
   that sent values and no file (``ui/routes/policy/tenant_edit.py``). MEHO made
   the file from the stored policy, and the import form is the same.
+  Such a change can be tried out first: its form carries the same file.
 -#}
+{% from "policy/_explain_form.html" import explain_form %}
+{% from "_ui_kit.html" import notice %}
+{% macro rule_words(rule) -%}
+<span class="wrap-anywhere"><span class="font-mono">{{ rule.name }}</span>: a {{ rule.caller | replace("_", " ") }} with the role {{ rule.roles | join(" or ") }} runs up to {{ rule.up_to }} on {{ rule.get("connectors") | join(", ") if rule.get("connectors") else "every connector" }}.</span>
+{%- endmacro %}
 {% if error %}
-  <p class="alert alert-error text-sm" data-policy-file-error>{{ error }}
+  <p class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-file-error>{{ error }}
     {% if sign_in_url %}<a class="link" href="{{ sign_in_url }}" data-policy-file-sign-in>Sign in again</a>{% endif %}
   </p>
 {% elif requested %}
-  <p class="alert alert-info text-sm" data-policy-file-requested="{{ requested }}">
+  <p class="alert alert-soft alert-info border border-info/40 text-base-content text-sm" data-policy-file-requested="{{ requested }}">
     The import waits for approval. Nothing changed yet.
     <a class="link" href="/ui/approvals">Open the approvals page</a>
   </p>
 {% elif plan %}
   <div class="space-y-2" data-policy-file-plan>
     {% for mistake in plan.mistakes %}
-      <p class="alert alert-error text-sm" data-policy-file-mistake>{{ mistake }}</p>
+      <p class="alert alert-soft alert-error border border-error/40 text-base-content text-sm" data-policy-file-mistake>{{ mistake }}</p>
     {% endfor %}
     {% for warning in plan.warnings %}
-      <p class="alert alert-warning text-sm" data-policy-file-warning>{{ warning }}</p>
+      <div data-policy-file-warning>{{ notice(warning, tone="warning") }}</div>
     {% endfor %}
     {% if plan.no_change %}
       <p class="text-sm" data-policy-file-no-change>No change. {{ "These are the stored limits." if limits else "This is what the policy says now." if edit_target else "The file holds the stored policy." }}</p>
@@ -53,13 +59,25 @@
               {% for item in change.get(kind) or [] %}
                 <li data-policy-diff="{{ section }}:{{ kind }}">
                   <span class="font-semibold">{{ section }}, {{ kind }}:</span>
-                  <code class="text-xs [overflow-wrap:anywhere]">{{ item | tojson }}</code>
+                  {% if section == "agents" and item.get("entry") %}
+                    {{ rule_words(item.entry) }}
+                  {% elif section == "agents" and item.get("before") and item.get("after") %}
+                    {{ rule_words(item.before) }} <span class="font-semibold">Now:</span> {{ rule_words(item.after) }}
+                  {% else %}
+                    <code class="text-xs [overflow-wrap:anywhere]">{{ item | tojson }}</code>
+                  {% endif %}
                 </li>
               {% endfor %}
             {% endfor %}
           {% endif %}
         {% endfor %}
       </ul>
+      {% if form_fields and edit_target %}
+        <details class="rounded-box border border-base-300 p-3" data-policy-draft-simulate>
+          <summary class="cursor-pointer text-sm font-semibold">Simulate a call with this change</summary>
+          <div class="mt-3">{{ explain_form(edit_target ~ "-explain", draft=form_fields.file_b64) }}</div>
+        </details>
+      {% endif %}
       {% if form_fields %}
         {% if limits %}
         <form hx-post="/ui/policy/limits/request" hx-target="#policy-limits-result" hx-swap="innerHTML"

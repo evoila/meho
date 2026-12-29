@@ -32,7 +32,7 @@
       {% if revoke %}Revoke this grant with your passkey{% else %}Issue this grant with your passkey{% endif %}
     </h3>
     {% if notice %}
-      <div class="alert alert-warning mt-3 text-sm" role="status" data-testid="grant-touch-notice">{{ notice }}</div>
+      <div class="alert alert-soft alert-warning border border-warning/40 text-base-content mt-3 text-sm" role="status" data-testid="grant-touch-notice">{{ notice }}</div>
     {% endif %}
     <dl class="mt-4 space-y-1 text-sm">
       {% for label, value in rows %}

@@ -169,6 +169,12 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
                 "[data-policy-limits-form]": PLATFORM_ADMIN,
             },
         ),
+        PageRule(
+            "/ui/policy/risk-levels",
+            "Risk levels",
+            ADMIN,
+            {"Classify operations": ADMIN, "Change a risk level": ADMIN},
+        ),
         PageRule("/ui/policy/classify", "Classify operations", ADMIN, {"Show what changes": ADMIN}),
         PageRule("/ui/policy/agents/form", "", ADMIN, refusal_only=_FRAGMENT),
     ),
@@ -729,7 +735,7 @@ def test_every_role_reaches_its_pages_from_the_menu(
         switch = page.locator("nav.meho-nav").get_by_test_id("tenant-switch")
         assert switch.count() == (1 if role == PLATFORM_ADMIN else 0)
         links, reached = _hrefs(menu), set[str]()
-        assert len(links) == 9
+        assert len(links) == 10
         for number, href in enumerate(links):
             workspace = WORKSPACES[number]
             offered = [p.href for p in workspace.all_pages]
@@ -811,7 +817,7 @@ def test_no_link_of_the_menu_or_the_tabs_is_cut_off(
             assert console.page.evaluate(_CUT_OFF) == [], path
         # The check can fail.
         console.page.add_style_tag(content=".meho-tabs a { width: 2rem; }")
-        assert "Policy" in console.page.evaluate(_CUT_OFF)
+        assert "Keycloak" in console.page.evaluate(_CUT_OFF)
 
 
 @pytest.mark.parametrize(

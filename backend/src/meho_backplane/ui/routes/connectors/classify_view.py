@@ -119,6 +119,7 @@ async def _classify_page(
         request,
         "policy/classify.html",
         {
+            "active_surface": "risk-levels",
             "categories": categories,
             "match": {"connector": connector, "group": group, "op": op},
             "csrf_token": csrf_token,

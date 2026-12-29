@@ -3,12 +3,20 @@
 
 """``GET /ui/policy`` -- the tenant's policy, and the forms that change it.
 
-The page shows:
+``GET /ui/policy/risk-levels`` shows, with the same checks, what a call at each
+risk level does and who approves it, and the risk-level edits of the install and
+of this tenant, for a Platform Admin too. The rows are those of the override report
+(:func:`~meho_backplane.api.v1.operation_overrides.load_override_rows`,
+which calls :func:`~meho_backplane.operations.op_policy.list_overrides`).
+
+The policy page shows:
 
 * the agent grid: for personal agents and service agents, whether a
   ``caution`` and a ``dangerous`` call runs or waits, the outer limit of the
   install, and the stricter approvals by risk level
-  (:func:`~meho_backplane.policy.model.cells_of`);
+  (:func:`~meho_backplane.policy.model.cells_of`). A rule above the outer
+  limit shows "wait", as for a real call
+  (:func:`~meho_backplane.policy.model.decide`);
 * the agent rules of the tenant's file, with their roles and connectors
   (:func:`~meho_backplane.policy.agent_rules.rules_from_document`);
 * the imported files of the tenant, newest first
@@ -23,10 +31,7 @@ The page shows:
 * where each setting lives: this page, the grants page and the connector pages;
 * the fixed rules (:data:`~meho_backplane.policy.fixed_rules.FIXED_RULES`),
   each with its id ``floor:<id>`` and its sentence. They hold whatever the
-  policy says;
-* the risk-level edits: the same rows as the override report
-  (:func:`~meho_backplane.api.v1.operation_overrides.load_override_rows`,
-  which calls :func:`~meho_backplane.operations.op_policy.list_overrides`).
+  policy says.
 
 The page itself changes nothing: an import waits for approval. When a
 stored part of the policy cannot be read, the page says so first: every
@@ -56,16 +61,27 @@ from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import TenantPolicy
 from meho_backplane.operations.approval_queue import load_approve_policy
+from meho_backplane.operations.attribute_rules import LEVELS
 from meho_backplane.policy import fixed_rules
 from meho_backplane.policy.agent_rules import read_rules_from_document
 from meho_backplane.policy.approvals_part import APPROVER_ROLES
+from meho_backplane.policy.approve_rule import roles_that_may_approve
 from meho_backplane.policy.document import canonical_sha256
 from meho_backplane.policy.install_limits import (
     InstallPolicyNotReadableError,
     readable_install_document,
 )
 from meho_backplane.policy.limits import LIMIT_LEVELS
-from meho_backplane.policy.model import AGENT_COLUMNS, CELL_LEVELS, cells_of
+from meho_backplane.policy.model import (
+    AGENT_COLUMNS,
+    CELL_LEVELS,
+    AgentColumn,
+    AgentLimits,
+    Cell,
+    PolicyCells,
+    cells_of,
+    decide,
+)
 from meho_backplane.policy.service import KEEP_REVISIONS, builtin_install_document, list_history
 from meho_backplane.policy.store import _documents
 from meho_backplane.policy.tenant_edit import (
@@ -102,7 +118,6 @@ async def _policy_page(
 ) -> HTMLResponse:
     """Render the page, after the checks of the module docstring."""
     operator = await resolve_policy_admin(request, session_ctx)
-    rows = await load_override_rows(operator, reduced_approval=False)
     # A stored part that cannot be read: the place in words, else "".
     not_readable = (await load_approve_policy(operator.tenant_id)).not_readable_in()
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
@@ -117,7 +132,6 @@ async def _policy_page(
                 (f"floor:{rule_id}", sentence)
                 for rule_id, sentence in fixed_rules.FIXED_RULES.items()
             ],
-            "rows": [row.model_dump() for row in rows],
             "policy_not_readable": not_readable,
             "may_edit": is_human_principal(operator),
             "may_edit_limits": operator.platform_admin and is_human_principal(operator),
@@ -125,6 +139,34 @@ async def _policy_page(
     )
     set_csrf_cookie(response, csrf_token)
     return response
+
+
+async def _risk_levels_page(
+    request: Request,
+    session_ctx: UISessionContext = _require_operator_dep,
+) -> HTMLResponse:
+    """Render what each risk level means here, and the risk-level edits."""
+    operator = await resolve_policy_admin(request, session_ctx)
+    # The files the approve rule itself reads, so a mistake in another part of
+    # the policy never shows a lower role than the one MEHO asks for.
+    policy = await load_approve_policy(operator.tenant_id)
+    stricter = policy.stricter("")
+    return get_templates().TemplateResponse(
+        request,
+        "policy/risk_levels.html",
+        {
+            **await _stored_policy(operator),
+            "active_surface": "risk-levels",
+            "approvers": {
+                level: roles_that_may_approve(level, relation="other_person", stricter=stricter)[0]
+                for level in LEVELS
+            },
+            "rows": await load_override_rows(
+                operator, reduced_approval=False, this_tenant_only=True
+            ),
+            "policy_not_readable": policy.not_readable_in(),
+        },
+    )
 
 
 async def _stored_policy(operator: Operator) -> dict[str, Any]:
@@ -143,7 +185,11 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
     return {
         **_tenant_edit(install_document, tenant),
         "grid": [
-            (column, [cells.cell(column, level) for level in CELL_LEVELS], getattr(limits, column))
+            (
+                column,
+                [_runs_or_waits(level, column, cells, limits) for level in CELL_LEVELS],
+                getattr(limits, column),
+            )
             for column in AGENT_COLUMNS
         ],
         "grid_levels": CELL_LEVELS,
@@ -159,6 +205,18 @@ async def _stored_policy(operator: Operator) -> dict[str, Any]:
         ),
         "history": history,
     }
+
+
+def _runs_or_waits(
+    level: str, column: AgentColumn, cells: PolicyCells, limits: AgentLimits
+) -> Cell:
+    """What a call does with the rules inside the outer limit, as the dispatcher decides it.
+
+    A rule can stand above the limit: the limit was lowered later, or it cannot
+    be read and counts as ``safe``. ``Admin`` has the highest role limit, so
+    only the rules and the outer limit can make the call wait here.
+    """
+    return decide(level, column, "Admin", cells, limits, None, None, always_waits=False).answer
 
 
 def _tenant_edit(install_document: Any, tenant: TenantPolicy | None) -> dict[str, Any]:
@@ -190,6 +248,7 @@ def build_policy_router() -> APIRouter:
     router = APIRouter(tags=["ui-policy"])
     routes: list[tuple[str, Any, str]] = [
         ("/ui/policy", _policy_page, "GET"),
+        ("/ui/policy/risk-levels", _risk_levels_page, "GET"),
         ("/ui/policy/file/preview", preview_file, "POST"),
         ("/ui/policy/file/import", import_file, "POST"),
         ("/ui/policy/limits/preview", preview_limits, "POST"),

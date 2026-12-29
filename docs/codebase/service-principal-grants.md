@@ -937,7 +937,7 @@ on one of these routers has no matching CLI verb in that reference.
   stored display-name field, so their JWT `sub` is deliberately shown as the
   fail-open identity; concrete target UUIDs resolve to a tenant-local target
   name when available, while targetless grants remain explicit. The issue
-  form takes a list of target UUIDs, one per line.
+  form finds targets by name, and also takes a list of target UUIDs.
 - **No agent-path change** — `resolve_verdict` and the `AgentPermission`
   model are untouched; agents keep their own grant model.
 

@@ -90,6 +90,7 @@ dist/
 build/
 target/
 *.log
+.ui-snapshots/
 
 # =============================================================================
 # Go (CLI module under cli/)

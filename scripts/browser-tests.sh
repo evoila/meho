@@ -30,4 +30,25 @@ run=(uv run --locked --group browser)
 # Without this setting the install deletes browser versions that other
 # projects on this computer still use.
 PLAYWRIGHT_SKIP_BROWSER_GC=1 "${run[@]}" playwright install --only-shell chromium
-"${run[@]}" pytest tests/browser/topology_browser.py tests/browser/estate_browser.py tests/browser/estate_tray_browser.py tests/browser/security_baseline.py tests/browser/approvals_browser.py tests/browser/console_roles_browser.py tests/browser/web_smoke_browser.py tests/browser/pickers_browser.py tests/browser/ui_kit_browser.py tests/browser/access_hub_browser.py -n 4 --timeout=180 "$@"
+tests=(
+  tests/browser/topology_browser.py
+  tests/browser/estate_browser.py
+  tests/browser/estate_tray_browser.py
+  tests/browser/security_baseline.py
+  tests/browser/approvals_browser.py
+  tests/browser/console_roles_browser.py
+  tests/browser/web_smoke_browser.py
+  tests/browser/pickers_browser.py
+  tests/browser/ui_kit_browser.py
+  tests/browser/visual_hygiene_browser.py
+  tests/browser/access_hub_browser.py
+)
+if [ "$#" -eq 0 ]; then
+  # Run the main-thread 50 ms longtask freeze check alone after the parallel
+  # batch so 4 concurrent Chromium workers on a 2-vCPU CI runner cannot starve
+  # it into false-positive scheduling stalls.
+  "${run[@]}" pytest "${tests[@]}" -k "not test_opening_a_card_does_not_freeze_the_page" -n 4 --timeout=180
+  "${run[@]}" pytest tests/browser/estate_browser.py -k "test_opening_a_card_does_not_freeze_the_page" --timeout=180
+else
+  "${run[@]}" pytest "${tests[@]}" -n 4 --timeout=180 "$@"
+fi

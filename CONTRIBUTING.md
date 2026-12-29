@@ -131,7 +131,11 @@ does not run the migrations again: restart `run.sh` after you pull.
 
 **In a pull request:**
 
-- Add before and after screenshots for any change you can see.
+- Run `./scripts/ui-visual-check.sh` on realistic data in both light and
+  dark themes at `1280×800` and `1440×900`, visually inspect the rendered
+  screenshots in `.ui-snapshots/`, and add before/after screenshots for
+  any change you can see (see
+  [`ui-conventions.md`](./docs/codebase/ui-conventions.md#layout-data-hygiene-and-the-visual-feedback-loop)).
 - A pull request that only moves code must not change how a page looks.
 - A bug fix comes with a test that fails before the fix and passes after
   it.

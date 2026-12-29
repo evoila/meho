@@ -15,6 +15,7 @@ set -euo pipefail
 BASE_REF="origin/main"
 ALLOW_CHANGELOG=0
 SKIP_BACKEND=0
+SKIP_UI_VISUAL=0
 STRICT_BASE=0
 
 usage() {
@@ -25,6 +26,7 @@ Options:
   --base <rev>        Base git revision to compare against (default: origin/main)
   --allow-changelog   Allow edits to CHANGELOG.md (for release PRs only)
   --skip-backend      Skip Python backend checks (ruff, mypy, migrations, snapshots)
+  --skip-ui-visual    Skip browser visual layout & screenshot check on UI changes
   --strict-base       Fail if HEAD does not include the tip of --base
   -h, --help          Show this help text
 EOF
@@ -46,6 +48,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --skip-backend)
       SKIP_BACKEND=1
+      shift
+      ;;
+    --skip-ui-visual)
+      SKIP_UI_VISUAL=1
       shift
       ;;
     --strict-base)
@@ -249,6 +255,20 @@ if [ "$SKIP_BACKEND" -eq 0 ] && [ -d "backend" ]; then
           "${BACKEND_PYTEST[@]}" "${SNAP_TESTS[@]}" -q
         )
         pass "snapshots"
+      fi
+    fi
+
+    # Shift-left visual layout, data-hygiene, and screenshot gate on UI changes
+    if printf '%s\n' "$BACKEND_CHANGED" | grep -qE '^backend/src/meho_backplane/ui/'; then
+      if [ "$SKIP_UI_VISUAL" -eq 1 ]; then
+        echo "pre-pr: WARN — UI visual layout & screenshot check skipped (--skip-ui-visual)." >&2
+      elif [ -x "${REPO_ROOT}/scripts/ui-visual-check.sh" ]; then
+        step "Running shift-left UI visual layout & screenshot gate"
+        "${REPO_ROOT}/scripts/ui-visual-check.sh"
+        pass "ui-visual"
+      else
+        echo "pre-pr: FAIL — UI files changed but ${REPO_ROOT}/scripts/ui-visual-check.sh is missing or not executable." >&2
+        exit 1
       fi
     fi
   else

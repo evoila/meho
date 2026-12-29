@@ -92,6 +92,8 @@ SURFACE_FEATURE: dict[str, str] = {
     "keycloak": "auth_tenancy",
     "vault": "write_surfaces",
     "approvals": "approvals",
+    "approvals-history": "approvals",
+    "approval-channels": "approvals",
     "grants": "approvals",
     # The policy page shows which operations wait for approval.
     "policy": "approvals",

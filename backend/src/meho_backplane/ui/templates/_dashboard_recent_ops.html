@@ -26,6 +26,7 @@
     recent_ops_forbidden  -- true when the session is below ``operator``
 -#}
 {% from "_icons.html" import icon %}
+{% from "_ui_kit.html" import timestamp %}
 {% if recent_ops_forbidden %}
 <section
   id="dashboard-recent-ops"
@@ -71,12 +72,12 @@
     >
       {% for op in recent_ops %}
         <li class="flex items-center gap-2 py-1.5">
-          <time class="shrink-0 text-subtle" datetime="{{ op.ts.isoformat() }}">{{ op.ts.strftime("%H:%M:%S") }}</time>
-          <span class="max-w-64 shrink-0 text-subtle">
+          {{ timestamp(op.ts, relative=true, class="w-20 shrink-0 text-subtle") }}
+          <span class="w-44 shrink-0 truncate text-subtle" title="{{ op.principal_name ~ " (" ~ op.principal_sub ~ ")" if op.principal_name else op.principal_sub }}">
             {{ op.principal_name or op.principal_sub }}{% if op.principal_name %} <span class="font-mono text-subtle">({{ op.principal_sub }})</span>{% endif %}
           </span>
-          <span class="min-w-0 truncate">{{ op.op_id }}{% if op.target_name %} · {{ op.target_name }}{% endif %}</span>
-          <span class="ml-auto shrink-0 text-subtle">{{ op.result_status }}</span>
+          <span class="min-w-0 truncate" title="{{ op.op_id }}">{{ op.op_id }}{% if op.target_name %} · {{ op.target_name }}{% endif %}</span>
+          <span class="ml-auto shrink-0 {{ 'font-semibold text-error' if op.result_status == 'error' else 'text-subtle' }}">{{ op.result_status }}</span>
         </li>
       {% else %}
         <li class="py-2 text-subtle">No operations recorded yet.</li>

@@ -9,31 +9,30 @@
   empty), ``next_cursor`` (or None), ``csrf_token``.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import empty_state, page_header %}
 
 {% block page_title %}Chat channels &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section class="space-y-4" data-chat-channels-page>
-  <header class="space-y-1">
-    <a class="link text-sm" href="/ui/approvals">Back to approvals</a>
-    <h1 class="text-2xl font-semibold">Chat channels</h1>
-    <p class="text-sm text-muted">
-      The chat channels saved for approval notices in this tenant. A test
-      sends a fixed text and the link to the approvals page to the channel,
-      also when the channel is turned off. MEHO never shows the webhook
-      address. To add, change or delete a channel, use
-      <code>meho approvals notifications</code>.
-    </p>
-  </header>
+  {% set intro %}
+    The chat channels saved for approval notices in this tenant. A test
+    sends a fixed text and the link to the approvals page to the channel,
+    also when the channel is turned off. MEHO never shows the webhook
+    address. To add, change or delete a channel, use
+    <code class="font-mono text-xs">meho approvals notifications</code>.
+  {% endset %}
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {{ page_header("Chat channels", intro, maturity) }}
 
   {% if channels %}
-  <div class="overflow-x-auto">
+  <div class="meho-card overflow-x-auto">
     <table class="table table-sm">
       <thead><tr><th>Label</th><th>Provider</th><th>Test</th></tr></thead>
       <tbody>
         {% for channel in channels %}
         <tr data-chat-channel="{{ channel.id }}">
-          <td>{{ channel.label }}</td>
+          <td class="min-w-40 font-medium wrap-anywhere">{{ channel.label }}</td>
           <td>{{ channel.provider }}</td>
           <td>
             <div class="flex flex-wrap items-center gap-2">
@@ -56,7 +55,13 @@
     </table>
   </div>
   {% else %}
-  <p class="text-sm text-muted" data-chat-channels-empty>No chat channels{% if cursor %} on this page{% endif %}.</p>
+  <div data-chat-channels-empty>
+    {% if cursor %}
+      {{ empty_state("No chat channels on this page") }}
+    {% else %}
+      {{ empty_state("No chat channels", "A saved channel gets a notice when a request waits for an approval.") }}
+    {% endif %}
+  </div>
   {% endif %}
 
   {% if cursor or next_cursor %}

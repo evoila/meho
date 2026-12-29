@@ -2,9 +2,9 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Dashboard view (``GET /ui/``). Surfaces live operational state first
-  (Recent Operations + Readiness + Deploy), followed by a compact,
-  balanced quick-navigation grid.
+  Overview page (``GET /ui/``). What needs a person now comes first (the
+  pulse), then what ran (Recent operations, Deploy, Readiness), then the
+  links to the other pages.
 -#}
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
@@ -17,38 +17,22 @@
   class="space-y-6"
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
-  {# -------- Header + Quick actions -------- #}
-  <header class="flex flex-wrap items-start justify-between gap-4 meho-reveal">
-    <div class="min-w-0 flex-1">
-      <h1 class="font-display text-2xl font-bold tracking-tight">Operator Console</h1>
-      <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-subtle">
-        {% if session_display_name %}
-          <span>Signed in as</span>
-          <span class="font-medium text-muted" data-field="signed-in-name">{{ session_display_name }}</span>
-          <span>in tenant</span>
-        {% else %}
-          <span>Signed in to tenant</span>
-        {% endif %}
-        <code
-          class="rounded-md bg-base-100 px-1.5 py-0.5 font-mono text-xs text-muted ring-1 ring-base-content/10"
-          title="{{ tenant_id }}"
-        >{% if session_tenant is not none %}{{ tenant_label(session_tenant) }}{% else %}{{ tenant_id }}{% endif %}</code>
-      </p>
-    </div>
-    <div class="flex flex-wrap shrink-0 items-center gap-2">
-      <a href="/ui/approvals" class="btn btn-primary btn-sm gap-1.5">
-        {{ icon("bell", class="size-4") }}
-        Approvals
-      </a>
-      <a href="/ui/broadcast" class="btn btn-outline btn-sm gap-1.5">
-        {{ icon("radio-tower", class="size-4") }}
-        Broadcast
-      </a>
-      <a href="/ui/audit" class="btn btn-outline btn-sm gap-1.5">
-        {{ icon("scroll-text", class="size-4") }}
-        Audit
-      </a>
-    </div>
+  {# -------- Header -------- #}
+  <header class="meho-reveal">
+    <h1 class="font-display text-2xl font-bold tracking-tight">Overview</h1>
+    <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-subtle">
+      {% if session_display_name %}
+        <span>Signed in as</span>
+        <span class="font-medium text-muted" data-field="signed-in-name">{{ session_display_name }}</span>
+        <span>in tenant</span>
+      {% else %}
+        <span>Signed in to tenant</span>
+      {% endif %}
+      <code
+        class="rounded-md bg-base-100 px-1.5 py-0.5 font-mono text-xs text-muted ring-1 ring-base-content/10"
+        title="{{ tenant_id }}"
+      >{% if session_tenant is not none %}{{ tenant_label(session_tenant) }}{% else %}{{ tenant_id }}{% endif %}</code>
+    </p>
   </header>
 
   {# -------- "Get started" card, until the tenant has a tested system -------- #}
@@ -67,6 +51,9 @@
       <span class="text-primary">{{ icon("arrow-right", class="size-4") }}</span>
     </a>
   {% endif %}
+
+  {# -------- The pulse: four counts, for a login that may read them -------- #}
+  {% if pulse %}{% include "_dashboard_pulse.html" %}{% endif %}
 
   {# -------- Primary live strip: Recent operations + Readiness / Deploy -------- #}
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">

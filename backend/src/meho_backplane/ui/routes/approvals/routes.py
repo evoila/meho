@@ -66,6 +66,9 @@ Route inventory
   so the bell-click flow is unchanged. The panel lists oldest first, with
   "Step k of N" per row, when a change ticket (``work_ref``) has two or
   more pending requests (#3596); otherwise newest first.
+* ``GET /ui/approvals/history`` -- the History tab of the Approvals
+  workspace: the same page with all statuses. Pending has its own tab, so
+  every other ``?tab=`` of ``/ui/approvals`` is the History tab too.
 * ``GET /ui/approvals/list`` -- the decision-history partial (#1827): the
   HTMX swap target for the status tabs / work_ref filter / "load more"
   offset pager on the full page. Reuses ``list_pending`` with an explicit
@@ -314,11 +317,11 @@ _WAITING_SCAN_BATCH: Final[int] = 500
 #: a typo'd URL fails loud instead of returning a misleading filtered view.
 _HISTORY_TABS: Final[dict[str, str | None]] = {
     "pending": "pending",
+    "all": None,
     "approved": "approved",
     "rejected": "rejected",
     "expired": "expired",
     "withdrawn": "withdrawn",
-    "all": None,
     # Approved requests whose outcome MEHO does not know (#5026). Not a
     # status: the list has its own rule (``list_outcome_unknown``).
     "outcome_unknown": "approved",
@@ -684,6 +687,14 @@ def build_approvals_router() -> APIRouter:
             request, session, tab, work_ref, offset, order, open_request=open_request
         )
 
+    # HTML for the browser; it stays out of the API file and the Go client.
+    @router.get("/ui/approvals/history", response_class=HTMLResponse, include_in_schema=False)
+    async def approvals_history_page(
+        request: Request, session: UISessionContext = _require_session
+    ) -> HTMLResponse:
+        """The History tab: the page of ``/ui/approvals?tab=all`` at an address of its own."""
+        return await _render_index(request, session, "all", "", 0)
+
     # Before ``{request_id}``, so ``notifications`` is never read as an id.
     router.include_router(build_notifications_router())
 
@@ -993,7 +1004,8 @@ def _history_view(
         "status_pill_class": STATUS_PILL_CLASS,
         "result_state_pill": RESULT_STATE_PILL,
         "active_tab": tab,
-        "tabs": list(_HISTORY_TABS),
+        "history": tab != _DEFAULT_HISTORY_TAB,
+        "tabs": [key for key in _HISTORY_TABS if key != _DEFAULT_HISTORY_TAB],
         "work_ref": work_ref,
         "work_ref_error": work_ref_error,
         "offset": offset,
@@ -1035,10 +1047,9 @@ async def _render_index(
     POSTs live on the detail modal, which mints its own token).
     """
     context = await _build_history_context(session, tab, work_ref, offset, order)
-    context["active_surface"] = "approvals"
+    context["active_surface"] = "approvals-history" if context["history"] else "approvals"
     context["page_title"] = "Approvals"
     context["open_request"] = open_request
-    context["show_channels_link"] = await ui_roles.is_ui_tenant_admin(session)
     return _history_response(
         get_templates().TemplateResponse(request, "approvals/index.html", context), context
     )

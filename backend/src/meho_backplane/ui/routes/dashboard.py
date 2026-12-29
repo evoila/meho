@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Dashboard view: ``GET /ui/`` -- the authenticated landing page.
+"""The Overview page: ``GET /ui/`` -- the authenticated landing page.
 
-Initiative #337 (G10.0 Frontend chassis), Task #866 (T5). The dashboard
-renders three components per the Initiative work-item #6:
+Initiative #337 (G10.0 Frontend chassis), Task #866 (T5). The page has:
 
+* The pulse: four counts of what needs a person now
+  (:mod:`~meho_backplane.ui.routes.dashboard_pulse`), for the ``operator``
+  role. ``recent-ops-refresh.js`` fetches ``GET /ui/dashboard/pulse`` again
+  every 15 seconds while the page is visible, and after a decision.
 * A 3x2 grid of DaisyUI ``card`` tiles linking to the five surface
   routes G10.1-G10.5 fill in. The sixth tile is a static
   "deploy details" card so the grid layout is balanced without a
@@ -55,12 +58,18 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from meho_backplane.audit_query import AuditQueryFilters, query_audit
+from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
 from meho_backplane.health import readiness_snapshot
 from meho_backplane.ui import roles as ui_roles
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
+from meho_backplane.ui.auth.middleware import (
+    UISessionContext,
+    require_ui_operator,
+    require_ui_session,
+)
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.routes.dashboard_pulse import read_pulse
 from meho_backplane.ui.routes.settings import SETTINGS_PATH, lands_on_settings
 from meho_backplane.ui.templating import get_templates
 from meho_backplane.ui.tested_system import has_tested_system
@@ -135,7 +144,12 @@ _RECENT_OPS_LIMIT: Final[int] = 50
 #: Path of the tray's refresh fragment (#3758).
 _RECENT_OPS_URL: Final[str] = "/ui/dashboard/recent-operations"
 
+#: Path of the refresh fragment of the pulse, and how often the page asks.
+_PULSE_URL: Final[str] = "/ui/dashboard/pulse"
+_PULSE_REFRESH_SECONDS: Final[int] = 15
+
 _require_ui_session_dep = Depends(require_ui_session)
+_require_ui_operator_dep = Depends(require_ui_operator)
 
 
 async def audit_read_allowed(session: UISessionContext = _require_ui_session_dep) -> bool:
@@ -207,6 +221,25 @@ async def _render_recent_ops(
     )
 
 
+async def _pulse_context(operator: Operator) -> dict[str, object]:
+    return {
+        "pulse": await read_pulse(operator),
+        "pulse_url": _PULSE_URL,
+        "pulse_refresh_seconds": _PULSE_REFRESH_SECONDS,
+        "pulse_updated_at": datetime.now(UTC),
+    }
+
+
+async def _render_pulse(
+    request: Request, session: UISessionContext = _require_ui_operator_dep
+) -> HTMLResponse:
+    """Render ``GET /ui/dashboard/pulse`` -- the four counts alone."""
+    operator = await ui_roles.lift_ui_operator(session)
+    return get_templates().TemplateResponse(
+        request, "_dashboard_pulse.html", await _pulse_context(operator)
+    )
+
+
 async def _readiness_snapshot() -> dict[str, object]:
     """Project the chassis readiness-probe results into the dashboard shape.
 
@@ -260,11 +293,13 @@ async def _render_dashboard(
     recent_ops = (
         await _recent_ops_context(session) if audit_allowed else _recent_ops_forbidden_context()
     )
+    operator = await ui_roles.resolve_ui_operator(session) if audit_allowed else None
+    pulse = await _pulse_context(operator) if operator is not None else {"pulse": []}
     # The "Get started" card shows until one system of the tenant is tested.
     # The answer comes from audit rows, so it needs the same role as the tray.
     show_get_started = audit_allowed and not await has_tested_system(session.tenant_id)
     context = {
-        "page_title": "Dashboard",
+        "page_title": "Overview",
         "active_surface": "dashboard",
         "show_get_started": show_get_started,
         "ready": readiness["ready"],
@@ -272,6 +307,7 @@ async def _render_dashboard(
         "surface_tiles": _SURFACE_TILES,
         "tenant_id": str(session.tenant_id),
         "csrf_token": csrf_token,
+        **pulse,
         **recent_ops,
     }
     response = get_templates().TemplateResponse(request, "dashboard.html", context)
@@ -298,6 +334,15 @@ def build_dashboard_router() -> APIRouter:
         methods=["GET"],
         name="ui_dashboard_recent_operations",
         response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        _PULSE_URL,
+        _render_pulse,
+        methods=["GET"],
+        name="ui_dashboard_pulse",
+        response_class=HTMLResponse,
+        # HTML for the browser; it stays out of the API file and the Go client.
+        include_in_schema=False,
     )
     router.add_api_route(
         "/ui/",

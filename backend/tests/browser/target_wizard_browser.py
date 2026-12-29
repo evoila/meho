@@ -189,6 +189,7 @@ def test_a_person_picks_a_secret_and_the_test_runs_by_itself(console: Console) -
     console.open("/ui/connectors")
     page.get_by_role("link", name="Add target").click()
     expect(_step(page)).to_contain_text("System")
+    page.wait_for_load_state()  # a click on a link does not wait for the script of the page
 
     # The browser stops at the first empty field that is needed.
     page.get_by_role("button", name="Next: login").click()

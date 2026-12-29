@@ -86,12 +86,13 @@ class PalettePage:
     workspace: str = ""
 
 
-#: The pages of the navigation, in its order, then the account page of the user menu.
+#: The pages of the navigation in its order, also those that share a tab, then the
+#: account page of the user menu.
 PAGES: Final[tuple[PalettePage, ...]] = (
     *(
         PalettePage(page.href, page.label, workspace.icon, page.lowest, workspace.label)
         for workspace in WORKSPACES
-        for page in workspace.pages
+        for page in workspace.all_pages
     ),
     PalettePage("/ui/account", "Account", "user", MenuRole.READER),
 )

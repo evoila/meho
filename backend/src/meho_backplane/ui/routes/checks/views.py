@@ -4,7 +4,7 @@
 """Projection + shared helpers for the ``/ui/checks`` console surface (#2506).
 
 The list / detail handlers project
-:class:`~meho_backplane.checks.dashboard_schemas.DashboardRead` /
+:class:`~meho_backplane.checks.schemas.SensorRead` /
 :class:`~meho_backplane.checks.dashboard_schemas.DashboardDetail` into the
 flat dict shape the templates read. Keeping the projection here (not in the
 route modules) makes the row-to-view mapping unit-testable without a FastAPI
@@ -26,15 +26,17 @@ from meho_backplane.checks.auth_park import AUTH_PARK_REASON
 from meho_backplane.checks.dashboard_schemas import (
     DashboardDetail,
     DashboardMemberView,
-    DashboardRead,
 )
+from meho_backplane.checks.schemas import SensorRead
 from meho_backplane.checks.sensor_pause import PAUSED_BY_OPERATOR
 from meho_backplane.db.timestamps import as_utc
+from meho_backplane.ui.routes.scheduler.cadence import describe_cron, describe_interval
 
 __all__ = [
+    "cadence_label",
     "failed_call_line",
-    "project_dashboard_to_row",
     "project_detail",
+    "project_sensor_to_row",
     "state_badge_class",
 ]
 
@@ -76,19 +78,6 @@ def failed_call_line(evidence: Mapping[str, object] | None) -> str | None:
     return None
 
 
-def project_dashboard_to_row(dashboard: DashboardRead) -> dict[str, object]:
-    """Project one Dashboard list row into the flat dict the template reads."""
-    return {
-        "id": str(dashboard.id),
-        "name": dashboard.name,
-        "description": dashboard.description,
-        "member_count": dashboard.member_count,
-        "state": dashboard.state,
-        "state_badge": state_badge_class(dashboard.state),
-        "updated_at": as_utc(dashboard.updated_at),
-    }
-
-
 #: Plain words for each Sensor pause reason.
 _PAUSE_REASON_LABEL: Final[dict[str, str]] = {
     AUTH_PARK_REASON: "paused by MEHO after refused sign-ins",
@@ -96,14 +85,52 @@ _PAUSE_REASON_LABEL: Final[dict[str, str]] = {
 }
 
 
-def _pause_reason_label(member: DashboardMemberView) -> str | None:
-    if member.status.value != "paused" or not member.status_reason:
+def _pause_reason_label(status: str, reason: str | None) -> str | None:
+    if status != "paused" or not reason:
         return None
-    if member.status_reason in _PAUSE_REASON_LABEL:
-        return _PAUSE_REASON_LABEL[member.status_reason]
-    if member.status_reason.startswith("invalid_cadence:"):
+    if reason in _PAUSE_REASON_LABEL:
+        return _PAUSE_REASON_LABEL[reason]
+    if reason.startswith("invalid_cadence:"):
         return "paused by MEHO: invalid schedule"
     return "paused by MEHO"
+
+
+def cadence_label(sensor: SensorRead) -> str:
+    """How often a Sensor runs, in words; for a rare cron shape its expression."""
+    kind = sensor.cadence_kind.value
+    if kind == "interval" and sensor.interval_seconds is not None:
+        return describe_interval(sensor.interval_seconds)
+    if kind == "cron" and sensor.cron_expr:
+        return f"{describe_cron(sensor.cron_expr) or sensor.cron_expr} ({sensor.timezone})"
+    return kind
+
+
+def project_sensor_to_row(sensor: SensorRead) -> dict[str, object]:
+    """Project one Sensor into the flat dict the template reads.
+
+    ``target_label`` is the target's detected product and version, and
+    ``fit_warning`` the plain warning when the connector does not fit them
+    (both from ``connector_fit``).
+    """
+    fit = sensor.connector_fit
+    name = (sensor.target or {}).get("name")
+    label = " ".join(p for p in (fit.target_product, fit.target_version) if p) if fit else ""
+    return {
+        "id": str(sensor.id),
+        "name": sensor.name,
+        "connector_id": sensor.connector_id,
+        "op_id": sensor.op_id,
+        "target_name": name if isinstance(name, str) else None,
+        "target_label": label or None,
+        "fit_warning": fit.warning if fit is not None else None,
+        "status": sensor.status.value,
+        "pause_reason": _pause_reason_label(sensor.status.value, sensor.status_reason),
+        "cadence_label": cadence_label(sensor),
+        "last_value": sensor.last_value,
+        "failed_call": failed_call_line(sensor.last_evidence),
+        "last_evaluated_at": as_utc(sensor.last_evaluated_at),
+        "state_since": as_utc(sensor.state_since),
+    }
 
 
 def _project_member(member: DashboardMemberView) -> dict[str, object]:
@@ -123,7 +150,7 @@ def _project_member(member: DashboardMemberView) -> dict[str, object]:
         "for_seconds": member.for_seconds,
         "status": member.status.value,
         "status_reason": member.status_reason,
-        "pause_reason": _pause_reason_label(member),
+        "pause_reason": _pause_reason_label(member.status.value, member.status_reason),
         "state_since": as_utc(member.state_since),
         "last_value": member.last_value,
         "last_evidence": member.last_evidence,

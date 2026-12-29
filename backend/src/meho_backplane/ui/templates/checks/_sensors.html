@@ -1,0 +1,91 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The Sensors of the health page, the worst first, with the pager. It fetches
+  itself again every 30 seconds with the filters of the page; the answer
+  (``_lists.html``) also brings the part above the filters up to date.
+
+  ``row.state`` is the state of now: a Sensor that is late is ``unknown``, also when
+  its last answer was good.
+-#}
+{% from "_components.html" import badge, pager %}
+{% from "_ui_kit.html" import empty_state, timestamp, value %}
+<div
+  id="health-sensors"
+  class="space-y-3"
+  data-meho-error-bar="off"
+  hx-get="{{ refresh_url }}"
+  hx-trigger="every 30s"
+  hx-target="this"
+  hx-swap="outerHTML"
+>
+  {% if rows %}
+    <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+      <table class="table table-sm table-fixed min-w-[56rem]" aria-label="Sensors">
+        <thead>
+          <tr>
+            <th scope="col" class="w-[30%]">Sensor</th>
+            <th scope="col" class="w-[15%]">State</th>
+            <th scope="col" class="w-[14%]">Last value</th>
+            <th scope="col" class="w-[13%]">Target</th>
+            <th scope="col" class="w-[14%]">Runs</th>
+            <th scope="col" class="w-[14%]">Dashboards</th>
+          </tr>
+        </thead>
+        <tbody class="[&_td]:align-top">
+          {% for row in rows %}
+            <tr data-sensor-name="{{ row.name }}">
+              <td>
+                <div class="wrap-anywhere font-medium">{{ row.name }}</div>
+                <div class="wrap-anywhere font-mono text-xs text-subtle">{{ row.connector_id }} &middot; {{ row.op_id }}</div>
+                {% if row.fit_warning %}
+                  <div class="mt-1 wrap-anywhere text-xs" role="note" data-fit-warning>{{ badge("check the connector", variant="warning", size="xs") }} {{ row.fit_warning }}</div>
+                {% endif %}
+              </td>
+              <td>
+                <span class="badge {{ row.state_badge }} badge-sm">{{ row.state }}</span>
+                {% if row.status != "active" %}{{ badge(row.status, variant="outline") }}{% endif %}
+                {% if row.state_since %}<div class="mt-1 text-xs text-subtle">since {{ timestamp(row.state_since, relative=true) }}</div>{% endif %}
+                {% if row.pause_reason %}<div class="mt-1 text-xs">{{ row.pause_reason }}</div>{% endif %}
+                {% if row.failed_call %}<div class="mt-1 wrap-anywhere text-xs text-error" data-testid="sensor-failed-call">{{ row.failed_call }}</div>{% endif %}
+              </td>
+              <td><span class="line-clamp-3 wrap-anywhere font-mono text-xs" title="{{ row.last_value | display_value }}">{{ value(row.last_value) }}</span></td>
+              <td class="text-xs">
+                <div class="wrap-anywhere font-mono">{{ value(row.target_name) }}</div>
+                {% if row.target_label %}<div class="wrap-anywhere text-subtle">{{ row.target_label }}</div>{% endif %}
+              </td>
+              <td class="text-xs">
+                <div class="wrap-anywhere">{{ row.cadence_label }}</div>
+                <div class="text-subtle">{% if row.last_evaluated_at %}last {{ timestamp(row.last_evaluated_at, relative=true) }}{% else %}never ran{% endif %}</div>
+              </td>
+              <td class="text-xs">
+                {% for id, name in row.dashboards[:3] %}
+                  <a href="/ui/checks/{{ id }}" class="link link-hover block truncate" title="{{ name }}">{{ name }}</a>
+                {% else %}
+                  <span class="text-subtle">On none</span>
+                {% endfor %}
+                {% if row.dashboards | length > 3 %}
+                  <span class="text-subtle" title="{{ row.dashboards[3:] | map(attribute=1) | join(", ") }}">and {{ row.dashboards | length - 3 }} more</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
+      <span class="text-muted">Showing {{ first }}–{{ first + rows | length - 1 }} of {{ found }}{% if sensors_truncated %}, {{ total }} read{% elif found < total %}, {{ total }} in all{% endif %}</span>
+      {% if pages > 1 %}{{ pager(page, pages, page_url, label="Sensor pages") }}{% endif %}
+    </div>
+  {% else %}
+    <div class="rounded-box border border-base-content/10 bg-base-100">
+      {% if total %}
+        {{ empty_state("No sensor matches", body="Not all sensors were read, so one of the others can still match." if sensors_truncated else "Change the filters to see more.") }}
+      {% else %}
+        {% set create %}<code class="font-mono text-sm">meho sensor create &lt;name&gt;</code>{% endset %}
+        {{ empty_state("No sensor yet", body="A sensor runs a read again and again and checks the answer.", action=create) }}
+      {% endif %}
+    </div>
+  {% endif %}
+</div>

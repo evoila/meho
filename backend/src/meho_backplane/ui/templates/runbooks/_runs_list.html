@@ -30,6 +30,7 @@
     * Empty: friendly empty-state card (filter-aware copy when a filter is
       active).
 -#}
+{% from "_ui_kit.html" import timestamp %}
 <div id="runbook-runs-list" class="space-y-3">
   {% if runs %}
     <div class="card bg-base-100 border-base-300 overflow-x-auto border shadow-sm">
@@ -62,15 +63,15 @@
                     ``aria-label`` carries the same signal so colour is never
                     the only cue (WCAG 1.4.1). -#}
                 {% if run.state == "in_progress" %}
-                  <span class="badge badge-info badge-outline" aria-label="State: in progress">
+                  <span class="badge badge-info badge-outline badge-sm" aria-label="State: in progress">
                     in progress
                   </span>
                 {% elif run.state == "completed" %}
-                  <span class="badge badge-success badge-outline" aria-label="State: completed">
+                  <span class="badge badge-success badge-outline badge-sm" aria-label="State: completed">
                     completed
                   </span>
                 {% else %}
-                  <span class="badge badge-ghost badge-outline" aria-label="State: abandoned">
+                  <span class="badge badge-ghost badge-outline badge-sm" aria-label="State: abandoned">
                     abandoned
                   </span>
                 {% endif %}
@@ -91,7 +92,7 @@
                 {{ run.work_ref or "—" }}
               </td>
               <td class="hidden lg:table-cell text-xs text-muted">
-                {{ run.started_at.strftime("%Y-%m-%d %H:%M") }}
+                {{ timestamp(run.started_at, class="whitespace-nowrap") }}
               </td>
               <td>
                 <div class="flex items-center justify-end gap-1">

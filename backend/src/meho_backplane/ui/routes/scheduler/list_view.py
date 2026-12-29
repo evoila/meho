@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``GET /ui/scheduler`` -- the per-tenant scheduled-trigger list.
+"""``GET /ui/scheduler`` -- the schedules and event triggers of the tenant.
 
 Initiative #1824 (G10.8 Autonomous execution control plane), Task #1826
 (T6). The route serves two response shapes from one handler (mirroring
@@ -28,36 +28,41 @@ URL contract::
     GET /ui/scheduler
         [?kind=cron|one_off|event
          &status=active|paused|cancelled|fired
-         &work_ref=<ticket id, checked with the shared rule>]
+         &work_ref=<ticket id, checked with the shared rule>
+         &offset=<start of the page>]
 
 Out-of-enum ``kind`` / ``status`` -> 422 (the ``StrEnum`` query validator
-at the HTTP boundary). The agent-definition names that label each row are
-resolved once per render via
-:meth:`~meho_backplane.agents.service.AgentDefinitionService.list_` and
-mapped by id, so a busy list does not issue one lookup per row.
+at the HTTP boundary). The names of the agents on the page are read in one
+query. A page has :data:`PAGE_SIZE` rows and says when older ones follow.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Annotated
+import uuid
+from typing import Annotated, Final
+from urllib.parse import urlencode
 
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 
-from meho_backplane.agents.service import AgentDefinitionService
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AgentDefinition
+from meho_backplane.scheduler.check_source import describe_check_source_filter
+from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 from meho_backplane.scheduler.service import SchedulerAdminService
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.htmx import wants_fragment
 from meho_backplane.ui.query_filters import EMPTY_STR_TO_NONE
 from meho_backplane.ui.routes.scheduler.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.scheduler.views import (
+    KIND_LABELS,
     KindFilterValue,
     StatusFilterValue,
-    build_agent_name_map,
     project_trigger_to_view,
 )
 from meho_backplane.ui.routes.work_ref_form import (
@@ -68,14 +73,12 @@ from meho_backplane.ui.routes.work_ref_form import (
 from meho_backplane.ui.templating import get_templates
 from meho_backplane.work_ref import WorkRefError
 
-__all__ = ["build_list_router"]
+__all__ = ["PAGE_SIZE", "build_list_router"]
 
-#: Hard cap on the triggers a single list render considers. The scheduler
-#: list is a glance + manage surface; a tenant with more than this many
-#: triggers has a scheduling-sprawl problem the list view is not the place
-#: to page through. Matches the ``SchedulerAdminService.list_`` default
-#: list limit posture.
-_LIST_LIMIT = 200
+#: Triggers on one page.
+PAGE_SIZE: Final = 50
+#: The last row a page can start at. A person who needs more uses a filter.
+_MAX_OFFSET: Final = 10_000
 
 #: Module-level ``Depends`` closures -- ruff B008 idiom (no function calls
 #: in default argument positions), matching the connectors / memory routes.
@@ -83,15 +86,28 @@ _require_operator_dep = Depends(require_ui_operator)
 _role_probe_dep = Depends(resolve_role_probe)
 
 
-def _is_htmx_request(request: Request) -> bool:
-    """Return ``True`` when HTMX issued the request (``HX-Request: true``).
-
-    HTMX 2 sets ``HX-Request: true`` on every fetch its directives drive
-    (https://htmx.org/reference/#request_headers). The handler branches on
-    this header to decide between the full page (browser nav) and the
-    table-rows fragment (filter swap). Case-insensitive per the HTTP spec.
-    """
-    return request.headers.get("hx-request", "").lower() == "true"
+async def _rows(
+    tenant_id: uuid.UUID, triggers: list[ScheduledTriggerRead]
+) -> list[dict[str, object]]:
+    """The rows of the page, with the names of their agents, Sensors and Dashboards."""
+    async with get_sessionmaker()() as session:
+        found = await session.execute(
+            sa.select(AgentDefinition.id, AgentDefinition.name).where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.id.in_({t.agent_definition_id for t in triggers}),
+            )
+        )
+        names = {row.id: row.name for row in found}
+        return [
+            project_trigger_to_view(
+                trigger,
+                agent_names=names,
+                starts_on=await describe_check_source_filter(
+                    session, tenant_id, trigger.event_filter
+                ),
+            )
+            for trigger in triggers
+        ]
 
 
 async def _render(
@@ -102,6 +118,7 @@ async def _render(
     work_ref: str | None,
     session_ctx: UISessionContext,
     is_tenant_admin: bool,
+    offset: int = 0,
     work_ref_error: str | None = None,
 ) -> HTMLResponse:
     """Render the list page or the table-rows fragment.
@@ -111,37 +128,45 @@ async def _render(
     (a refused ticket id search value) the list is empty, shows that text
     and answers 422.
     """
-    rows = []
+    rows: list[dict[str, object]] = []
+    has_more = False
     if work_ref_error is None:
-        scheduler = SchedulerAdminService()
-        triggers = await scheduler.list_(
+        found = await SchedulerAdminService().list_(
             session_ctx.tenant_id,
             kind=kind.value if kind is not None else None,
             status=status_filter.value if status_filter is not None else None,
             work_ref=work_ref or None,
-            limit=_LIST_LIMIT,
+            limit=PAGE_SIZE + 1,
+            offset=offset,
         )
-        # Resolve the agent-definition names once for the whole page (not per
-        # row) so the rendered table labels each trigger with its agent's name
-        # rather than a bare UUID.
-        agents = AgentDefinitionService()
-        definitions = await agents.list_(session_ctx.tenant_id, limit=_LIST_LIMIT)
-        agent_names = build_agent_name_map(definitions)
-        rows = [project_trigger_to_view(t, agent_names=agent_names) for t in triggers]
+        has_more = len(found) > PAGE_SIZE
+        rows = await _rows(session_ctx.tenant_id, list(found[:PAGE_SIZE]))
 
-    now = datetime.now(UTC)
+    filters = {
+        "kind": kind.value if kind is not None else "",
+        "status": status_filter.value if status_filter is not None else "",
+        "work_ref": work_ref or "",
+    }
+
+    def page_url(start: int) -> str:
+        kept = {name: value for name, value in filters.items() if value}
+        return f"/ui/scheduler?{urlencode(kept | {'offset': start})}"
+
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
-        "page_title": "Scheduler",
+        "page_title": "Schedules & Triggers",
         "active_surface": "scheduler",
         "rows": rows,
-        # Shared "now" so the relative-time macro stays consistent across
-        # rows within one render (per-row datetime.now would drift).
-        "now_utc": now,
-        "kind_options": [k.value for k in KindFilterValue],
+        "offset": offset,
+        "prev_url": page_url(max(offset - PAGE_SIZE, 0)) if offset else None,
+        "next_url": (
+            page_url(offset + PAGE_SIZE) if has_more and offset + PAGE_SIZE <= _MAX_OFFSET else None
+        ),
+        "has_more": has_more,
+        "kind_labels": KIND_LABELS,
         "status_options": [s.value for s in StatusFilterValue],
-        "kind_filter": kind.value if kind is not None else "",
-        "status_filter": status_filter.value if status_filter is not None else "",
+        "kind_filter": filters["kind"],
+        "status_filter": filters["status"],
         "work_ref_filter": work_ref or "",
         "work_ref_error": work_ref_error,
         "csrf_token": csrf_token,
@@ -153,7 +178,7 @@ async def _render(
         "is_tenant_admin": is_tenant_admin,
     }
     template_name = (
-        "scheduler/_table_rows.html" if _is_htmx_request(request) else "scheduler/list.html"
+        "scheduler/_table_rows.html" if wants_fragment(request) else "scheduler/list.html"
     )
     response = get_templates().TemplateResponse(request, template_name, context)
     if work_ref_error is not None:
@@ -178,6 +203,7 @@ def build_list_router() -> APIRouter:
         kind: Annotated[KindFilterValue | None, EMPTY_STR_TO_NONE, Query()] = None,
         status: Annotated[StatusFilterValue | None, EMPTY_STR_TO_NONE, Query()] = None,
         work_ref: str | None = Query(default=None),
+        offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
         session_ctx: UISessionContext = _require_operator_dep,
         role_probe: OperatorRoleProbe = _role_probe_dep,
     ) -> HTMLResponse:
@@ -201,6 +227,7 @@ def build_list_router() -> APIRouter:
             work_ref=checked,
             session_ctx=session_ctx,
             is_tenant_admin=role_probe.is_tenant_admin,
+            offset=offset,
         )
 
     router.add_api_route(

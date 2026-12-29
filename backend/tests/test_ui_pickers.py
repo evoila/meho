@@ -27,7 +27,9 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentDefinition,
     AgentPrincipal,
+    CheckDashboard,
     EndpointDescriptor,
+    Sensor,
     ServicePrincipalReadScope,
     Target,
     Tenant,
@@ -51,7 +53,15 @@ from tests.test_ui_operator_read_floor import _bff_env  # noqa: F401
 _A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _B = uuid.UUID("22222222-2222-2222-2222-222222222222")
 _WORD = {_A: "amber", _B: "cobalt"}
-_KINDS = ("targets", "operations", "connectors", "agents", "principals")
+_KINDS = (
+    "targets",
+    "operations",
+    "connectors",
+    "agents",
+    "principals",
+    "sensors",
+    "dashboards",
+)
 _SECRET = "made-up-password-5521"
 _KEY = make_rsa_keypair("kid-pickers")
 _NOW = datetime(2026, 12, 1, tzinfo=UTC)
@@ -115,6 +125,37 @@ def _principal(name: str, tenant: uuid.UUID, *, revoked: bool = False) -> AgentP
     )
 
 
+def _sensor(name: str, tenant: uuid.UUID) -> Sensor:
+    return Sensor(
+        id=uuid.uuid4(),
+        tenant_id=tenant,
+        name=name,
+        connector_id="made-rest-1.x",
+        op_id="made.item.read",
+        params={"note": _SECRET},
+        assertion={"select": {"path": "$.a"}, "compare": {"type": "truthy"}},
+        cadence_kind="interval",
+        interval_seconds=60,
+        timezone="UTC",
+        severity="critical",
+        last_value=_SECRET,
+        identity_sub="__sensor__",
+        created_by_sub="made-up-admin",
+    )
+
+
+def _dashboard(name: str, tenant: uuid.UUID, description: str | None = None) -> CheckDashboard:
+    return CheckDashboard(
+        id=uuid.uuid4(),
+        tenant_id=tenant,
+        name=name,
+        description=description,
+        notify_email=f"{_SECRET}@example.test",
+        notify_min_state="critical",
+        created_by_sub="made-up-admin",
+    )
+
+
 def _save(*rows: Any) -> None:
     async def run() -> None:
         async with get_sessionmaker()() as session, session.begin():
@@ -133,6 +174,8 @@ def records(_bff_env: None) -> None:  # noqa: F811
             _operation(f"{word}.item.read", tenant, f"{word}-rest"),
             _agent(f"{word}-triage", tenant),
             _principal(f"{word}-triage", tenant),
+            _sensor(f"{word}-disk", tenant),
+            _dashboard(f"{word}-board", tenant),
         )
 
 
@@ -199,7 +242,7 @@ def test_each_tenant_gets_its_own_records_only(records: None, kind: str, tenant:
     assert _names(kind, tenant=tenant, q=other) == []
 
 
-@pytest.mark.parametrize("kind", ["targets", "agents"])
+@pytest.mark.parametrize("kind", ["targets", "agents", "sensors", "dashboards"])
 def test_the_id_of_another_tenant_finds_nothing(records: None, kind: str) -> None:
     (option,) = _page(kind, tenant=_B)["options"]
 
@@ -260,6 +303,31 @@ def test_an_agent_that_is_off_says_so(records: None) -> None:
         "amber-off": "disabled · agent:amber-off",
         "amber-triage": "agent:amber-triage",
     }
+
+
+def test_sensors_and_dashboards_say_what_they_are(records: None) -> None:
+    _save(_dashboard("amber-web", _A, "Web shop"), _dashboard("amber-long", _A, "x" * 5000))
+
+    (sensor,) = _page("sensors", q="made.item")["options"]
+    assert (sensor["name"], sensor["detail"]) == ("amber-disk", "made-rest-1.x · made.item.read")
+    details = {o["name"]: o["detail"] for o in _page("dashboards")["options"]}
+    assert (details["amber-web"], details["amber-board"]) == ("Web shop", "")
+    assert len(details["amber-long"]) < 500
+    assert _names("dashboards", q="shop web") == ["amber-web"]
+
+
+def test_time_zones_are_found_by_any_word_and_say_their_offset(records: None) -> None:
+    first = _page("timezones")
+    assert (first["options"][0]["name"], first["complete"]) == ("UTC", False)
+    assert first["options"][0]["detail"] == "UTC+00:00"
+    assert _page("timezones", q="tokyo")["options"] == [
+        {"id": "Asia/Tokyo", "name": "Asia/Tokyo", "detail": "UTC+09:00"}
+    ]
+    assert _names("timezones", q="new york") == ["America/New_York"]
+    assert _names("timezones", q="America/New_York") == ["America/New_York"]
+    for nothing in ("%", "../etc", "<b>", "🙂"):
+        assert _names("timezones", q=nothing) == []
+    assert _get("timezones", role=TenantRole.READ_ONLY).status_code == 403
 
 
 def test_operations_are_those_a_call_can_find(records: None) -> None:
@@ -328,7 +396,7 @@ def test_signs_of_a_query_language_are_plain_text(records: None) -> None:
     assert {key: names for key, names in found.items() if names} == {}
 
 
-@pytest.mark.parametrize("kind", ["targets", "agents", "principals", "operations", "connectors"])
+@pytest.mark.parametrize("kind", _KINDS)
 def test_at_most_fifty_and_the_answer_says_when_there_are_more(records: None, kind: str) -> None:
     make = {
         "targets": lambda n: _target(f"many-{n:02}", _A),
@@ -336,6 +404,8 @@ def test_at_most_fifty_and_the_answer_says_when_there_are_more(records: None, ki
         "principals": lambda n: _principal(f"many-{n:02}", _A),
         "operations": lambda n: _operation(f"many-{n:02}", _A, "amber-rest"),
         "connectors": lambda n: _operation("x.read", _A, f"many{n:02}-rest"),
+        "sensors": lambda n: _sensor(f"many-{n:02}", _A),
+        "dashboards": lambda n: _dashboard(f"many-{n:02}", _A),
     }[kind]
     _save(*(make(n) for n in range(50)))
 
@@ -412,4 +482,4 @@ def test_the_macro_escapes_and_every_form_names_a_known_kind() -> None:
         if path.name != "_picker.html"
         for kind in re.findall(r'\{\{ picker\("(\w+)"', path.read_text(encoding="utf-8"))
     }
-    assert used == set(_KINDS)
+    assert used == {*_KINDS, "timezones"}

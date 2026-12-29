@@ -95,6 +95,23 @@
   ></span>
 </button>
 {%- endmacro %}
+{#- The search button of the command palette (``palette/_dialog.html``), left of
+    the bell. ``command-palette.js`` opens the dialog and shows the Mac key on
+    a Mac. On a phone only the icon is there. -#}
+{% macro palette_button() -%}
+<button
+  type="button"
+  class="btn btn-ghost btn-sm gap-2 px-2 font-normal text-muted"
+  aria-label="Search"
+  aria-haspopup="dialog"
+  aria-keyshortcuts="Control+K Meta+K"
+  data-palette-open
+>
+  {{ icon("search", class="size-4") }}
+  <span class="hidden md:inline">Search</span>
+  <kbd class="kbd kbd-xs hidden md:inline-flex">Ctrl K</kbd>
+</button>
+{%- endmacro %}
 {#- ``session_tenant`` is injected by the
     :func:`_ui_session_context_processor` chassis context processor on
     every UI template render -- it carries the active BFF session's
@@ -160,6 +177,8 @@
     {#- "Touch to approve" with a MEHO passkey, right in the approval
        window, which opens on every console page. Plain JS. -#}
     <script src="/ui/static/src/app/approval-passkey-touch.js" defer></script>
+    {#- The command palette, Cmd+K or Ctrl+K (``palette/_dialog.html``). Plain JS. -#}
+    <script src="/ui/static/src/app/command-palette.js" defer></script>
     {#- App-shell native-<dialog> modal controller (G0.26-T3 #1803).
        Loaded OUTSIDE ``component_scripts`` so it ships on EVERY console
        page: it opens HTMX-injected ``<dialog class="modal">`` fragments
@@ -227,8 +246,9 @@
          * ``start`` -- the hamburger that opens the side menu, below lg
            only (``lg:hidden``; ``styles.css`` hides the empty slot from
            lg up). A ``<label>`` for the drawer checkbox, as before.
-         * ``notifications`` -- the approvals bell, the one bell on the
-           page. Its badge keeps the live wiring above: ``load``, the
+         * ``notifications`` -- the search button of the command palette,
+           for a signed-in person, and the approvals bell, the one bell on
+           the page. Its badge keeps the live wiring above: ``load``, the
            five-second ``meho:approval-badge-poll`` and
            ``meho:approval-bump``.
        ``theme_switch`` adds Light, Dark and Same as my computer to the
@@ -252,13 +272,17 @@
         {{ icon("menu", class="size-5") }}
       </label>
     {% endset %}
+    {% set topbar_slot %}
+      {% if session_tenant is not none %}{{ palette_button() }}{% endif %}
+      {{ approvals_bell("topbar") }}
+    {% endset %}
     {{ top_bar(
       "Operator Console",
       home_url="/ui/",
       user_name=session_display_name,
       sign_out_url="/ui/auth/logout",
       account_url="/ui/account",
-      notifications=approvals_bell("topbar"),
+      notifications=topbar_slot,
       start=topbar_menu_button,
       class="meho-console-topbar",
       theme_switch=True,
@@ -436,6 +460,8 @@
          the next one replaces it. #}
       <div id="meho-approvals-modal-container">{% block approvals_modal %}{% endblock %}</div>
     </div>
+
+    {% if session_tenant is not none %}{% include "palette/_dialog.html" %}{% endif %}
 
     {# "The run has ended" notices (#5110), added by ``run-notices.js``. #}
     {# run-notices.js asks GET /ui/runs/notices from the shell's 5s timer.

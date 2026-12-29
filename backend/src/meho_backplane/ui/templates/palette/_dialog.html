@@ -1,0 +1,59 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The command palette, on every console page of a signed-in person.
+  ``static/src/app/command-palette.js`` opens it with Cmd+K or Ctrl+K, or from
+  the search button in the top bar. The list comes from ``GET /ui/palette``.
+
+  A failed search says so in the dialog, and never leaves an old list or an
+  empty one. So the shared message bar, which would be behind the dialog, is
+  off for the field.
+-#}
+{% from "_icons.html" import icon %}
+<dialog id="meho-palette" class="modal items-start" aria-labelledby="meho-palette-heading">
+  <div class="modal-box mt-[10vh] flex max-h-[min(36rem,75dvh)] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden border border-base-content/10 p-0">
+    <h2 id="meho-palette-heading" class="sr-only">Go to a page or a record</h2>
+    <div class="flex items-center gap-3 border-b border-base-content/10 px-4 focus-within:border-primary">
+      {{ icon("search", class="size-4 shrink-0") }}
+      <input
+        id="meho-palette-input"
+        type="text"
+        name="q"
+        maxlength="100"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        enterkeyhint="go"
+        role="combobox"
+        aria-label="Find a page, target, approval, agent or runbook"
+        aria-autocomplete="list"
+        aria-expanded="false"
+        aria-controls="meho-palette-list"
+        placeholder="Find a page, target, approval, agent or runbook"
+        class="h-13 min-w-0 flex-1 bg-transparent text-base focus-visible:outline-none! placeholder:text-subtle"
+        hx-get="/ui/palette"
+        hx-trigger="input delay:150ms, meho:palette-load"
+        hx-target="#meho-palette-list"
+        hx-swap="innerHTML"
+        hx-sync="this:replace"
+        hx-request='{"timeout": 10000}'
+        data-meho-error-bar="off"
+      />
+      <button type="button" class="btn btn-ghost btn-square btn-sm" aria-label="Close" data-close-dialog>
+        {{ icon("x", class="size-4") }}
+      </button>
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+      <div id="meho-palette-list" role="listbox" aria-label="Matches"></div>
+      <p id="meho-palette-problem" class="px-3 py-10 text-center text-sm text-error" role="alert" hidden></p>
+    </div>
+    <div class="hidden items-center gap-4 border-t border-base-content/10 px-4 py-2 text-xs text-muted sm:flex">
+      <span><kbd class="kbd kbd-xs">↑</kbd> <kbd class="kbd kbd-xs">↓</kbd> move</span>
+      <span><kbd class="kbd kbd-xs">Enter</kbd> open</span>
+      <span><kbd class="kbd kbd-xs">Esc</kbd> close</span>
+      <span id="meho-palette-status" class="ml-auto" role="status"></span>
+    </div>
+  </div>
+  <div class="modal-backdrop"><button type="button" tabindex="-1" aria-label="Close" data-close-dialog>close</button></div>
+</dialog>

@@ -32,6 +32,7 @@ run=(uv run --locked --group browser)
 PLAYWRIGHT_SKIP_BROWSER_GC=1 "${run[@]}" playwright install --only-shell chromium
 tests=(
   tests/browser/topology_browser.py
+  tests/browser/topology_drawer_browser.py
   tests/browser/estate_browser.py
   tests/browser/estate_tray_browser.py
   tests/browser/security_baseline.py
@@ -41,6 +42,7 @@ tests=(
   tests/browser/pickers_browser.py
   tests/browser/target_wizard_browser.py
   tests/browser/ui_kit_browser.py
+  tests/browser/palette_browser.py
   tests/browser/visual_hygiene_browser.py
 )
 if [ "$#" -eq 0 ]; then

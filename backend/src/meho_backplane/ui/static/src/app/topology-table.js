@@ -55,13 +55,13 @@
     row.querySelector("[data-select-node]").click();
   });
 
-  // New details start at their top. On a narrow screen they are below the table.
+  // Bring all of the details into view: the panel is never higher than the
+  // window (styles.css). On a narrow screen they are below the table.
   document.body.addEventListener("htmx:afterSettle", (event) => {
     if (event.detail.target?.id !== "node-drawer") return;
-    const drawer = document.getElementById("node-drawer");
-    drawer.parentElement.scrollTop = 0;
-    if (window.matchMedia("(min-width: 64rem)").matches) return;
-    drawer.scrollIntoView({ block: "start" });
+    const wide = window.matchMedia("(min-width: 64rem)").matches;
+    const block = wide ? "nearest" : "start";
+    document.getElementById("node-drawer").scrollIntoView({ block });
   });
 
   // The filter form was made before the person clicked a sort link.

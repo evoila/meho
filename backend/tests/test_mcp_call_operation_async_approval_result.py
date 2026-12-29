@@ -66,7 +66,22 @@ def _call(client: TestClient, arguments: dict[str, Any], *, req_id: int = 1) -> 
     )
 
 
-def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
+def _check(client: TestClient, run_id: object, *, req_id: int = 1) -> Any:
+    """Read a run with ``check_operation_run``."""
+    return post_mcp(
+        client,
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": "tools/call",
+            "params": {"name": "check_operation_run", "arguments": {"run_id": str(run_id)}},
+        },
+    )
+
+
+def _structured(
+    response: Any, *, is_error: bool = False, tool: str = "check_operation_run"
+) -> dict[str, Any]:
     assert response.status_code == 200
     body = response.json()
     assert "error" not in body, body
@@ -74,7 +89,7 @@ def _structured(response: Any, *, is_error: bool = False) -> dict[str, Any]:
     assert result["isError"] is is_error, result
     structured: dict[str, Any] = json.loads(result["content"][0]["text"])
     assert structured == json.loads(result["content"][0]["text"])
-    entry = mcp_registry.get_tool("call_operation")
+    entry = mcp_registry.get_tool(tool)
     assert entry is not None
     jsonschema.validate(
         instance=structured,
@@ -89,11 +104,7 @@ async def _poll_until_parked(
     client: TestClient, run_id: str, *, connector_id: str = _CONNECTOR, op_id: str = _OP
 ) -> dict[str, Any]:
     for i in range(40):
-        resp = _call(
-            client,
-            {"connector_id": connector_id, "op_id": op_id, "run_id": run_id},
-            req_id=100 + i,
-        )
+        resp = _check(client, run_id, req_id=100 + i)
         data = _structured(resp)
         if data["status"] == "awaiting_approval":
             return data
@@ -196,7 +207,8 @@ async def test_async_parked_run_reads_approved_result_and_never_says_succeeded_w
                 },
             },
             req_id=1,
-        )
+        ),
+        tool="call_operation",
     )
     assert start["status"] == "pending"
     run_id = start["extras"]["run_id"]
@@ -226,13 +238,7 @@ async def test_async_parked_run_reads_approved_result_and_never_says_succeeded_w
         await session.commit()
 
     # Step 3: caller polls the same run_id -> receives approved result + handle support
-    done = _structured(
-        _call(
-            client,
-            {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": run_id},
-            req_id=2,
-        )
-    )
+    done = _structured(_check(client, run_id, req_id=2))
     assert done["status"] == "ok"
     assert done["result"] == {"stdout": ["line-1", "line-2"], "exit_code": 0}
     assert done["extras"]["run_id"] == run_id
@@ -282,9 +288,7 @@ async def test_approved_run_preserves_result_handle_on_poll(
         request_id=req_id, tenant_id=op.tenant_id, identity_sub=op.sub
     )
 
-    data = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)})
-    )
+    data = _structured(_check(client, run_id))
     assert data["status"] == "ok"
     assert data["handle"]["handle_id"] == handle_id
     assert data["handle"]["total_rows"] == 500
@@ -314,7 +318,7 @@ async def test_rejected_expired_withdrawn_states_return_plain_denied_via_run_id(
     )
 
     data = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(run_id)}),
+        _check(client, run_id),
         is_error=True,
     )
     assert data["status"] == "denied"
@@ -339,9 +343,7 @@ async def test_approved_still_running_and_unreadable_result_states_via_run_id(
     running_run = await _insert_parked_run(
         request_id=running_req, tenant_id=op.tenant_id, identity_sub=op.sub
     )
-    running = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(running_run)})
-    )
+    running = _structured(_check(client, running_run))
     assert running["status"] == "pending"
     assert running["extras"]["run_status"] == "running"
 
@@ -357,7 +359,7 @@ async def test_approved_still_running_and_unreadable_result_states_via_run_id(
         request_id=bad_req, tenant_id=op.tenant_id, identity_sub=op.sub
     )
     bad = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(bad_run)}),
+        _check(client, bad_run),
         is_error=True,
     )
     assert bad["status"] == "error"
@@ -393,9 +395,7 @@ async def test_other_caller_and_other_tenant_cannot_read_approved_run_via_run_id
         tenant_id=op.tenant_id,
         identity_sub="other-agent-sub",
     )
-    resp_other_caller = _call(
-        client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(other_caller_run)}
-    )
+    resp_other_caller = _check(client, other_caller_run)
     assert resp_other_caller.json()["error"]["code"] == -32602
     assert resp_other_caller.json()["error"]["data"]["reason"] == "unknown_run"
     assert secret_marker not in resp_other_caller.text
@@ -414,9 +414,7 @@ async def test_other_caller_and_other_tenant_cannot_read_approved_run_via_run_id
         tenant_id=other_tenant,
         identity_sub=op.sub,
     )
-    resp_other_tenant = _call(
-        client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(other_tenant_run)}
-    )
+    resp_other_tenant = _check(client, other_tenant_run)
     assert resp_other_tenant.json()["error"]["code"] == -32602
     assert resp_other_tenant.json()["error"]["data"]["reason"] == "unknown_run"
     assert secret_marker not in resp_other_tenant.text
@@ -448,7 +446,7 @@ async def test_reveal_secret_request_refused_and_missing_request_id_never_says_s
     reveal_run = await _insert_parked_run(
         request_id=reveal_req, tenant_id=op.tenant_id, identity_sub=op.sub
     )
-    resp = _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(reveal_run)})
+    resp = _check(client, reveal_run)
     data = _structured(resp, is_error=True)
     assert data["status"] == "denied"
     assert data["extras"]["run_status"] == "denied"
@@ -459,7 +457,7 @@ async def test_reveal_secret_request_refused_and_missing_request_id_never_says_s
         request_id=None, tenant_id=op.tenant_id, identity_sub=op.sub
     )
     no_req_data = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(no_req_run)}),
+        _check(client, no_req_run),
         is_error=True,
     )
     assert no_req_data["status"] == "error"
@@ -493,7 +491,7 @@ async def test_reveal_secret_request_refused_and_missing_request_id_never_says_s
         )
         await session.commit()
     bad_req_data = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(bad_req_run_id)}),
+        _check(client, bad_req_run_id),
         is_error=True,
     )
     assert bad_req_data["status"] == "error"
@@ -555,9 +553,7 @@ async def test_composite_step_approval_resolves_via_parent_run_id_and_rejects_mi
         connector_id=_CONNECTOR,
         op_id=parent_op,
     )
-    pending = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
-    )
+    pending = _structured(_check(client, run_id))
     assert pending["status"] == "awaiting_approval"
     assert pending["extras"]["run_status"] == "awaiting_approval"
 
@@ -577,9 +573,7 @@ async def test_composite_step_approval_resolves_via_parent_run_id_and_rejects_mi
         req.resume_result = composite_envelope
         await session.commit()
 
-    done = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
-    )
+    done = _structured(_check(client, run_id))
     assert done["status"] == "ok"
     assert done["result"] == {"stack": "edge-01", "deployed": True}
     assert done["extras"]["run_status"] == OperationRunStatus.SUCCEEDED
@@ -609,10 +603,7 @@ async def test_composite_step_approval_resolves_via_parent_run_id_and_rejects_mi
         op_id=parent_op,
     )
     tampered_resp = _structured(
-        _call(
-            client,
-            {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(tampered_run_id)},
-        ),
+        _check(client, tampered_run_id),
         is_error=True,
     )
     assert tampered_resp["status"] == "denied"
@@ -644,10 +635,7 @@ async def test_composite_step_approval_resolves_via_parent_run_id_and_rejects_mi
         op_id=parent_op,
     )
     other_resp = _structured(
-        _call(
-            client,
-            {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(other_run_id)},
-        ),
+        _check(client, other_run_id),
         is_error=True,
     )
     assert other_resp["status"] == "denied"
@@ -706,9 +694,7 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
     )
 
     # 1. A is approved and parked at B (pending): poll returns B's awaiting_approval
-    waiting_b = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
-    )
+    waiting_b = _structured(_check(client, run_id))
     assert waiting_b["status"] == "awaiting_approval"
     assert waiting_b["extras"]["run_status"] == "awaiting_approval"
     assert waiting_b["extras"]["approval_request_id"] == str(req_b_id)
@@ -729,9 +715,7 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
         row_b.resume_result = final_envelope
         await session.commit()
 
-    done = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
-    )
+    done = _structured(_check(client, run_id))
     assert done["status"] == "ok"
     assert done["result"] == {"stack": "edge-02", "stage": "complete"}
     assert done["extras"]["run_status"] == OperationRunStatus.SUCCEEDED
@@ -752,7 +736,7 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
             await session.commit()
 
         denied_later = _structured(
-            _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+            _check(client, run_id),
             is_error=True,
         )
         assert denied_later["status"] == "denied"
@@ -778,7 +762,7 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
         await session.commit()
 
     cycled = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+        _check(client, run_id),
         is_error=True,
     )
     assert cycled["status"] == "error"
@@ -800,7 +784,7 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
         await session.commit()
 
     missing_next = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+        _check(client, run_id),
         is_error=True,
     )
     assert missing_next["status"] == "error"
@@ -854,7 +838,7 @@ async def test_first_composite_step_denial_warns_prior_steps_and_sets_retry_fals
         op_id=parent_op,
     )
     resp = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+        _check(client, run_id),
         is_error=True,
     )
     assert resp["status"] == "denied"

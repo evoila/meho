@@ -47,7 +47,7 @@ def build_first_start_router() -> APIRouter:
         result = await first_start_list(operator)
         context: dict[str, object] = {
             "page_title": "First-start checks",
-            "active_surface": "",
+            "active_surface": "get-started",
             "result": result,
         }
         return get_templates().TemplateResponse(request, "first_start/index.html", context)

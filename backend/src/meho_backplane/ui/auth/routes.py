@@ -723,6 +723,7 @@ async def _persist_session_from_tokens(
                 operator.effective_tenant_role is TenantRole.TENANT_ADMIN
                 and is_human_principal(operator)
             ),
+            reader=operator.effective_tenant_role is TenantRole.READ_ONLY,
             client_block=build_client_block(operator),
             session_kind=kind_of_sign_in(tokens.return_to),
         )

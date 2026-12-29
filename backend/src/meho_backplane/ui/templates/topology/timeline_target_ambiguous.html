@@ -1,0 +1,36 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Recoverable 409 page for a timeline ``target`` filter that is an alias of
+  several targets. It links each of them by its name, which only one target has.
+-#}
+{% from "_ui_kit.html" import notice, page_header %}
+{% extends "base.html" %}
+
+{% block page_title %}Topology &middot; Timeline &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="space-y-4" data-test="timeline-target-ambiguous">
+  {{ page_header("Topology timeline") }}
+
+  {% call notice(
+    "Pick the target you mean. Its name belongs to one target only.",
+    tone="warning",
+    title='More than one target has the alias "' ~ target_filter ~ '".'
+  ) %}
+    <div class="flex flex-wrap gap-2" data-test="timeline-target-names">
+      {% for name in target_names %}
+        <a
+          class="btn btn-xs btn-outline h-auto min-h-6 max-w-full font-mono wrap-anywhere"
+          href="/ui/topology/timeline?target={{ name | urlencode }}"
+        >
+          {{ name }}
+        </a>
+      {% endfor %}
+    </div>
+  {% endcall %}
+
+  <a class="btn btn-sm btn-ghost" href="/ui/topology/timeline">Show the full feed</a>
+</section>
+{% endblock %}

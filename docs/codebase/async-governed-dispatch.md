@@ -222,8 +222,8 @@ the `main.py` lifespan alongside the other background sweeps.
 
 The MCP `call_operation` tool has the same async mode. `async: true` calls
 `OperationRunService.submit_call` and answers at once with
-`status="pending"` and `extras.run_id`. Calling `call_operation` again with
-the same `connector_id` / `op_id` and `run_id` reads the run through
+`status="pending"` and `extras.run_id`. A second tool, `check_operation_run`,
+takes that `run_id` and reads the run through
 `OperationRunService.poll` (tenant-scoped, like the REST poll route): a
 running call answers `pending` / `running` with `extras.started_at`, a
 finished call answers with its stored envelope. This is the route for long
@@ -233,9 +233,9 @@ multi-step calls made by an agent over MCP. Details:
 ## Waiting for a run to end (#5264)
 
 A run check can wait for the run to end. `GET /operations/runs/{handle}`
-takes `?wait_seconds=N` and the MCP check takes `wait_seconds`. Both call
-`OperationRunService.wait_until_done` after the first read (the MCP check
-first makes sure the run matches its `connector_id` / `op_id`). The answer
+takes `?wait_seconds=N` and the MCP tool `check_operation_run` takes
+`wait_seconds`. Both call `OperationRunService.wait_until_done` after the
+first read (the MCP tool first makes sure the caller started the run). The answer
 comes as soon as the run ends, or after N seconds with the run still
 `pending` / `running`. `0` (the default) answers at once, as before.
 

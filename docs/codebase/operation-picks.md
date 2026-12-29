@@ -41,7 +41,7 @@ searches and calls:
 
 Calls that MEHO makes for itself are not recorded: runbook steps, console
 pages and the run after an approval. A check of a background run
-(`call_operation` with `run_id`) is not a new call and is not recorded.
+(`check_operation_run`) is not a new call and is not recorded.
 The background run itself updates the outcome of its call record when it
 ends; the link to the search does not change.
 

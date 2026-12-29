@@ -541,10 +541,7 @@ async def test_mcp_status_check_of_a_run_writes_no_call_record(
         return {"status": "pending"}
 
     monkeypatch.setattr(operation_tools, "poll_call", fake_poll)
-    await operation_tools._call_operation_handler(
-        operator,
-        {"connector_id": _CONNECTOR, "op_id": "k8s.pod.list", "run_id": str(uuid.uuid4())},
-    )
+    await operation_tools._check_operation_run_handler(operator, {"run_id": str(uuid.uuid4())})
     assert await _calls() == []
 
 

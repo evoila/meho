@@ -87,10 +87,10 @@ OPERATION_TOOL_NAMES: tuple[str, ...] = (
 #:   started by a trigger carries the trigger's reference, and every
 #:   operation of the run is audited with it. The model must not replace it
 #:   (the same rule as ``work_ref`` on ``broadcast_announce``).
-#: * ``async``, ``run_id``, ``wait_seconds`` — background calls. The hosted
-#:   tool waits until each call ends (and waits for an approval when the call
-#:   needs one), so a background call and its status check are not needed.
-#:   The shared handler does not read these fields either.
+#: * ``async`` — background calls. The hosted tool waits until each call ends
+#:   (and waits for an approval when the call needs one), so a background call
+#:   is not needed, and neither is ``check_operation_run``. The shared handler
+#:   does not read this field either.
 #:
 #: ``list_operation_groups`` and ``search_operations`` leave out nothing.
 #: ``include_scores`` stays: it changes nothing but the ranked hits, and MEHO
@@ -98,7 +98,7 @@ OPERATION_TOOL_NAMES: tuple[str, ...] = (
 LEFT_OUT_FIELDS: dict[str, tuple[str, ...]] = {
     _LIST_OPERATION_GROUPS: (),
     _SEARCH_OPERATIONS: (),
-    _CALL_OPERATION: ("work_ref", "async", "run_id", "wait_seconds"),
+    _CALL_OPERATION: ("work_ref", "async"),
 }
 
 #: The discovery tools that carry the ``include_raw`` input.

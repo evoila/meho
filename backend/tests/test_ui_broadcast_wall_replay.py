@@ -279,10 +279,10 @@ class TestWallMode:
         body = response.text
         # The wall page is a standalone document, not the base.html shell:
         # no DaisyUI drawer chrome, no shared top bar, no sidebar
-        # "Surfaces" nav, no filter bar.
+        # "Workspaces" nav, no filter bar.
         assert "drawer-toggle" not in body
         assert "data-meho-topbar" not in body
-        assert "Surfaces" not in body
+        assert "Workspaces" not in body and "meho-tabs" not in body
         assert "Filter broadcast events" not in body
         # It is its own <title>, distinct from the in-chrome view.
         assert "Broadcast wall" in body
@@ -337,7 +337,7 @@ class TestWallMode:
             response = client.get("/ui/broadcast")
         body = response.text
         # Base chrome present; auto-scroll off (the default feed density).
-        assert "Surfaces" in body
+        assert "Workspaces" in body and "meho-tabs" in body
         assert "autoScroll: false" in body
         # The in-chrome view links to the wall view + offers the Last-24h tab.
         assert "/ui/broadcast?wall=1" in body

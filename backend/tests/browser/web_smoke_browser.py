@@ -34,6 +34,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from meho_backplane.ui.navigation import WORKSPACES
 from tests.browser import security_baseline
 from tests.browser._console import serve_console
 
@@ -86,6 +87,8 @@ class Site:
     console: str = ""
     login: str = ""
     menu: tuple[str, ...] = _PAGES
+    #: Address -> the addresses in the tabs of that page.
+    tabs: dict[str, tuple[str, ...]] = field(default_factory=dict)
     tenant: str = _TENANT
     #: Address -> the answer that takes the place of the good one.
     instead: dict[str, Callable[[], Response]] = field(default_factory=dict)
@@ -95,12 +98,14 @@ class Site:
 
     def page(self, path: str = _BAD, *, tenant: str | None = None, body: str = "") -> HTMLResponse:
         links = "".join(f'<li><a href="{href}">x</a></li>' for href in self.menu)
+        tabs = "".join(f'<a href="{href}">x</a>' for href in self.tabs.get(path, ()))
         feed = "<script>new EventSource('/ui/feed')</script>" if path == "/ui/broadcast" else ""
         return HTMLResponse(
             f'<!doctype html><link rel="stylesheet" href="/ui/static/app.css">'
             f'<link rel="icon" href="data:,"><script src="/ui/static/app.js"></script>'
             f'<body data-meho-tenant="{self.tenant if tenant is None else tenant}">'
             f'<nav class="meho-nav"><details>{links}</details></nav>'
+            f'<nav class="meho-tabs">{tabs}</nav>'
             f"{body or '<h1>Page</h1>'}{feed}{self.more if path == _BAD else ''}"
         )
 
@@ -122,7 +127,7 @@ class Site:
             answer = StreamingResponse(self.feed(request), media_type="text/event-stream")
         elif "session" not in request.cookies:
             answer = RedirectResponse("/ui/auth/login")
-        elif path in self.menu:
+        elif path in self.menu or any(path in found for found in self.tabs.values()):
             answer = self.page(path)
         else:
             answer = Response("not found", status_code=404)
@@ -215,8 +220,11 @@ def test_every_menu_page_of_the_real_console_passes(
     assert _failed(out) == []
     opened = re.findall(r"^\[ok\] (/ui/\S*)$", out, re.MULTILINE)
     assert set(opened) >= smoke.CORE
-    # Pages of the folded part of the menu too, and the one for an Admin only.
-    assert {"/ui/memory", "/ui/policy", "/ui/blocked-people"} <= set(opened)
+    # Every page: the ones in the menu, the ones in the tabs, the one for an Admin only.
+    # Not the guide: this install is empty, so ``/ui/`` leads to the settings file and
+    # no page shows the tabs of Home.
+    every = {page.href for workspace in WORKSPACES for page in workspace.pages}
+    assert sorted(opened) == sorted(every - {"/ui/get-started"})
 
 
 # --- a good stand-in ----------------------------------------------------------
@@ -230,6 +238,23 @@ def test_a_good_console_passes(
     out = capfd.readouterr().out
     assert re.findall(r"^\[ok\] (.+)$", out, re.MULTILINE) == ["sign-in", *_PAGES, "menu"]
     assert f"web smoke passed: {len(_PAGES)} pages opened, 0 failed checks" in out
+
+
+def test_the_tabs_of_a_page_are_opened_too(
+    site: Site, browser: Browser, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Also a tab that only the page of another tab shows, and each page once."""
+    first, second, third = "/ui/approvals", "/ui/audit", "/ui/deep"
+    site.menu = tuple(path for path in _PAGES if path != second)
+    site.tabs = {first: (first, second), second: (first, second, third)}
+    assert smoke.run(browser, site.console, _USER, _PASSWORD)
+    out = capfd.readouterr().out
+    opened = re.findall(r"^\[ok\] (/ui/\S*)$", out, re.MULTILINE)
+    assert opened == [*site.menu, second, third]
+
+    site.instead[third] = lambda: Response("no", status_code=500)
+    assert not smoke.run(browser, site.console, _USER, _PASSWORD)
+    assert _failed(capfd.readouterr().out) == [third]
 
 
 # --- one bad thing at a time --------------------------------------------------

@@ -202,10 +202,9 @@ class VisibleGroups:
 
     labels: Mapping[uuid.UUID, str]
     allowed: frozenset[uuid.UUID]
-    hidden: frozenset[uuid.UUID]
     unassigned: bool
-    #: No view and no read scope limits the caller. An empty ``hidden`` does not
-    #: say this: a target that MEHO has no row of any more is not in ``hidden``.
+    #: No view and no read scope limits the caller. ``allowed`` does not say
+    #: this: a node can name a target that MEHO has no row of any more.
     all_targets: bool
 
     def allows(self, target_id: uuid.UUID | None) -> bool:
@@ -316,11 +315,9 @@ async def read_visible_groups(
     in_view = await rows_in_view(targets)
     kept, without_target, scoped = await targets_in_read_scope(operator, in_view)
     labels = {row.id: row.name for row in targets}
-    allowed = frozenset(row.id for row in kept)
     return VisibleGroups(
         labels=labels,
-        allowed=allowed,
-        hidden=frozenset(labels) - allowed,
+        allowed=frozenset(row.id for row in kept),
         unassigned=without_target and not limited,
         all_targets=not limited and not scoped,
     )
@@ -330,11 +327,12 @@ def visible_node_conditions(
     visible: VisibleGroups, node: type[GraphNode] | AliasedClass[GraphNode]
 ) -> tuple[sa.ColumnElement[bool], ...]:
     """Which live nodes *node* the caller may see as an edge endpoint."""
-    if not visible.unassigned:
-        return (node.target_id.in_(visible.allowed),)
-    if visible.hidden:
-        return (sa.or_(node.target_id.is_(None), node.target_id.not_in(visible.hidden)),)
-    return ()
+    if visible.all_targets:
+        return ()
+    on_visible_target = node.target_id.in_(visible.allowed)
+    if visible.unassigned:
+        return (sa.or_(node.target_id.is_(None), on_visible_target),)
+    return (on_visible_target,)
 
 
 async def _load_inside(
@@ -351,14 +349,23 @@ async def _load_inside(
             raise PlaceNotFoundError
         place = TreePlace(target_id)
         part = await load_tree_part(
-            session, tenant_id, visible.labels, nodes_in_group(tenant_id, target_id)
+            session,
+            tenant_id,
+            visible.labels,
+            nodes_in_group(tenant_id, target_id),
+            limited=not visible.all_targets,
         )
     else:
         itself = sa.select(GraphNode.id).where(
             GraphNode.tenant_id == tenant_id, GraphNode.id == parent_id
         )
         part = await load_tree_part(
-            session, tenant_id, visible.labels, itself, _stated_inside(tenant_id, [parent_id])
+            session,
+            tenant_id,
+            visible.labels,
+            itself,
+            _stated_inside(tenant_id, [parent_id]),
+            limited=not visible.all_targets,
         )
         if parent_id not in part.nodes:
             raise PlaceNotFoundError
@@ -429,6 +436,7 @@ async def _load_around(
         visible.labels,
         sa.select(GraphNode.id).where(GraphNode.tenant_id == tenant_id, GraphNode.id.in_(ends)),
         _stated_inside(tenant_id, page),
+        limited=not visible.all_targets,
     )
     on_page = set(page)
     edges = [

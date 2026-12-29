@@ -49,7 +49,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import ColumnElement, Select, select
 
 from meho_backplane.db.models import GraphNode
 from meho_backplane.topology.identity_mode import NOT_LEGACY_SCOPE
@@ -134,6 +134,7 @@ async def resolve_node(
     kind: str | None = None,
     *,
     node_id: UUID | None = None,
+    visible: ColumnElement[bool] | None = None,
 ) -> GraphNode:
     """Resolve ``(tenant_id, name[, kind])`` to a unique :class:`GraphNode`.
 
@@ -181,6 +182,9 @@ async def resolve_node(
         node_id: Optional id of the one row that is meant. A link from a
             node carries it, because several sources can own the same
             ``(kind, name)``. The name and the tenant must still match.
+        visible: Optional condition on ``graph_node`` for a caller that may
+            not see every node. A row it leaves out is no candidate, so it
+            is in no error either.
 
     Returns:
         The matching :class:`~meho_backplane.db.models.GraphNode` ORM
@@ -196,6 +200,8 @@ async def resolve_node(
     stmt = _candidates(select(GraphNode), tenant_id, name, kind)
     if node_id is not None:
         stmt = stmt.where(GraphNode.id == node_id)
+    if visible is not None:
+        stmt = stmt.where(visible)
     rows = list((await session.execute(stmt)).scalars().all())
     return pick_unique_node(rows, name, kind)
 

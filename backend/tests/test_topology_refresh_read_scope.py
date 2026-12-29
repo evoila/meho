@@ -316,7 +316,7 @@ def test_console_refresh_outside_the_scope_is_403() -> None:
     response = _console_refresh("outside", sub=_SERVICE, kind="service")
 
     assert response.status_code == 403, response.text
-    assert response.json()["detail"].startswith("read_scope_denied:")
+    assert 'data-error-code="read_scope_denied"' in response.text
     assert _CountingConnector.calls == 0
     assert asyncio.run(_node_count()) == 0
 

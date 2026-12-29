@@ -208,6 +208,7 @@ WORKING_SURFACE_SORTED: tuple[str, ...] = (
     "add_to_memory",
     "ask_docs",
     "call_operation",
+    "check_operation_run",
     "list_doc_collections",
     "list_operation_groups",
     "list_targets",
@@ -240,6 +241,7 @@ WORKING_SURFACE_SORTED: tuple[str, ...] = (
 READ_ONLY_HINT_TOOLS: frozenset[str] = frozenset(
     {
         "ask_docs",
+        "check_operation_run",
         "list_doc_collections",
         "list_operation_groups",
         "list_targets",

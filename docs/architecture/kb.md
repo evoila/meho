@@ -5,7 +5,7 @@ Copyright (c) 2026 evoila Group
 
 # Knowledge base (G4.1)
 
-> Reads [CLAUDE.md](../../CLAUDE.md) postulate 5 (the agent surface is a narrow waist of meta-tools — `search_knowledge` / `add_to_knowledge` are 2 of the 26 working-surface tools listed in [`docs/codebase/mcp.md`](../codebase/mcp.md)) and postulate 7 (audit is synchronous, append-only). Sister to [operations-substrate.md](operations-substrate.md): that doc owns the dispatcher and the `endpoint_descriptor` table; this doc owns the kb layer that rides on the G0.4 `documents` retrieval substrate.
+> Reads [CLAUDE.md](../../CLAUDE.md) postulate 5 (the agent surface is a narrow waist of meta-tools — `search_knowledge` / `add_to_knowledge` are 2 of the 27 working-surface tools listed in [`docs/codebase/mcp.md`](../codebase/mcp.md)) and postulate 7 (audit is synchronous, append-only). Sister to [operations-substrate.md](operations-substrate.md): that doc owns the dispatcher and the `endpoint_descriptor` table; this doc owns the kb layer that rides on the G0.4 `documents` retrieval substrate.
 >
 > Covers the implementation that landed under [Initiative #331 G4.1](https://github.com/evoila/meho/issues/331) (Tasks #415-#420). The operator runbook that uses this surface is [`docs/cross-repo/kb-migration.md`](../cross-repo/kb-migration.md).
 
@@ -71,7 +71,7 @@ There is **no kb search route**. kb-scoped search rides the G0.4-T5 `POST /api/v
 
 ### MCP meta-tools (T3 #417)
 
-[`backend/src/meho_backplane/mcp/tools/knowledge.py`](../../backend/src/meho_backplane/mcp/tools/knowledge.py) — two of the 26 working-surface meta-tools:
+[`backend/src/meho_backplane/mcp/tools/knowledge.py`](../../backend/src/meho_backplane/mcp/tools/knowledge.py) — two of the 27 working-surface meta-tools:
 
 - **`search_knowledge(query?, slug?, filters?, limit?)`** — `op_class="read"`, `operator` role. With `query`: hybrid retrieval over the tenant's kb corpus. Default limit 10, cap 50. Returns `{"hits": [...]}` with a 200-char snippet per hit. With `slug` (#4138): returns the whole entry as `{"entry": {...}}`, through the same read as `meho://kb/{slug}`, and ignores the other arguments. Both arguments are optional in the schema; a call with neither gets `-32602`.
 - **`add_to_knowledge(slug, body, metadata?)`** — `op_class="write"`, `operator` role (deliberately **not** `tenant_admin` like the REST `POST` route: the agent surface is intentionally narrow; the audit row provides traceability, and the stricter REST gate is for fleet-wide bulk imports the agent surface does not perform). An `operator` can create entries and change only the entries it created (`own_entries_only`). `InvalidKbSlugError` → JSON-RPC `-32602`.

@@ -78,7 +78,7 @@ operator (or an agent, before recommending a destructive op) can ask
   `meho_topology_unannotate`, both `tenant_admin` only) — admin
   meta-tools in the `meho.*` namespace exposing the write half of
   the G9.2 surface. They are operator-plane tools, not on the
-  26-tool working surface: they are listed only for a `tenant_admin`
+  27-tool working surface: they are listed only for a `tenant_admin`
   session that asked for the `mcp:admin` scope. Both run through the
   dispatcher (`topology.annotate` / `topology.unannotate` on the
   synthetic `topology-graph-1.x` connector), so the policy gate runs
@@ -287,7 +287,7 @@ Each is a sibling of the others; none is a thin wrapper.
 - **MCP** — `meho_topology_annotate` and
   `meho_topology_unannotate` live in the `meho.*` admin namespace
   (tenant_admin only, operator-plane tools that need the `mcp:admin`
-  scope; not on the 26-tool working surface). The
+  scope; not on the 27-tool working surface). The
   read facet is `query_topology { kind: "edges", ... }` on the
   existing operator-role parametric tool — same primitive, the
   fourth `kind` value alongside `dependents` / `dependencies` /

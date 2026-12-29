@@ -59,12 +59,11 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphNode, Target
-from meho_backplane.operations.service_read_scopes import read_scope_denial
 from meho_backplane.settings import get_settings
-from meho_backplane.targets.caller_view import rows_in_view, view_hides_rows
+from meho_backplane.targets.caller_view import view_hides_rows
 from meho_backplane.topology.evidence import RelationClass, relation_class_for
 from meho_backplane.topology.identity_mode import NOT_LEGACY_SCOPE
 from meho_backplane.topology.query import (
@@ -73,6 +72,7 @@ from meho_backplane.topology.query import (
     _execute_within_deadline,
 )
 from meho_backplane.topology.stitch import STITCH_DISCOVERED_BY
+from meho_backplane.topology.visibility import NodeVisibility, visible_targets
 
 __all__ = [
     "DEFAULT_FOCUS_HOPS",
@@ -244,21 +244,10 @@ class _Walk:
 
 @dataclass(frozen=True, slots=True)
 class _Visibility:
-    """Targets this caller may see, and whether unassigned nodes are shown."""
+    """The nodes this caller may see, and the names of the targets they are on."""
 
     labels: Mapping[uuid.UUID, str]
-    hidden: frozenset[uuid.UUID]
-    allow_unassigned: bool
-
-    def node_condition(self, node: type[GraphNode] = GraphNode) -> sa.ColumnElement[bool] | None:
-        """Extra ``WHERE`` filter on *node*, or ``None`` when all are visible."""
-        if self.allow_unassigned:
-            if not self.hidden:
-                return None
-            return sa.or_(node.target_id.is_(None), node.target_id.not_in(self.hidden))
-        if not self.labels:
-            return sa.false()
-        return node.target_id.in_(self.labels)
+    nodes: NodeVisibility
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,7 +274,8 @@ async def open_focus_read(operator: Operator) -> AsyncIterator[FocusRead]:
             await session.execute(_ONE_SNAPSHOT_SQL)
         await _set_pg_timeout(session, deadline)
         targets = await _load_targets(session, operator.tenant_id, whole_rows=limited)
-        visibility = await _resolve_visibility(operator, targets, limited=limited)
+        kept, nodes = await visible_targets(operator, targets)
+        visibility = _Visibility({target.id: target.name for target in kept}, nodes)
         await _set_pg_timeout(session, deadline)
         yield FocusRead(session, operator.tenant_id, visibility, deadline)
 
@@ -368,27 +358,6 @@ async def _load_targets(
         sa.select(Target.id, Target.name, Target.product).where(Target.tenant_id == tenant_id)
     )
     return rows.all()
-
-
-async def _resolve_visibility(
-    operator: Operator, targets: Sequence[Any], *, limited: bool
-) -> _Visibility:
-    in_view = await rows_in_view(targets)
-    if operator.principal_kind is PrincipalKind.SERVICE:
-        kept = [
-            target
-            for target in in_view
-            if await read_scope_denial(operator=operator, target=target) is None
-        ]
-        allow_unassigned = (not limited) and (
-            await read_scope_denial(operator=operator, target=None) is None
-        )
-    else:
-        kept = in_view
-        allow_unassigned = not limited
-    labels = {target.id: target.name for target in kept}
-    hidden = frozenset(target.id for target in targets if target.id not in labels)
-    return _Visibility(labels=labels, hidden=hidden, allow_unassigned=allow_unassigned)
 
 
 async def _load_root(
@@ -503,15 +472,12 @@ def _step(
 
 
 def _live_node(tenant_id: uuid.UUID, visibility: _Visibility) -> tuple[sa.ColumnElement[bool], ...]:
-    conditions: list[sa.ColumnElement[bool]] = [
+    return (
         GraphNode.tenant_id == tenant_id,
         GraphNode.last_seen.is_not(None),
         NOT_LEGACY_SCOPE,
-    ]
-    scope_filter = visibility.node_condition()
-    if scope_filter is not None:
-        conditions.append(scope_filter)
-    return tuple(conditions)
+        visibility.nodes.condition(),
+    )
 
 
 def _live_edge(tenant_id: uuid.UUID) -> list[sa.ColumnElement[bool]]:

@@ -5,7 +5,7 @@ Copyright (c) 2026 evoila Group
 
 # Memory layer (G5.1)
 
-> Reads [CLAUDE.md](../../CLAUDE.md) postulate 5 (the agent surface is a narrow waist of meta-tools — `search_memory` / `add_to_memory` are 2 of the 26 working-surface tools listed in [`docs/codebase/mcp.md`](../codebase/mcp.md)) and postulate 7 (audit is synchronous, append-only). Sister to [docs/architecture/kb.md](kb.md): that doc owns the team-wide knowledge corpus that rides on the G0.4 retrieval substrate; this doc owns the per-operator × per-tenant memory layer that rides on the same substrate.
+> Reads [CLAUDE.md](../../CLAUDE.md) postulate 5 (the agent surface is a narrow waist of meta-tools — `search_memory` / `add_to_memory` are 2 of the 27 working-surface tools listed in [`docs/codebase/mcp.md`](../codebase/mcp.md)) and postulate 7 (audit is synchronous, append-only). Sister to [docs/architecture/kb.md](kb.md): that doc owns the team-wide knowledge corpus that rides on the G0.4 retrieval substrate; this doc owns the per-operator × per-tenant memory layer that rides on the same substrate.
 >
 > Covers the implementation that landed under [Initiative #332 G5.1](https://github.com/evoila/meho/issues/332) (Tasks #421-#427). The operator runbook that uses this surface is [`docs/cross-repo/memory-migration.md`](../cross-repo/memory-migration.md). Sibling Initiatives (auto-expiry + tenant-promotion in [#374 G5.2](https://github.com/evoila/meho/issues/374), laptop-local migration UX in [#375 G5.3](https://github.com/evoila/meho/issues/375)) extend this surface and have shipped; the read-side `expires_at` filter is wired here and the daily reap is G5.2's.
 
@@ -113,7 +113,7 @@ Every route binds two contextvars **before** the service call so the chassis [`A
 
 ### MCP meta-tools (T3 #423)
 
-[`backend/src/meho_backplane/mcp/tools/memory.py`](../../backend/src/meho_backplane/mcp/tools/memory.py) — two of the 26 working-surface meta-tools (Memory family):
+[`backend/src/meho_backplane/mcp/tools/memory.py`](../../backend/src/meho_backplane/mcp/tools/memory.py) — two of the 27 working-surface meta-tools (Memory family):
 
 - **`search_memory(query, scope?, limit?)`** — `op_class="read"`, `operator` role. Hybrid retrieval over the tenant's memory corpus; the SQL drops rows the RBAC matrix hides before ranking. Default limit 10, cap 50. Returns `{"hits": [...], "delivery", "omitted_hits", "snippet_max_chars"}` and declares an `outputSchema`. Each hit's snippet is inside the untrusted-text envelope; the response stays inside the shared completed-call wire limit (`delivery="partial"` when low-ranked hits were left out). Drives the agent's recall recipe (search → pick a hit → read its `locator` for the full body).
 - **`add_to_memory(body, scope, ttl?, slug?, metadata?, target_name?)`** — `op_class="write"`, `operator` role. The `body` field carries the memory text; the name aligns with `add_to_knowledge` and the REST `POST /api/v1/memory` body schema (renamed from `content` in v0.3.2 per [G0.9.1-T7 #779](https://github.com/evoila/meho/issues/779)). The `ttl` parameter accepts an ISO 8601 duration string (`"P7D"` for 7 days, `"PT1H"` for one hour); the handler parses it into a concrete `expires_at` before calling the service. `PermissionDeniedError` from the service → JSON-RPC `-32602` so the dispatcher's "invalid params" lane stays consistent.

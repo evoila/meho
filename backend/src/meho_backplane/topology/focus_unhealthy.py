@@ -229,9 +229,11 @@ async def _load_health(read: FocusRead, now: datetime | None) -> EstateHealth:
     """Health of the live nodes that the caller may see."""
 
     def visible(node: type[GraphNode]) -> sa.ColumnElement[bool]:
-        in_view = read.visibility.node_condition(node)
-        live = sa.and_(node.last_seen.is_not(None), not_legacy_scope(node.source_scope))
-        return live if in_view is None else sa.and_(live, in_view)
+        return sa.and_(
+            node.last_seen.is_not(None),
+            not_legacy_scope(node.source_scope),
+            read.visibility.nodes.condition(node),
+        )
 
     try:
         return await load_estate_health(read.session, read.tenant_id, now=now, visible=visible)

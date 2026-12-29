@@ -23,12 +23,11 @@
 -#}
 
 {% from "_components.html" import badge %}
+{% from "_ui_kit.html" import timestamp %}
 {% if rows %}
   {% for row in rows %}
     <li class="flex flex-wrap items-center gap-2 border-base-300 border-b pb-1" data-test="timeline-row">
-      <time class="text-xs text-muted font-mono" datetime="{{ row.valid_from.isoformat() }}">
-        {{ row.valid_from.isoformat() }}
-      </time>
+      {{ timestamp(row.valid_from, class="whitespace-nowrap text-xs text-muted") }}
       {{ badge(row.source, variant="outline", size="xs") }}
       {{ badge(row.change_kind, variant="quiet", size="xs") }}
       <span class="text-muted">{{ row.summary }}</span>

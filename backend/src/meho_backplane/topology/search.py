@@ -30,7 +30,8 @@ is false when more matches follow.
 
 **Who sees what.** The bound view of the targets and the read scope of a
 service login both apply. A node of a hidden target is not found and not
-counted, and its id gets the answer of an id that does not exist.
+counted, and its id gets the answer of an id that does not exist. The rule is
+in :mod:`~meho_backplane.topology.visibility`.
 
 **Fields.** The models below are the full list of what leaves MEHO.
 
@@ -42,19 +43,15 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import Final, Literal
 
 import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import GraphNode, GraphNodeIdentity, Target
-from meho_backplane.operations.card_reads import one_request
-from meho_backplane.operations.service_read_scopes import read_scope_denial
-from meho_backplane.targets.caller_view import rows_in_view, view_hides_rows
+from meho_backplane.db.models import GraphNode, GraphNodeIdentity
 from meho_backplane.topology.expand import GroupId, read_one_snapshot
 from meho_backplane.topology.explore import exact_identity_condition
 from meho_backplane.topology.grouping import (
@@ -66,6 +63,7 @@ from meho_backplane.topology.grouping import (
     load_target_labels,
     load_tree_part,
 )
+from meho_backplane.topology.visibility import read_node_visibility
 
 __all__ = [
     "DEFAULT_MATCHES",
@@ -179,23 +177,6 @@ class TopologyBranch(_Answer):
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _Visible:
-    """Which nodes a caller with a limit may see."""
-
-    target_ids: Sequence[uuid.UUID]
-    unassigned: bool
-
-    def condition(self, tenant_id: uuid.UUID) -> sa.ColumnElement[bool]:
-        seen: sa.ColumnElement[bool] = GraphNode.target_id.in_(self.target_ids)
-        if self.unassigned:
-            of_tenant = sa.select(Target.id).where(Target.tenant_id == tenant_id)
-            seen = sa.or_(
-                seen, GraphNode.target_id.is_(None), GraphNode.target_id.not_in(of_tenant)
-            )
-        return seen
-
-
 async def search_topology(
     operator: Operator,
     query: str,
@@ -214,7 +195,7 @@ async def search_topology(
     if not 1 <= limit <= MAX_MATCHES:
         raise ValueError(f"limit must be 1 to {MAX_MATCHES}")
     tenant_id = operator.tenant_id
-    seen = await _seen_by(operator)
+    visibility = await read_node_visibility(operator)
     rank = _rank(tenant_id, text)
 
     async with get_sessionmaker()() as session, session.begin():
@@ -222,7 +203,7 @@ async def search_topology(
         labels = await load_target_labels(session, tenant_id)
         found = (
             sa.select(GraphNode.id, GraphNode.name, rank.label("rank"))
-            .where(*live_node_conditions(tenant_id), *seen, rank.is_not(None))
+            .where(*live_node_conditions(tenant_id), visibility.condition(), rank.is_not(None))
             .subquery()
         )
         total = await session.scalar(sa.select(sa.func.count()).select_from(found))
@@ -231,7 +212,9 @@ async def search_topology(
             last = (
                 await session.execute(
                     sa.select(GraphNode.name, rank.label("rank")).where(
-                        GraphNode.tenant_id == tenant_id, GraphNode.id == cursor, *seen
+                        GraphNode.tenant_id == tenant_id,
+                        GraphNode.id == cursor,
+                        visibility.condition(),
                     )
                 )
             ).one_or_none()
@@ -248,7 +231,9 @@ async def search_topology(
             )
         rows = (await session.execute(page.limit(limit + 1))).all()
         more, rows = len(rows) > limit, rows[:limit]
-        tree = await _tree_of(session, tenant_id, labels, [row.id for row in rows])
+        tree = await _tree_of(
+            session, tenant_id, labels, [row.id for row in rows], limited=visibility.hides_nodes
+        )
 
     return TopologySearchPage(
         matches=[_match(tree, row.id, _MATCHED_ON[row.rank], labels) for row in rows],
@@ -267,12 +252,14 @@ async def read_branch(operator: Operator, node_id: uuid.UUID) -> TopologyBranch:
     tenant's, or is on a target the caller may not see.
     """
     tenant_id = operator.tenant_id
-    seen = await _seen_by(operator)
+    visibility = await read_node_visibility(operator)
     async with get_sessionmaker()() as session, session.begin():
         await read_one_snapshot(session)
         labels = await load_target_labels(session, tenant_id)
-        itself = sa.select(GraphNode.id).where(GraphNode.id == node_id, *seen)
-        tree = await load_tree_part(session, tenant_id, labels, itself)
+        itself = sa.select(GraphNode.id).where(GraphNode.id == node_id, visibility.condition())
+        tree = await load_tree_part(
+            session, tenant_id, labels, itself, limited=visibility.hides_nodes
+        )
         if node_id not in tree.nodes:
             raise NodeNotVisibleError
     above, complete = _above(tree, node_id)
@@ -288,32 +275,6 @@ async def read_branch(operator: Operator, node_id: uuid.UUID) -> TopologyBranch:
         ],
         branch_complete=complete,
     )
-
-
-async def _seen_by(operator: Operator) -> list[sa.ColumnElement[bool]]:
-    """What limits the nodes to those *operator* may see. Empty for no limit.
-
-    Closes its own session first, so one call never holds two connections.
-    """
-    limited = view_hides_rows()
-    if not limited and operator.principal_kind is not PrincipalKind.SERVICE:
-        return []
-    async with get_sessionmaker()() as session:
-        targets = (
-            await session.scalars(sa.select(Target).where(Target.tenant_id == operator.tenant_id))
-        ).all()
-    in_view = await rows_in_view(targets)
-    with one_request():  # the scope is read once
-        visible = _Visible(
-            target_ids=[
-                target.id
-                for target in in_view
-                if await read_scope_denial(operator=operator, target=target) is None
-            ],
-            unassigned=not limited
-            and await read_scope_denial(operator=operator, target=None) is None,
-        )
-    return [visible.condition(operator.tenant_id)]
 
 
 def _rank(tenant_id: uuid.UUID, text: str) -> sa.ColumnElement[int | None]:
@@ -344,11 +305,17 @@ async def _tree_of(
     tenant_id: uuid.UUID,
     labels: dict[uuid.UUID, str],
     node_ids: Sequence[uuid.UUID],
+    *,
+    limited: bool,
 ) -> TreePart:
     if not node_ids:
         return TreePart(nodes={}, children={}, other_containment=())
     return await load_tree_part(
-        session, tenant_id, labels, sa.select(GraphNode.id).where(GraphNode.id.in_(node_ids))
+        session,
+        tenant_id,
+        labels,
+        sa.select(GraphNode.id).where(GraphNode.id.in_(node_ids)),
+        limited=limited,
     )
 
 

@@ -68,6 +68,7 @@ from meho_backplane.topology.overview import (
     OverviewLink,
 )
 from meho_backplane.topology.structure import Estate, read_estate
+from meho_backplane.topology.visibility import read_node_visibility
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import humanize_relative
@@ -350,6 +351,7 @@ async def _read_page(session_ctx: UISessionContext, cursor: str | None) -> _Page
     overview = estate.overview
     status = await read_topology_status(
         session_ctx.tenant_id,
+        visibility=await read_node_visibility(operator),
         group_ids=[group.id for group in overview.groups.items],
         now=overview.as_of,
     )

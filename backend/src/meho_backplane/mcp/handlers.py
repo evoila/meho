@@ -103,6 +103,7 @@ from meho_backplane.db.models import AuditEventClass
 from meho_backplane.input_refusal import refusal_text
 from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.human_only import human_only_remediation
+from meho_backplane.mcp.moved_inputs import moved_inputs_hint
 from meho_backplane.mcp.profiles import (
     profile_admits,
     profile_admits_connector,
@@ -173,7 +174,9 @@ _log = structlog.get_logger(__name__)
 #: (MCP 2025-06-18 §Tools/Error Handling: a caught business or API failure
 #: is a tool execution error, ``isError: true``). Every other tool keeps
 #: ``isError: false``.
-_OPERATION_RESULT_TOOLS: Final[frozenset[str]] = frozenset({"call_operation", "preview_operation"})
+_OPERATION_RESULT_TOOLS: Final[frozenset[str]] = frozenset(
+    {"call_operation", "check_operation_run", "preview_operation"}
+)
 
 #: Envelope statuses that are tool execution errors. ``awaiting_approval``
 #: is not in the set: a call that waits for approval is a successful,
@@ -626,7 +629,8 @@ async def handle_tools_call(
         except jsonschema.ValidationError as exc:
             status_code = 400
             raise McpInvalidParamsError(
-                f"tools/call {name!r}: arguments failed inputSchema: {refusal_text(exc)}",
+                f"tools/call {name!r}: arguments failed inputSchema: {refusal_text(exc)}"
+                f"{moved_inputs_hint(name, arguments)}",
             ) from exc
 
         # The ticket id in the header is the gateway's; an argument with
@@ -844,9 +848,8 @@ async def _write_tool_call_row(
     # connector's safety floor stored): then the broadcast shows only the
     # aggregate, as for an op id in a secret class. The row the dispatcher
     # ran counts first; the row the caller named counts too. When this
-    # request saw no row picked (a call started in the background, a check
-    # of such a call, or a call that stopped early), every version the
-    # dispatcher could pick counts.
+    # request saw no row picked (a call started in the background, or a call
+    # that stopped early), every version the dispatcher could pick counts.
     _inner_secret_class: str | None = None
     if _wraps_inner_op and ran_op_class in SECRET_CLASSES:
         _inner_secret_class = ran_op_class

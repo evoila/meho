@@ -129,51 +129,37 @@ def _is_last_seen_only_change(snapshot: dict[str, Any] | None) -> bool:
     return True
 
 
-def _pick_kind_for_entry(rows: list[Row[Any]], net_kind: str) -> str:
-    """Pick a renderable ``kind`` from a resource's in-window history rows.
+def _pick_from_last_row(
+    rows: list[Row[Any]], net_kind: str, key: str, *, limited: bool
+) -> str | None:
+    """The value of *key* in the state that the last in-window row shows.
 
-    For a ``removed`` resource the operator wants to see what was
-    removed -- pull the ``kind`` from the pre-state of the last row.
-    For ``created`` / ``updated`` the post-state of the last row
-    carries the current kind. Falls back to ``"unknown"`` only when
-    both snapshot sides are missing (a legacy row from a pre-hook
-    era), preserving the entry rather than dropping it.
+    That is ``before`` for a ``removed`` resource (the operator wants to see
+    what was removed) and ``after`` for any other. When that state does not
+    have it (a legacy row from a pre-hook era), the other state gives it.
+
+    Not for a *limited* caller: the statement checked only the state that the
+    row shows, and the other one can be on a target that the caller may not see.
     """
-    last = rows[-1]
-    snapshot = _deserialise_snapshot(last._mapping["snapshot"])
-    if net_kind == "removed":
-        side = _snapshot_side(snapshot, "before")
-        if side is not None and "kind" in side:
-            return str(side["kind"])
-    side = _snapshot_side(snapshot, "after")
-    if side is not None and "kind" in side:
-        return str(side["kind"])
-    side = _snapshot_side(snapshot, "before")
-    if side is not None and "kind" in side:
-        return str(side["kind"])
-    return "unknown"
-
-
-def _pick_name_for_node_entry(rows: list[Row[Any]], net_kind: str) -> str | None:
-    """Pick a renderable ``name`` for a node entry from its history rows.
-
-    Mirror of :func:`_pick_kind_for_entry` for the ``name`` column.
-    Edges return ``None`` (the edge snapshot does not carry a name --
-    only endpoint FKs).
-    """
-    last = rows[-1]
-    snapshot = _deserialise_snapshot(last._mapping["snapshot"])
-    if net_kind == "removed":
-        side = _snapshot_side(snapshot, "before")
-        if side is not None and "name" in side:
-            return str(side["name"])
-    side = _snapshot_side(snapshot, "after")
-    if side is not None and "name" in side:
-        return str(side["name"])
-    side = _snapshot_side(snapshot, "before")
-    if side is not None and "name" in side:
-        return str(side["name"])
+    snapshot = _deserialise_snapshot(rows[-1]._mapping["snapshot"])
+    sides = ("before", "after") if net_kind == "removed" else ("after", "before")
+    for name in sides[:1] if limited else sides:
+        side = _snapshot_side(snapshot, name)
+        if side is not None and key in side:
+            return str(side[key])
     return None
+
+
+def _pick_kind_for_entry(rows: list[Row[Any]], net_kind: str, *, limited: bool = False) -> str:
+    """The ``kind`` of a diff entry; ``"unknown"`` rather than no entry at all."""
+    return _pick_from_last_row(rows, net_kind, "kind", limited=limited) or "unknown"
+
+
+def _pick_name_for_node_entry(
+    rows: list[Row[Any]], net_kind: str, *, limited: bool = False
+) -> str | None:
+    """The ``name`` of a node entry. An edge snapshot has none, only endpoint FKs."""
+    return _pick_from_last_row(rows, net_kind, "name", limited=limited)
 
 
 def net_change_kind(first_kind: str, last_kind: str) -> Literal["created", "updated", "removed"]:
@@ -230,12 +216,14 @@ def _build_diff_entry(
     source: Literal["node", "edge"],
     resource_id: UUID | None,
     changed_only: bool,
+    limited: bool = False,
 ) -> TopologyDiffEntry | None:
     """Fold one resource's history rows into a single :class:`TopologyDiffEntry`.
 
     Returns ``None`` when the entry should be suppressed under
     ``changed_only`` (an ``updated`` net-kind whose every in-window row
-    is a ``last_seen``-only refresh heartbeat).
+    is a ``last_seen``-only refresh heartbeat). *limited* says that the caller
+    may not see every node (:func:`_pick_from_last_row`).
 
     Summary format mirrors :func:`_format_node_summary` /
     :func:`_format_edge_summary` so the diff and timeline surfaces read
@@ -244,8 +232,8 @@ def _build_diff_entry(
     net_kind = _fold_to_net_kind(rows)
     if changed_only and net_kind == "updated" and _all_window_rows_are_last_seen_only(rows):
         return None
-    domain_kind = _pick_kind_for_entry(rows, net_kind)
-    name = _pick_name_for_node_entry(rows, net_kind) if source == "node" else None
+    domain_kind = _pick_kind_for_entry(rows, net_kind, limited=limited)
+    name = _pick_name_for_node_entry(rows, net_kind, limited=limited) if source == "node" else None
     if name is None:
         summary = f"{net_kind} {source} {domain_kind}"
     else:

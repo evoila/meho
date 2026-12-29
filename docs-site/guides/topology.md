@@ -212,8 +212,8 @@ forensic "what was the exact state before this change?" questions.
 
 ## Operator Console estate overview
 
-In the web console, **Topology** in the side menu opens the whole estate on one
-page: a card for each target and the links between them. A card shows how many
+In the web console, open **Systems** in the side menu, then the tab
+**Topology**. It shows the whole estate on one page: a card for each target and the links between them. A card shows how many
 nodes the target has, their health, when MEHO last read the target, and what
 changed in the last 24 hours. A dashed border marks a failure that comes from
 another node. **Show what is inside** opens a card: the nodes of the target

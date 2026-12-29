@@ -1574,7 +1574,7 @@ model, or resume endpoint):
      role floor of a standing grant, and the Admin checks of the
      settings, policy and tenant routes, and the role checks inside the
      pages of the web console (`ui/`): the write pages and forms, the
-     Admin buttons of the read pages, the menu entry "Blocked people",
+     Admin buttons of the read pages, the tab "Blocked people",
      the copies of the connector review, the list of the runbook runs
      and the role on the account page, and the confirm of the groups of
      a tenant import (`operations/ingest/service.py`), in the console
@@ -3633,10 +3633,12 @@ hidden as in a direct call.
 | MCP | `call_operation(connector_id, op_id, approval_request_id)` |
 | Web console | the request's page shows the summary (`resume_outcome`) |
 
-An agent on MCP that sends the request id as `run_id` gets a `-32602` error
+An agent on MCP that sends the request id as the `run_id` of
+`check_operation_run` gets a `-32602` error
 with `data.reason="run_id_is_approval_request"` and a text that names the
-way to read it (`approval_request_id`). Only the caller's own request in its
-tenant gets this text. A request of another person or another tenant gets the
+way to read it (`call_operation` with `approval_request_id`). Only the caller's own request in its
+tenant gets this text. A request of another person, another tenant or
+another tool profile, or on a connector that left the profile's list, gets the
 usual `unknown_run` (`_unknown_run_for` in `mcp/tools/_call_operation_async.py`).
 
 **The next step of a multi-step operation's own refusal.** A multi-step

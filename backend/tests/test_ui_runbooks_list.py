@@ -18,7 +18,7 @@ criteria on issue #1382:
   gets the graceful restricted-detail state; a ``tenant_admin`` (or
   post-completion operator) sees full steps.
 * Unauthenticated request to either route redirects per the chassis
-  convention; runbooks tile + sidebar link render on the dashboard.
+  convention; the page marks its tab.
 
 Suite shape mirrors :mod:`backend.tests.test_ui_kb_search` (the KB read
 surface precedent #870): a minimal FastAPI app wired with the BFF
@@ -822,20 +822,19 @@ def test_cross_tenant_detail_admin_404() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Dashboard tile + sidebar
+# Navigation
 # ---------------------------------------------------------------------------
 
 
-def test_dashboard_renders_runbooks_tile_and_sidebar_link() -> None:
-    """The dashboard renders the Runbooks tile + the sidebar link."""
+def test_the_runbooks_page_marks_its_tab_next_to_operations() -> None:
+    """Runbooks and Operations are the tabs of one workspace."""
     _seed_tenant(_TENANT_A, "tenant-a")
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/")
+        response = client.get("/ui/runbooks")
 
     assert response.status_code == 200, response.text
     body = response.text
-    # Tile + sidebar both link to /ui/runbooks.
-    assert 'href="/ui/runbooks"' in body
-    assert "Runbooks" in body
+    assert '<a href="/ui/runbooks" aria-current="page">Runbooks</a>' in body
+    assert '<a href="/ui/operations">Operations</a>' in body

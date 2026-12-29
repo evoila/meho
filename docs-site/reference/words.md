@@ -175,6 +175,6 @@ More: [One person in several tenants](../guides/several-tenants.md)
 
 ## Working surface
 
-The 26 tools that every MCP session sees by default. Four of them need the docs add-on, so some sessions see 22.
+The 27 tools that every MCP session sees by default. Four of them need the docs add-on, so some sessions see 23.
 
 More: [MCP surface and scopes](../clients/mcp-surface-and-scopes.md)

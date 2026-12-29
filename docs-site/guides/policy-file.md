@@ -30,7 +30,7 @@ change: see [Change the policy with your AI assistant](policy-with-your-assistan
 !!! note "On every install"
 
     The policy file needs no setting. Every install takes the commands
-    below, and the web console has the Policy page in its menu.
+    below, and the web console has the Policy page under **Settings**.
 
 The policy file is not part of the [settings file](settings-file.md). It
 has its own command, `meho policy`.

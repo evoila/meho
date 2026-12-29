@@ -8,7 +8,9 @@
 //     the time of the changes: the selected node would lead back;
 //   * [data-drawer-close] puts the page's own empty #node-drawer back;
 //   * "node not found" is shown in the drawer. By itself htmx throws the
-//     answer of a 404 away, and the drawer would still show the node before.
+//     answer of a 404 away, and the drawer would still show the node before;
+//   * a refresh that failed is shown under the Refresh button, for the same
+//     reason.
 //
 // A plain script, loaded before the script of the view.
 
@@ -58,7 +60,14 @@
 
   document.body.addEventListener("htmx:beforeSwap", (event) => {
     const { target, xhr } = event.detail;
-    if (!target || target.id !== "node-drawer" || xhr.status !== 404) return;
+    if (!target) return;
+    const nodeGone = target.id === "node-drawer" && xhr.status === 404;
+    // Only the route's own fragment has this header. The error page of a proxy
+    // in front of MEHO, or of a session that ended, does not belong there.
+    const refreshFailed =
+      target.id === "topology-refresh-result" &&
+      xhr.getResponseHeader("X-MEHO-Fragment") === "refresh-error";
+    if (!nodeGone && !refreshFailed) return;
     if (!(xhr.getResponseHeader("Content-Type") || "").startsWith("text/html")) return;
     event.detail.shouldSwap = true;
     event.detail.isError = false;

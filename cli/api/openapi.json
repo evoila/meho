@@ -11724,6 +11724,171 @@
         }
       }
     },
+    "/api/v1/runner-principals/{name}/checks": {
+      "get": {
+        "tags": [
+          "runner-principals"
+        ],
+        "summary": "List Checks Of Runner",
+        "description": "List the checks of one runner: its hand-written list, then its sensors by name.\n\nPaused sensors are listed too. Send ``next_cursor`` back as ``cursor`` for\nthe next page. A cursor MEHO did not give out is 422\n``runner_view_invalid_cursor``.",
+        "operationId": "list_checks_of_runner_api_v1_runner_principals__name__checks_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048,
+              "nullable": true,
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerCheckListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runner-principals/{name}/results": {
+      "get": {
+        "tags": [
+          "runner-principals"
+        ],
+        "summary": "List Results Of Runner",
+        "description": "List the stored results of one runner, newest first.\n\n``check_ref`` keeps only the results of one check. An item says which\ncheck ran, whether the call worked and the class of the error. It does not\nhold the answer of the target. Send ``next_cursor`` back as ``cursor`` for\nolder results. A cursor MEHO did not give out is 422\n``runner_view_invalid_cursor``.",
+        "operationId": "list_results_of_runner_api_v1_runner_principals__name__results_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "title": "Name"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "check_ref",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "nullable": true,
+              "title": "Check Ref"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048,
+              "nullable": true,
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerResultListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/principals/blocked": {
       "get": {
         "tags": [
@@ -12573,7 +12738,7 @@
           "checks"
         ],
         "summary": "Put Assignment",
-        "description": "Replace runner *runner*'s assignment document (a person with ``tenant_admin``).\n\nValidates every authored item before storing; a failing item is a\nstructured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``\n/ ``assignment_op_not_safe`` / ``assignment_op_requires_approval``) and\nnothing is written.",
+        "description": "Replace runner *runner*'s assignment document (a person with ``tenant_admin``).\n\nValidates every authored item before storing; a failing item is a\nstructured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``\n/ ``assignment_op_not_safe`` / ``assignment_op_not_typed`` /\n``assignment_op_requires_approval``) and nothing is written. An operation\nmade from an API file is ``assignment_op_not_typed``: a runner can run\nonly typed operations.",
         "operationId": "put_assignment_api_v1_checks_assignment__runner__put",
         "parameters": [
           {
@@ -13140,7 +13305,7 @@
           "sensors"
         ],
         "summary": "Create Sensor",
-        "description": "Create one sensor under the operator's tenant.\n\n``tenant_admin`` only. ``body.tenant_id`` is optional: when set, the\nsensor is created under that tenant (cross-tenant admin); when null,\nunder ``operator.tenant_id``. The safe-only guard refuses a non-safe or\nunknown op with 422; a duplicate name returns 409. A connector that does\nnot fit the target's product and version is refused with 422\n``sensor_connector_mismatch`` unless the body sets ``force``. A target\nwhose last probe failed and that has never answered a call is refused\nwith 422 ``sensor_target_never_answered`` unless the body sets ``force``.",
+        "description": "Create one sensor under the operator's tenant.\n\n``tenant_admin`` only. ``body.tenant_id`` is optional: when set, the\nsensor is created under that tenant (cross-tenant admin); when null,\nunder ``operator.tenant_id``. The safe-only guard refuses a non-safe or\nunknown op with 422; a duplicate name returns 409. A connector that does\nnot fit the target's product and version is refused with 422\n``sensor_connector_mismatch`` unless the body sets ``force``. A target\nwhose last probe failed and that has never answered a call is refused\nwith 422 ``sensor_target_never_answered`` unless the body sets ``force``.\nWith ``runner_name`` the runner must exist in the tenant (422\n``sensor_runner_unknown``), the op must be a typed op the runner can run\nunattended (422 ``sensor_runner_op_unsupported``), and the cadence must be\n``interval`` (422 ``sensor_runner_needs_interval``).",
         "operationId": "create_sensor_api_v1_sensors_post",
         "parameters": [
           {
@@ -50817,6 +50982,106 @@
         "title": "RunnerAssignment",
         "description": "The runner's current work assignment, fetched each tick.\n\n``assignment_version`` is an opaque digest the runner echoes back as\n``known_version`` so central can answer an unchanged assignment with a\n``304`` (see :meth:`RunnerClient.fetch_assignment`)."
       },
+      "RunnerCheckListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunnerCheckRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "RunnerCheckListResponse",
+        "description": "One page of the checks of a runner."
+      },
+      "RunnerCheckRead": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "sensor",
+              "list"
+            ],
+            "title": "Source",
+            "description": "`sensor`: a sensor with this `runner_name`. `list`: an item of the hand-written list of the runner."
+          },
+          "check_ref": {
+            "type": "string",
+            "title": "Check Ref",
+            "description": "The sensor id, or the `check_ref` of the list item."
+          },
+          "name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Name",
+            "description": "The sensor name; `null` for a list item."
+          },
+          "target_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Target Name"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SensorStatus",
+            "description": "A runner does not run a `paused` sensor. A list item is `active`."
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Interval Seconds",
+            "description": "The interval of a sensor. `null` for a list item: the runner runs it each time it asks for its list."
+          },
+          "cron_expr": {
+            "type": "string",
+            "nullable": true,
+            "title": "Cron Expr",
+            "description": "Set only for a sensor that was saved with a cron schedule."
+          },
+          "last_state": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded",
+              "critical",
+              "unknown",
+              "skip"
+            ],
+            "nullable": true,
+            "title": "Last State",
+            "description": "The last state of a sensor; `null` for a list item."
+          },
+          "last_evaluated_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "title": "Last Evaluated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "check_ref",
+          "target_name",
+          "op_id",
+          "status"
+        ],
+        "title": "RunnerCheckRead",
+        "description": "One check that a runner runs."
+      },
       "RunnerEnrollRequest": {
         "properties": {
           "enrollment_code": {
@@ -51233,6 +51498,82 @@
         ],
         "title": "RunnerResultBatch",
         "description": "A batch of results the runner reports (or spools) in one POST.\n\n``set_aside`` names the results of batches the runner set aside since its\nlast notice. ``set_aside_total`` and ``set_aside_last_at`` say how many\nbatches are in the runner's set-aside folder and when the newest one was\nset aside. All three stay empty on a batch without a notice, with one\nexception: after a start, the runner's first notice post sets\n``set_aside_total`` and ``set_aside_last_at`` also when it carries no\nnotice, so MEHO has the count of the folder again. MEHO reads at\nmost the first 1,000 entries of ``set_aside`` and skips the rest before it\nchecks any entry. Then it checks the entries one by one and skips each\nentry that is not a valid notice; the other entries are kept. It keeps a\n``set_aside_total`` that is a whole number from 0 to 2147483647 and a\n``set_aside_last_at`` that is a date-time text with a time zone; it drops\nany other value of these two (also ``true`` or a number) and still takes\nthe batch."
+      },
+      "RunnerResultListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunnerResultRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "RunnerResultListResponse",
+        "description": "One page of the results of a runner, newest first."
+      },
+      "RunnerResultRead": {
+        "properties": {
+          "result_uid": {
+            "type": "string",
+            "title": "Result Uid"
+          },
+          "check_ref": {
+            "type": "string",
+            "title": "Check Ref"
+          },
+          "sensor_name": {
+            "type": "string",
+            "nullable": true,
+            "title": "Sensor Name",
+            "description": "The sensor `check_ref` names; `null` when it names none."
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "refused",
+              "error"
+            ],
+            "title": "Status",
+            "description": "What the runner says about the call. It is not the state of a check."
+          },
+          "error": {
+            "type": "string",
+            "nullable": true,
+            "title": "Error"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Received At",
+            "description": "When MEHO got the result."
+          }
+        },
+        "type": "object",
+        "required": [
+          "result_uid",
+          "check_ref",
+          "op_id",
+          "status",
+          "error",
+          "received_at"
+        ],
+        "title": "RunnerResultRead",
+        "description": "One stored result of a runner, without the answer of the target."
       },
       "RunnerWorkItem": {
         "properties": {

@@ -8,10 +8,11 @@ they treat a failure:
 
 * **PUT-time validation** (:func:`store_assignment`) — every authored item
   must resolve to a live target and an *enabled*, ``safety_level == 'safe'``
-  endpoint descriptor. The first failure raises a typed
-  :mod:`meho_backplane.gateway.errors` exception (the route maps it to a
-  structured 422) and **nothing is stored** — an assignment PUT is a
-  full-document replace, so a partial store is never acceptable.
+  endpoint descriptor with a handler (an op made from an API file has none).
+  The first failure raises a typed :mod:`meho_backplane.gateway.errors`
+  exception (the route maps it to a structured 422) and **nothing is
+  stored** — an assignment PUT is a full-document replace, so a partial
+  store is never acceptable.
 
 * **GET-time materialisation** (:func:`materialize_assignment`) — each
   stored authored item is materialised into a wire
@@ -54,6 +55,7 @@ from meho_backplane.gateway import repository
 from meho_backplane.gateway.errors import (
     AssignmentOpNeedsApprovalError,
     AssignmentOpNotSafeError,
+    AssignmentOpNotTypedError,
     AssignmentOpUnknownError,
     AssignmentTargetUnknownError,
 )
@@ -218,6 +220,8 @@ async def _validate_authored_item(
         raise AssignmentOpNotSafeError(
             check_ref=item.check_ref, op=item.op, safety_level=descriptor.safety_level
         )
+    if not descriptor.handler_ref:
+        raise AssignmentOpNotTypedError(check_ref=item.check_ref, op=item.op)
     if _needs_approval(descriptor, policy):
         raise AssignmentOpNeedsApprovalError(check_ref=item.check_ref, op=item.op)
 

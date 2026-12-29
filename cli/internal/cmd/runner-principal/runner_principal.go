@@ -3,14 +3,21 @@
 
 // Package runnerprincipal hosts the cobra commands under
 // `meho runner-principal ...` for Initiative #2415 (#2502) — the scoped
-// per-runner service principal of the remote-execution gateway. v1 ships
-// four lifecycle verbs that wrap the REST surface
-// (`backend/src/meho_backplane/api/v1/runner_principals.py`):
+// per-runner service principal of the remote-execution gateway. Four
+// lifecycle verbs and two read verbs wrap the REST surface
+// (`backend/src/meho_backplane/api/v1/runner_principals.py` and
+// `runner_views.py`):
 //
 //   - `meho runner-principal list [--include-revoked] [--json]` — list active
 //     runner principals via GET /api/v1/runner-principals. Role: operator.
 //   - `meho runner-principal show <name> [--json]` — show one runner
 //     principal via GET /api/v1/runner-principals/{name}. Role: operator.
+//   - `meho runner-principal checks <name> [--json]` — list the checks the
+//     runner runs via GET /api/v1/runner-principals/{name}/checks. Role:
+//     operator.
+//   - `meho runner-principal results <name> [--check REF] [--limit N]
+//     [--cursor C] [--json]` — show the last results the runner sent via GET
+//     /api/v1/runner-principals/{name}/results. Role: operator.
 //   - `meho runner-principal register <name> [--owner-sub S] [--json]` —
 //     register a new runner principal via POST /api/v1/runner-principals.
 //     Creates a Keycloak client tagged kind=runner (principal_kind=runner,
@@ -46,7 +53,7 @@ import (
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "runner-principal",
-		Short: "Manage runner principals (register / list / show / revoke)",
+		Short: "Manage runner principals (register / list / show / checks / results / revoke)",
 		Long: "Manage tenant-scoped satellite-runner principals for the " +
 			"remote-execution gateway (Initiative #2415). A runner principal " +
 			"is a Keycloak client tagged kind=runner whose token carries " +
@@ -55,12 +62,14 @@ func NewRootCmd() *cobra.Command {
 			"caged to the gateway path prefixes and 403'd everywhere else. " +
 			"Write verbs (register / revoke) require tenant_admin, and register " +
 			"also requires a person, not a service or agent login; read verbs " +
-			"(list / show) are operator-level. register creates the Keycloak " +
+			"(list / show / checks / results) are operator-level. register creates the Keycloak " +
 			"client and a DB row; revoke turns the runner's Keycloak client off " +
 			"and deletes it (kill switch), and marks the row revoked.",
 	}
 	cmd.AddCommand(newListCmd())
 	cmd.AddCommand(newShowCmd())
+	cmd.AddCommand(newChecksCmd())
+	cmd.AddCommand(newResultsCmd())
 	cmd.AddCommand(newRegisterCmd())
 	cmd.AddCommand(newRevokeCmd())
 	return cmd

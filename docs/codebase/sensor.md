@@ -225,8 +225,11 @@ with a `runner_name` runs on that runner, never in the central check loop
 (`claim_due_sensors` leaves it out). Create accepts `runner_name` only when
 the runner exists, is not revoked and belongs to the tenant, and the op is
 one the runner can run unattended (`checks/runner_binding.py`, 422
-`sensor_runner_unknown` or `sensor_runner_op_unsupported`). An edit, and a
-Dashboard file import, of a bound Sensor refuse such an op too. The REST
+`sensor_runner_unknown` or `sensor_runner_op_unsupported`). An op made from an
+API file has no handler, so it is one of them. The cadence must be `interval`
+(422 `sensor_runner_needs_interval`). An edit, and a Dashboard file import, of
+a bound Sensor refuse such an op and a new cron schedule too. The 422 holds the
+validation-error list, with the reason in `msg` and the code in `type`. The REST
 body field is not nullable in the schema, so a typed client leaves it out
 when unset. `meho sensor create --runner` and the MCP tool (`meho_sensor_create`)
 set it. The runner's results set the state through `record_sensor_result`,

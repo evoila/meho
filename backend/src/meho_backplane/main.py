@@ -156,6 +156,9 @@ from meho_backplane.api.v1.runner_enrollment import router as api_v1_runner_enro
 from meho_backplane.api.v1.runner_principals import (
     router as api_v1_runner_principals_router,
 )
+from meho_backplane.api.v1.runner_views import (
+    router as api_v1_runner_views_router,
+)
 from meho_backplane.api.v1.scheduler import router as api_v1_scheduler_router
 from meho_backplane.api.v1.search_docs import router as api_v1_search_docs_router
 from meho_backplane.api.v1.sensor_acknowledgements import (
@@ -1523,6 +1526,7 @@ app.include_router(api_v1_agent_principals_router)
 # to the gateway path prefixes (see middleware.RUNNER_ALLOWED_PATH_PREFIXES).
 app.include_router(api_v1_runner_enrollment_router)
 app.include_router(api_v1_runner_principals_router)
+app.include_router(api_v1_runner_views_router)
 # The admin block list: block, unblock and list logins that MEHO refuses on
 # every request. Person-only; tenant_admin, and a platform admin for their own
 # block (with a fresh sign-in and a reason); no MCP tool.

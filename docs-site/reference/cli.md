@@ -4777,11 +4777,22 @@ meho runbook start <slug> [flags]
 
 ## `meho runner-principal`
 
-Manage runner principals (register / list / show / revoke)
+Manage runner principals (register / list / show / checks / results / revoke)
 
 ```
 meho runner-principal
 ```
+
+### `meho runner-principal checks`
+
+List the checks one runner runs (operator)
+
+```
+meho runner-principal checks <name> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit the checks as JSON ({items, next_cursor}) instead of the human table
 
 ### `meho runner-principal list`
 
@@ -4806,6 +4817,20 @@ meho runner-principal register <name> [flags]
 - `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw JSON instead of the human summary; it holds the runner and its one-time enrollment code
 - `--owner-sub` — OIDC sub of the kill-switch owner (defaults to the caller's sub)
+
+### `meho runner-principal results`
+
+Show the last results one runner sent (operator)
+
+```
+meho runner-principal results <name> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL recorded by the most recent `meho login`)
+- `--check` — show only the results of the check with this check ref
+- `--cursor` — where the next page starts (use the cursor the page before printed)
+- `--json` — emit the raw {items, next_cursor} JSON instead of the human table
+- `--limit` — max results per page (1..500, server default 50 when omitted)
 
 ### `meho runner-principal revoke`
 

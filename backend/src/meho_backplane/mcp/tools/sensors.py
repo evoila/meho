@@ -322,7 +322,7 @@ async def _create_handler(
     except SensorTargetNeverAnsweredError as exc:
         raise McpInvalidParamsError(f"{exc.error_code}: {exc}") from exc
     except SensorRunnerBindingError as exc:
-        raise McpInvalidParamsError(exc.error_code) from exc
+        raise McpInvalidParamsError(f"{exc.error_code}: {exc}") from exc
     except SensorNameConflictError as exc:
         raise McpInvalidParamsError(exc.error_code) from exc
     except SensorGraphNodeNotFoundError as exc:
@@ -339,7 +339,8 @@ _RUNNER_NAME_PROPERTY: Final[dict[str, Any]] = {
         "Name of a runner of this tenant that runs the check at its site "
         "(the central check loop does not run it). The runner must exist "
         "('sensor_runner_unknown') and be able to run the op unattended "
-        "('sensor_runner_op_unsupported'). Omit it for a central check."
+        "('sensor_runner_op_unsupported'). The cadence must be 'interval' "
+        "('sensor_runner_needs_interval'). Omit it for a central check."
     ),
 }
 

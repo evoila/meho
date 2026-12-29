@@ -76,7 +76,11 @@ from meho_backplane.checks.connector_fit import (
     with_connector_fit,
 )
 from meho_backplane.checks.repository import create_sensor, list_sensor_results
-from meho_backplane.checks.runner_binding import bind_sensor_to_runner, require_runner_can_run
+from meho_backplane.checks.runner_binding import (
+    bind_sensor_to_runner,
+    require_interval_for_runner,
+    require_runner_can_run,
+)
 from meho_backplane.checks.schemas import (
     SensorConnectorFit,
     SensorCreate,
@@ -502,12 +506,15 @@ async def _precheck_create(
     """The checks that run before :meth:`SensorAdminService.create` writes a row.
 
     Refuses a foreign ``identity_sub`` (#2699, a pure in-memory ownership
-    check, so it runs first), an unknown or non-safe op, and a connector that
+    check, so it runs first), a cron schedule for a runner, an unknown or
+    non-safe op, and a connector that
     does not fit the target unless ``force`` is set, and a target that has
     never answered unless ``force`` is set. When both are true, the mismatch
     refusal names the never-answered warning too. Returns the connector fit.
     """
     _require_owned_identity_sub(payload.identity_sub, created_by_sub)
+    if payload.runner_name is not None:
+        require_interval_for_runner(payload.cadence_kind)
     product, version, impl_id = parse_connector_id(payload.connector_id)
     descriptor = await lookup_descriptor(
         tenant_id=tenant_id,

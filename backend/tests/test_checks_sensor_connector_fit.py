@@ -832,6 +832,7 @@ async def test_sensors_page_row_shows_target_version_and_warning() -> None:
             found=2,
             total=2,
             pages=1,
+            sensors_truncated=False,
             refresh_url="/ui/checks",
         )
     )

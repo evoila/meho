@@ -145,6 +145,9 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         "bot",
         (
             NavPage("agents", "/ui/agents", "Agents"),
+            NavPage("agent-runs", "/ui/agents/runs", "Runs"),
+            NavPage("agent-principals", "/ui/agents/principals", "Principals"),
+            NavPage("agent-grants", "/ui/agents/grants", "Agent grants", _ADMIN, True),
             NavPage("scheduler", "/ui/scheduler", "Scheduler"),
             NavPage("event-source", "/ui/event-sources", "Event Sources"),
             NavPage("automation", "/ui/automation", "Automation", _READER),

@@ -17,6 +17,7 @@
                              so the operator keeps their input.
     * ``mode``            -- "create" | "elevate". In elevate mode the
                              ``expires_at`` field is required.
+    * ``agent``           -- the agent whose Grants tab opened the form, or "".
 
   The principal, the operation and the target are search fields
   (``_picker.html``). Each still takes typed text: a pattern, ``*`` or an id.
@@ -46,8 +47,11 @@
   </div>
 {%- endif -%}
 
+{#- Opened from an agent: the principal is that of the agent, and the answer goes
+    back to its Grants tab. -#}
+{%- if agent -%}<input type="hidden" name="agent" value="{{ agent }}" />{%- endif -%}
 <label class="flex flex-col gap-1">
-  <span class="text-sm font-medium">Principal sub</span>
+  <span class="text-sm font-medium">Principal</span>
   <input
     type="text"
     name="principal_sub"
@@ -55,14 +59,15 @@
     minlength="1"
     maxlength="512"
     value="{{ field_value('principal_sub') }}"
-    class="input input-bordered input-sm font-mono w-full {{ error_class('principal_sub', 'input-error') }}"
-    aria-label="Principal sub"
-    placeholder="agent:incident-triage"
-    {{ picker("principals") }}
+    class="input input-sm font-mono w-full {{ error_class('principal_sub', 'input-error') }}"
+    aria-label="Principal"
+    {% if agent %}readonly{% else %}placeholder="Search a principal"
+    {{ picker("principals") }}{% endif %}
     aria-describedby="grant-principal-hint"
   />
   <span id="grant-principal-hint" class="text-xs text-subtle">
-    The JWT <span class="font-mono">sub</span> of the agent principal this grant applies to.
+    {% if agent %}The login that <span class="font-mono">{{ agent }}</span> acts as.
+    {% else %}The login of the agent that gets this grant.{% endif %}
   </span>
   {{ error_for('principal_sub') }}
 </label>

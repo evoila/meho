@@ -1,0 +1,54 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The Identity tab of an agent: the login it acts as, and who else uses it.
+
+  Context: ``login`` is the registered principal or None, ``other_agents`` the
+  names of the other agents with the same login. The internal id that Keycloak has
+  for the login is not shown, as on the Principals page.
+-#}
+{% from "_ui_kit.html" import copy_id, facts, notice, timestamp %}
+{% extends "agents/_agent_page.html" %}
+
+{% block agent_tab_body %}
+  {% if login is none %}
+    {{ notice(
+         "MEHO has no principal with this login in this tenant, so nobody can revoke it here. An admin can pick a registered one with Edit.",
+         tone="warning", title="The login of this agent is not registered") }}
+  {% elif login.revoked %}
+    {{ notice(
+         "The login was revoked, so runs of this agent are refused. An admin can pick another login with Edit.",
+         tone="error", title="The login of this agent is revoked") }}
+  {% endif %}
+
+  {% set state %}
+    {% if login is none %}<span class="badge badge-sm badge-warning">not registered</span>
+    {% elif login.revoked %}<span class="badge badge-sm badge-error" data-revoked="true">revoked</span>
+    {% else %}<span class="badge badge-sm badge-success" data-revoked="false">active</span>{% endif %}
+  {% endset %}
+  {% set others %}
+    {% for other in other_agents[:20] %}<a class="link link-primary font-mono wrap-anywhere" href="/ui/agents/{{ other | urlencode }}">{{ other }}</a>{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}
+    {% if other_agents | length > 20 %} and {{ other_agents | length - 20 }} more{% endif %}
+  {% endset %}
+  {% set rows = [("Login name", copy_id(agent.identity_ref, name="login name", keep=none)), ("State", state)] %}
+  {% if login is not none %}
+    {% set rows = rows + [
+         ("Principal", login.name),
+         ("Owner", copy_id(login.owner_sub, name="owner", keep=none)),
+         ("Registered by", copy_id(login.created_by_sub, name="login", keep=none)),
+         ("Registered", timestamp(login.created_at)),
+       ] %}
+  {% endif %}
+  {% set rows = rows + [("Other agents with this login", others)] %}
+  <section class="card border border-base-300 bg-base-100 shadow-sm">
+    <div class="card-body gap-4 p-4">
+      <h2 class="text-base font-semibold">The login this agent acts as</h2>
+      {{ facts(rows) }}
+      <p class="text-sm text-muted">
+        Grants, blocks and the audit log name the agent by this login.
+        An admin revokes a login on the <a class="link link-primary" href="/ui/agents/principals">Principals</a> page.
+      </p>
+    </div>
+  </section>
+{% endblock %}

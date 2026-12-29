@@ -124,7 +124,7 @@ def _build_context(
     """Assemble the detail-page / status-panel template context."""
     return {
         "page_title": "Agent run",
-        "active_surface": "agents",
+        "active_surface": "agent-runs",
         "run": detail,
         "output_json": _pretty_json(detail.get("output")),  # type: ignore[arg-type]
         "poll_interval_seconds": _POLL_INTERVAL_SECONDS,

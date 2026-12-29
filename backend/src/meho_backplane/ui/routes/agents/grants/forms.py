@@ -89,6 +89,7 @@ from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import subject_ref
 from meho_backplane.ui.routes.agents.grants.views import _fetch_grant_or_404
+from meho_backplane.ui.routes.agents.views import fetch_agent_or_404, is_agent_name, validate_name
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -153,7 +154,7 @@ def _build_form_context(csrf_token: str, *, mode: str) -> dict[str, object]:
     """Build the template context shared by the create + elevate modals."""
     return {
         "page_title": "Agent grants",
-        "active_surface": "agents",
+        "active_surface": "agent-grants",
         "csrf_token": csrf_token,
         "mode": mode,
         "verdicts": [verdict.value for verdict in GrantVerdict],
@@ -161,45 +162,55 @@ def _build_form_context(csrf_token: str, *, mode: str) -> dict[str, object]:
         # Bare-form render carries no errors / submitted values.
         "errors": {},
         "values": {},
+        "agent": "",
     }
 
 
-def _redirect_to_list() -> HTMLResponse:
-    """Return a 204 + ``HX-Redirect`` so HTMX reloads the grants table."""
-    return HTMLResponse(
-        status_code=status.HTTP_204_NO_CONTENT,
-        headers={"HX-Redirect": "/ui/agents/grants"},
-    )
+def _redirect_back(agent: str = "") -> HTMLResponse:
+    """Return a 204 + ``HX-Redirect`` to the page the form was opened from.
+
+    That is the Grants tab of *agent*, else the list of all agent grants.
+    *agent* comes from the browser, so only a real agent name gets into the
+    address.
+    """
+    page = f"/ui/agents/{agent}/grants" if is_agent_name(agent) else "/ui/agents/grants"
+    return HTMLResponse(status_code=status.HTTP_204_NO_CONTENT, headers={"HX-Redirect": page})
+
+
+async def _render_empty_form(
+    request: Request, session_ctx: UISessionContext, *, mode: str, agent: str
+) -> HTMLResponse:
+    """Render the create or the elevate form.
+
+    With *agent*, the form is for the login of that agent: its principal is
+    filled in and cannot be typed. The agent is read in the tenant of the
+    session, so the name of an agent of another tenant is a 404.
+    """
+    csrf_token = mint_csrf_token(str(session_ctx.session_id))
+    context = _build_form_context(csrf_token, mode=mode)
+    if agent:
+        validate_name(agent)
+        definition = await fetch_agent_or_404(session_ctx, agent)
+        context["agent"] = definition.name
+        context["values"] = {"principal_sub": definition.identity_ref}
+    template = f"agents/grants/_{mode}_modal.html"
+    response = get_templates().TemplateResponse(request, template, context)
+    set_csrf_cookie(response, csrf_token)
+    return response
 
 
 async def render_create_modal(
-    request: Request,
-    session_ctx: UISessionContext,
+    request: Request, session_ctx: UISessionContext, *, agent: str = ""
 ) -> HTMLResponse:
     """Render the HTMX-loaded create-grant modal (tenant_admin-gated route)."""
-    csrf_token = mint_csrf_token(str(session_ctx.session_id))
-    response = get_templates().TemplateResponse(
-        request,
-        "agents/grants/_create_modal.html",
-        _build_form_context(csrf_token, mode="create"),
-    )
-    set_csrf_cookie(response, csrf_token)
-    return response
+    return await _render_empty_form(request, session_ctx, mode="create", agent=agent)
 
 
 async def render_elevate_modal(
-    request: Request,
-    session_ctx: UISessionContext,
+    request: Request, session_ctx: UISessionContext, *, agent: str = ""
 ) -> HTMLResponse:
     """Render the HTMX-loaded elevate modal (``expires_at`` required)."""
-    csrf_token = mint_csrf_token(str(session_ctx.session_id))
-    response = get_templates().TemplateResponse(
-        request,
-        "agents/grants/_elevate_modal.html",
-        _build_form_context(csrf_token, mode="elevate"),
-    )
-    set_csrf_cookie(response, csrf_token)
-    return response
+    return await _render_empty_form(request, session_ctx, mode="elevate", agent=agent)
 
 
 async def render_revoke_modal(
@@ -207,6 +218,7 @@ async def render_revoke_modal(
     session_ctx: UISessionContext,
     *,
     grant_id: UUID,
+    agent: str = "",
 ) -> HTMLResponse:
     """Render the revoke-confirm modal (404 on absent / cross-tenant id).
 
@@ -219,8 +231,9 @@ async def render_revoke_modal(
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "page_title": "Agent grants",
-        "active_surface": "agents",
+        "active_surface": "agent-grants",
         "csrf_token": csrf_token,
+        "agent": agent if is_agent_name(agent) else "",
         "grant": {
             "id": str(grant.id),
             "principal_sub": grant.principal_sub,
@@ -299,6 +312,7 @@ async def _persist_grant(
     payload: AgentGrantCreate,
     mode: str,
     raw_values: dict[str, object],
+    agent: str,
 ) -> HTMLResponse:
     """Persist a validated grant payload, re-rendering the modal on a service error.
 
@@ -317,6 +331,7 @@ async def _persist_grant(
             mode=mode,
             field_errors={"__root__": TOUCH_ON_GRANTS_PAGE},
             values=raw_values,
+            agent=agent,
         )
     service = AgentGrantService()
     try:
@@ -328,6 +343,7 @@ async def _persist_grant(
             mode=mode,
             field_errors=_service_error_to_field(exc.message),
             values=raw_values,
+            agent=agent,
         )
     _log.info(
         "ui_agent_grant_create",
@@ -340,7 +356,7 @@ async def _persist_grant(
         grant_id=str(entry.id),
         is_elevation=payload.expires_at is not None,
     )
-    return _redirect_to_list()
+    return _redirect_back(agent)
 
 
 def _service_error_to_field(message: str) -> dict[str, str]:
@@ -374,6 +390,7 @@ async def submit_create(
     target_scope: str | None,
     verdict: str,
     expires_at: str | None,
+    agent: str = "",
 ) -> HTMLResponse:
     """Build an :class:`AgentGrantCreate` and persist it via the service.
 
@@ -407,6 +424,7 @@ async def submit_create(
             mode="create",
             exc=exc,
             values=raw_values,
+            agent=agent,
         )
     return await _persist_grant(
         request,
@@ -415,6 +433,7 @@ async def submit_create(
         payload=payload,
         mode="create",
         raw_values=raw_values,
+        agent=agent,
     )
 
 
@@ -428,6 +447,7 @@ async def submit_elevate(
     target_scope: str | None,
     verdict: str,
     expires_at: str | None,
+    agent: str = "",
 ) -> HTMLResponse:
     """Build an :class:`AgentElevationCreate` and persist it via the service.
 
@@ -461,6 +481,7 @@ async def submit_elevate(
             mode="elevate",
             exc=exc,
             values=raw_values,
+            agent=agent,
         )
     return await _persist_grant(
         request,
@@ -469,6 +490,7 @@ async def submit_elevate(
         payload=payload,
         mode="elevate",
         raw_values=raw_values,
+        agent=agent,
     )
 
 
@@ -477,6 +499,7 @@ async def submit_revoke(
     operator: Operator,
     *,
     grant_id: UUID,
+    agent: str = "",
 ) -> HTMLResponse:
     """Revoke one grant by id.
 
@@ -515,7 +538,7 @@ async def submit_revoke(
         operator_sub=session_ctx.operator_sub,
         grant_id=str(grant_id),
     )
-    return _redirect_to_list()
+    return _redirect_back(agent)
 
 
 def _render_form_with_errors(
@@ -524,6 +547,7 @@ def _render_form_with_errors(
     csrf_session_id: str,
     mode: str,
     values: dict[str, object],
+    agent: str = "",
     exc: ValidationError | ValueError | None = None,
     field_errors: dict[str, str] | None = None,
 ) -> HTMLResponse:
@@ -547,6 +571,7 @@ def _render_form_with_errors(
     context = _build_form_context(csrf_token, mode=mode)
     context["errors"] = errors
     context["values"] = values
+    context["agent"] = agent if is_agent_name(agent) else ""
     template = (
         "agents/grants/_create_modal.html"
         if mode == "create"

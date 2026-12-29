@@ -1,0 +1,45 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  One page of agent runs: the table and the links to the newer and the older runs.
+
+  The runs list includes it and answers it for a filter change; htmx swaps it into
+  ``#agent-runs-table``. The Runs tab of an agent includes it with ``one_agent``
+  set: then the Agent column is left out.
+
+  Context: ``runs.pages.read_runs_page``.
+-#}
+{% from "_components.html" import button %}
+{% from "_ui_kit.html" import notice %}
+{% set one_agent = one_agent | default(false) %}
+<div id="agent-runs-table" class="space-y-3">
+  <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+    <table class="table table-sm">
+      <thead>
+        <tr>
+          <th>Run</th>
+          <th>Status</th>
+          {% if not one_agent %}<th>Agent</th>{% endif %}
+          <th>Trigger</th>
+          <th>Model</th>
+          <th>Change ticket</th>
+          <th>Created</th>
+          <th>Duration</th>
+          <th><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      {% include "agents/runs/_table_rows.html" %}
+    </table>
+  </div>
+  {% if older_not_listed %}
+    {{ notice("Older runs exist. The console does not page further back; use a filter to find them.", tone="warning") }}
+  {% endif %}
+  {% if newer_href or older_href %}
+    <nav class="flex items-center justify-end gap-2" aria-label="Pages of runs">
+      {% if rows %}<span class="text-sm text-muted">Runs {{ first_row }} to {{ first_row + rows | length - 1 }}</span>{% endif %}
+      {% if newer_href %}{{ button("Newer", href=newer_href, extra={"rel": "prev"}) }}{% endif %}
+      {% if older_href %}{{ button("Older", href=older_href, extra={"rel": "next"}) }}{% endif %}
+    </nav>
+  {% endif %}
+</div>

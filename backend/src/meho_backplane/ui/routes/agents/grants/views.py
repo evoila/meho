@@ -35,6 +35,7 @@ two cannot drift apart.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Final
 from uuid import UUID
 
@@ -43,6 +44,8 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.agents.grant_schemas import AgentGrantRead
 from meho_backplane.agents.grants import AgentGrantService
+from meho_backplane.agents.live_grants import read_target_names
+from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.timestamps import as_utc
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import (
@@ -122,7 +125,9 @@ def _target_scope_display(target_scope: str | None) -> str:
     return target_scope
 
 
-def _row_context(grant: AgentGrantRead) -> dict[str, object]:
+def _row_context(
+    grant: AgentGrantRead, target_names: Mapping[str, str] | None = None
+) -> dict[str, object]:
     """Project an :class:`AgentGrantRead` into the table-row dict shape."""
     return {
         "id": str(grant.id),
@@ -134,6 +139,8 @@ def _row_context(grant: AgentGrantRead) -> dict[str, object]:
         "subject": subject_ref(grant.principal_sub, grant.principal_name),
         "op_pattern": grant.op_pattern,
         "target_scope": grant.target_scope,
+        # None for every target, and for a target that MEHO cannot find.
+        "target_name": (target_names or {}).get(str(grant.target_scope).lower()),
         "target_scope_display": _target_scope_display(grant.target_scope),
         "verdict": grant.verdict,
         "verdict_badge": verdict_badge_class(grant.verdict),
@@ -148,10 +155,12 @@ def _row_context(grant: AgentGrantRead) -> dict[str, object]:
     }
 
 
-def _detail_context(grant: AgentGrantRead) -> dict[str, object]:
+def _detail_context(
+    grant: AgentGrantRead, target_names: Mapping[str, str] | None = None
+) -> dict[str, object]:
     """Project an :class:`AgentGrantRead` into the detail-template shape."""
     return {
-        **_row_context(grant),
+        **_row_context(grant, target_names),
         "tenant_id": str(grant.tenant_id),
         "updated_at": as_utc(grant.updated_at),
     }
@@ -180,10 +189,19 @@ def _common_context(session_ctx: UISessionContext, csrf_token: str) -> dict[str,
     """Build the dict shared across every grants template render."""
     return {
         "page_title": "Agent grants",
-        "active_surface": "agents",
+        "active_surface": "agent-grants",
         "operator_sub": session_ctx.operator_sub,
         "csrf_token": csrf_token,
     }
+
+
+async def _names_of_targets(
+    session_ctx: UISessionContext, grants: list[AgentGrantRead]
+) -> dict[str, str]:
+    """The names of the targets that *grants* are for, within the session's tenant."""
+    scopes = [grant.target_scope for grant in grants if grant.target_scope]
+    async with get_sessionmaker()() as session:
+        return await read_target_names(session, session_ctx.tenant_id, scopes)
 
 
 async def render_index(
@@ -208,14 +226,18 @@ async def render_index(
         session_ctx.tenant_id,
         principal_sub=cleaned_principal or None,
         include_expired=include_expired,
-        limit=LIST_LIMIT,
+        limit=LIST_LIMIT + 1,
     )
+    more = len(grants) > LIST_LIMIT
+    grants = grants[:LIST_LIMIT]
+    names = await _names_of_targets(session_ctx, grants)
     is_htmx = is_htmx_request(request)
     csrf_token, set_csrf = _resolve_list_csrf(request, str(session_ctx.session_id), is_htmx=is_htmx)
     context: dict[str, object] = {
         **_common_context(session_ctx, csrf_token),
-        "grants": [_row_context(grant) for grant in grants],
+        "grants": [_row_context(grant, names) for grant in grants],
         "grant_count": len(grants),
+        "more_grants": more,
         "filter_principal_sub": cleaned_principal or "",
         "include_expired": include_expired,
         # The whole surface is tenant_admin (the hard gate already
@@ -265,10 +287,11 @@ async def render_detail(
     are immutable rows).
     """
     grant = await _fetch_grant_or_404(session_ctx, grant_id)
+    names = await _names_of_targets(session_ctx, [grant])
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         **_common_context(session_ctx, csrf_token),
-        "grant": _detail_context(grant),
+        "grant": _detail_context(grant, names),
         "can_write": True,
     }
     template_name = (

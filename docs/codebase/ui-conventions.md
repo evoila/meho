@@ -35,7 +35,7 @@ work:
 |---|---|
 | `timestamp(at, relative=false)` | Any time: `2026-12-22 14:45 UTC`, or `3 min ago`, with the seconds in the hint. Takes a `datetime` or ISO text, with or without a zone. |
 | `value(content)` | Any stored value: `—` for none, `true` / `false`, a list as JSON. |
-| `copy_id(id, name="request id")` | An id, SHA or digest: 12 characters and a button that copies all of it. Never a secret. |
+| `copy_id(id, name="request id")` | An id, SHA or digest: 12 characters and a button that copies all of it. `keep=none, wrap=true` shows all of it, on more lines. Never a secret. |
 | `notice(message, tone, title)` | A message in the page, readable in both themes. |
 | `empty_state(title, body, action)` | A list without rows. |
 | `facts([(name, value), …])` | Names and values of one thing. |
@@ -294,6 +294,7 @@ lets the person search for the record. Turn it on for a text field:
 | `connectors` | connectors with such an operation | the connector id |
 | `agents` | agent definitions, also those that are off | the name, or with `writes="id"` the id |
 | `principals` | agent principals that are not revoked | the client id, `agent:<name>` |
+| `people` | the people in the role groups of the tenant, read from Keycloak; only for an Admin who is a person | the name, or with `writes="id"` the login id |
 
 - **The server still decides.** The field stays a text field: a pattern, `*` or a
   pasted id is sent as typed. Check it on the server as before.

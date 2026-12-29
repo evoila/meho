@@ -14,6 +14,7 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -22,7 +23,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 from structlog.testing import capture_logs
 
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import RoleGroup, TenantRole
+from meho_backplane.auth.tenant_people import (
+    GroupPeople,
+    PeopleNotReadError,
+    Person,
+    TenantPeople,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentDefinition,
@@ -33,6 +40,7 @@ from meho_backplane.db.models import (
     Tenant,
     TenantOperationSetting,
 )
+from meho_backplane.policy import explain_logins
 from meho_backplane.targets.caller_view import NoTargetViewError
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import create_session
@@ -353,7 +361,7 @@ def test_at_most_fifty_and_the_answer_says_when_there_are_more(records: None, ki
 @pytest.mark.parametrize(
     ("kind", "params"),
     [
-        ("people", {}),
+        ("planets", {}),
         ("targets", {"limit": "51"}),
         ("targets", {"limit": "0"}),
         ("targets", {"limit": "many"}),
@@ -412,4 +420,68 @@ def test_the_macro_escapes_and_every_form_names_a_known_kind() -> None:
         if path.name != "_picker.html"
         for kind in re.findall(r'\{\{ picker\("(\w+)"', path.read_text(encoding="utf-8"))
     }
-    assert used == set(_KINDS)
+    # "people" comes from Keycloak and has its own tests, at the end.
+    assert used == {*_KINDS, "people"}
+
+
+# --- people, read from Keycloak -------------------------------------------------
+
+
+def _people_of(monkeypatch: pytest.MonkeyPatch, *usernames: str) -> AsyncMock:
+    people = tuple(
+        Person(
+            id=f"id-of-{name}",
+            username=name,
+            name=_SECRET,
+            enabled=True,
+            service_login=False,
+            several_groups=False,
+            own_values=False,
+        )
+        for name in usernames
+    )
+    groups = dict.fromkeys(RoleGroup, ())
+    groups[next(iter(RoleGroup))] = (GroupPeople(path="/made-up", people=people),)
+    reader = AsyncMock(return_value=TenantPeople(by_role=groups, no_access=(), platform_admins=()))
+    monkeypatch.setattr(explain_logins, "read_tenant_people", reader)
+    return reader
+
+
+@pytest.mark.parametrize("tenant", [_A, _B])
+def test_an_admin_finds_the_people_of_the_own_tenant(
+    records: None, monkeypatch: pytest.MonkeyPatch, tenant: uuid.UUID
+) -> None:
+    reader = _people_of(monkeypatch, "ada", "adam", "berta")
+    admin = {"tenant": tenant, "role": TenantRole.TENANT_ADMIN}
+
+    assert _names("people", **admin) == ["ada", "adam", "berta"]
+    assert _names("people", q="ADA", **admin) == ["ada", "adam"]
+    # The form shows the name of the id that it holds.
+    assert _names("people", q="id-of-berta", **admin) == ["berta"]
+    assert _page("people", limit="2", **admin)["complete"] is False
+    assert {call.args[0] for call in reader.await_args_list} == {tenant}
+    # Only a platform admin may learn who the platform admins are.
+    assert {call.kwargs["show_platform_admins"] for call in reader.await_args_list} == {False}
+
+
+@pytest.mark.parametrize(
+    ("role", "login"), [(TenantRole.OPERATOR, None), (TenantRole.TENANT_ADMIN, "service")]
+)
+def test_only_an_admin_who_is_a_person_gets_people(
+    records: None, monkeypatch: pytest.MonkeyPatch, role: TenantRole, login: str | None
+) -> None:
+    reader = _people_of(monkeypatch, "ada")
+    response = _get("people", role=role, login=login)
+
+    assert response.status_code == 403
+    assert "ada" not in response.text
+    reader.assert_not_awaited()
+
+
+def test_people_that_cannot_be_read_are_503_and_not_an_empty_list(
+    records: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _people_of(monkeypatch).side_effect = PeopleNotReadError("not_set_up")
+    response = _get("people", role=TenantRole.TENANT_ADMIN)
+
+    assert (response.status_code, response.json()) == (503, {"detail": "picker_unavailable"})

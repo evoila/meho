@@ -615,12 +615,13 @@ def _assert_no_raw_iso_text(body: str) -> None:
 
 
 def test_list_prints_times_as_utc_minutes() -> None:
-    """Created and auto-expires read ``YYYY-MM-DD HH:MM UTC`` on the list."""
+    """Created and the end of an elevation read ``YYYY-MM-DD HH:MM UTC`` on the list."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_grant(tenant_id=_TENANT_A, created_at=_CREATED, expires_at=_EXPIRES)
     body = _get_as_admin("/ui/agents/grants")
-    assert ">2026-06-18 09:30 UTC</time>" in body
-    assert re.search(r"auto-expires\s*<time [^>]*>2099-01-02 03:04 UTC</time>", body), body
+    shown = re.sub(r"<[^>]*>", "", body)
+    assert "2026-06-18 09:30 UTC" in shown
+    assert re.search(r"ends\s*2099-01-02 03:04 UTC", shown), shown
     _assert_no_raw_iso_text(body)
 
 
@@ -629,8 +630,9 @@ def test_detail_prints_times_as_utc_minutes() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     grant_id = _seed_grant(tenant_id=_TENANT_A, created_at=_CREATED, expires_at=_EXPIRES)
     body = _get_as_admin(f"/ui/agents/grants/{grant_id}")
-    assert body.count(">2026-06-18 09:30 UTC</time>") == 2
-    assert re.search(r"auto-expires\s*<time [^>]*>2099-01-02 03:04 UTC</time>", body), body
+    shown = re.sub(r"<[^>]*>", "", body)
+    assert shown.count("2026-06-18 09:30 UTC") == 2
+    assert re.search(r"Ends\s*2099-01-02 03:04 UTC", shown), shown
     _assert_no_raw_iso_text(body)
 
 

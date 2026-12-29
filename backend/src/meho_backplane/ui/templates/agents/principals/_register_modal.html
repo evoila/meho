@@ -32,6 +32,7 @@
   render minted; the route sets the matching ``meho_csrf`` cookie on the
   same response so the double-submit pair lines up (#1693).
 -#}
+{% from "_picker.html" import picker %}
 <dialog id="principals-register-modal" class="modal">
   <div class="modal-box max-w-lg">
     <h3 class="font-semibold text-lg" id="principals-register-modal-title">
@@ -71,7 +72,7 @@
           maxlength="128"
           pattern="[A-Za-z0-9_\-\.]+"
           value="{{ values.name if values and values.name else '' }}"
-          class="input input-bordered input-sm font-mono w-full {% if errors and 'name' in errors %}input-error{% endif %}"
+          class="input input-sm font-mono w-full {% if errors and 'name' in errors %}input-error{% endif %}"
           aria-label="Principal name"
           placeholder="deploy-bot"
         />
@@ -89,14 +90,14 @@
           name="owner_sub"
           maxlength="256"
           value="{{ values.owner_sub if values and values.owner_sub else '' }}"
-          class="input input-bordered input-sm font-mono w-full {% if errors and 'owner_sub' in errors %}input-error{% endif %}"
-          aria-label="Owner sub"
-          placeholder="defaults to you"
+          class="input input-sm w-full {% if errors and 'owner_sub' in errors %}input-error{% endif %}"
+          aria-label="Owner"
+          placeholder="You, or search a person"
+          {{ picker("people", writes="id") }}
           aria-describedby="principal-owner-hint"
         />
         <span id="principal-owner-hint" class="text-xs text-subtle">
-          Keycloak <span class="font-mono">sub</span> of the owning
-          operator. Defaults to the registering operator if left blank.
+          The person who answers for this login. Leave it empty to own it yourself.
         </span>
         {% if errors and 'owner_sub' in errors %}
           <span class="text-xs text-error" role="alert" data-error-for="owner_sub">

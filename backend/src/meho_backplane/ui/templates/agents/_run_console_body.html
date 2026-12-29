@@ -21,24 +21,13 @@
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 <div id="agent-run-console" class="space-y-4">
-  <nav class="text-sm" aria-label="Breadcrumb">
-    <a href="/ui/agents" class="link link-hover">Agents</a>
-    <span aria-hidden="true">/</span>
-    <a href="/ui/agents/{{ agent_name | urlencode }}" class="link link-hover font-mono">{{ agent_name }}</a>
-    <span aria-hidden="true">/</span>
-    <span>Run</span>
-  </nav>
-
-  <header class="space-y-1">
-    <h1 class="flex items-center gap-2 text-2xl font-semibold">
-      {{ icon("bot", class="size-6 opacity-80") }}
-      Run <span class="font-mono">{{ agent_name }}</span>
-    </h1>
+  <div>
+    <h2 class="text-lg font-semibold">New run</h2>
     <p class="text-sm text-muted">
-      Invoke the agent and watch it reason live. Each turn, tool call,
+      Tell the agent what to do and watch it work. Each turn, tool call,
       tool result, and the final output stream into the transcript below.
     </p>
-  </header>
+  </div>
 
   {# ---------- Run form ----------
      Posts the prompt + optional work_ref. The Run button is disabled for

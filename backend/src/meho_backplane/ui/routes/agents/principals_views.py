@@ -40,6 +40,7 @@ write routes re-check it server-side via
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Final
 
 from fastapi import HTTPException, Request
@@ -57,6 +58,7 @@ from meho_backplane.ui.csrf import (
     set_csrf_cookie,
     verify_csrf_token,
 )
+from meho_backplane.ui.routes.agents.agent_tabs import agents_by_login
 from meho_backplane.ui.routes.agents.views import is_htmx_request
 from meho_backplane.ui.templating import get_templates
 
@@ -81,9 +83,7 @@ PRINCIPAL_NAME_MAX_LENGTH: Final[int] = 128
 #: surface's posture.
 _NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_\-\.]+$")
 
-#: Maximum number of principals pulled per list fetch. Agent-principal
-#: corpora per tenant are small (a handful of named identities); pin the
-#: cap here so the list render and the service call agree.
+#: The most principals the list shows. With more, the page says so.
 LIST_LIMIT: Final[int] = 200
 
 
@@ -98,7 +98,7 @@ def validate_principal_name(name: str) -> None:
         raise HTTPException(status_code=404, detail="agent_principal_not_found")
 
 
-def _row_context(principal: AgentPrincipalRead) -> dict[str, object]:
+def _row_context(principal: AgentPrincipalRead, agents: Sequence[str] = ()) -> dict[str, object]:
     """Project an :class:`AgentPrincipalRead` into the list-row dict shape.
 
     ``keycloak_internal_id`` is intentionally **not** surfaced -- it is an
@@ -108,6 +108,8 @@ def _row_context(principal: AgentPrincipalRead) -> dict[str, object]:
     """
     return {
         "name": principal.name,
+        # The agents that act as this login: they stop when it is revoked.
+        "agents": agents,
         "keycloak_client_id": principal.keycloak_client_id,
         "owner_sub": principal.owner_sub,
         "revoked": principal.revoked,
@@ -139,7 +141,7 @@ def _common_context(session_ctx: UISessionContext, csrf_token: str) -> dict[str,
     """Build the dict shared across every principals template render."""
     return {
         "page_title": "Agent principals",
-        "active_surface": "agents",
+        "active_surface": "agent-principals",
         "operator_sub": session_ctx.operator_sub,
         "csrf_token": csrf_token,
     }
@@ -165,14 +167,23 @@ async def render_principals_index(
     principals = await service.list_(
         session_ctx.tenant_id,
         include_revoked=include_revoked,
-        limit=LIST_LIMIT,
+        limit=LIST_LIMIT + 1,
+    )
+    more = len(principals) > LIST_LIMIT
+    principals = principals[:LIST_LIMIT]
+    agents = await agents_by_login(
+        session_ctx.tenant_id, [principal.keycloak_client_id for principal in principals]
     )
     is_htmx = is_htmx_request(request)
     csrf_token, set_csrf = _resolve_list_csrf(request, str(session_ctx.session_id), is_htmx=is_htmx)
     context: dict[str, object] = {
         **_common_context(session_ctx, csrf_token),
-        "principals": [_row_context(principal) for principal in principals],
+        "principals": [
+            _row_context(principal, agents.get(principal.keycloak_client_id, []))
+            for principal in principals
+        ],
         "principal_count": len(principals),
+        "more_principals": more,
         "include_revoked": include_revoked,
         "can_write": is_tenant_admin,
     }

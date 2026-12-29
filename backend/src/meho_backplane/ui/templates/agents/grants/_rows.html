@@ -15,22 +15,25 @@
   from a time-bounded elevation that auto-expires at T.
 -#}
 {% from "_references.html" import subject %}
+{% from "_ui_kit.html" import copy_id, timestamp %}
 <tbody id="grants-rows">
   {% if grants %}
     {% for grant in grants %}
       <tr data-grant-id="{{ grant.id }}" data-verdict="{{ grant.verdict }}">
-        <td class="text-xs break-all max-w-[14rem]">{{ subject(grant.subject) }}</td>
-        <td class="font-mono text-xs break-all max-w-[12rem]">{{ grant.op_pattern }}</td>
-        <td class="text-xs">
+        <td class="min-w-36 max-w-[16rem] text-xs wrap-anywhere"><div class="flex flex-col items-start">{{ subject(grant.subject) }}</div></td>
+        <td class="min-w-32 max-w-[16rem] font-mono text-xs wrap-anywhere">{{ grant.op_pattern }}</td>
+        <td class="min-w-24 text-xs">
           {% if grant.target_scope in (None, "*") %}
             <span class="text-subtle">{{ grant.target_scope_display }}</span>
+          {% elif grant.target_name %}
+            <span class="font-mono wrap-anywhere" title="{{ grant.target_scope }}">{{ grant.target_name }}</span>
           {% else %}
-            <span class="font-mono break-all">{{ grant.target_scope }}</span>
+            {{ copy_id(grant.target_scope, name="target id") }}
           {% endif %}
         </td>
         <td>
           <span
-            class="badge badge-sm {{ grant.verdict_badge }}"
+            class="badge badge-sm whitespace-nowrap {{ grant.verdict_badge }}"
             data-verdict-badge="{{ grant.verdict }}"
           >
             {{ grant.verdict }}
@@ -44,16 +47,14 @@
             >
               elevation
             </span>
-            <span class="block text-muted" data-expires-at="{{ grant.expires_at.isoformat() }}">
-              auto-expires <time datetime="{{ grant.expires_at.isoformat() }}">{{ grant.expires_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
-            </span>
+            <span class="block text-muted">ends {{ timestamp(grant.expires_at, class="whitespace-nowrap") }}</span>
           {% else %}
             <span class="text-subtle">permanent</span>
           {% endif %}
         </td>
-        <td class="text-xs break-all max-w-[12rem]">{{ grant.created_by_sub }}</td>
-        <td class="text-xs text-muted" data-created-at="{{ grant.created_at.isoformat() }}">
-          <time datetime="{{ grant.created_at.isoformat() }}">{{ grant.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+        <td class="text-xs text-muted">
+          <span class="block">{{ timestamp(grant.created_at, class="whitespace-nowrap") }}</span>
+          <span class="flex items-center gap-1">by {{ copy_id(grant.created_by_sub, name="login") }}</span>
         </td>
         <td class="text-right whitespace-nowrap">
           <a
@@ -81,7 +82,7 @@
     {% endfor %}
   {% else %}
     <tr>
-      <td colspan="8" class="py-10 text-center text-muted">
+      <td colspan="7" class="py-10 text-center text-muted">
         No grants
         {%- if filter_principal_sub %} for principal
           <span class="font-mono">{{ filter_principal_sub }}</span>{% endif -%}

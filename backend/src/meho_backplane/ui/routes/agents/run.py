@@ -125,6 +125,7 @@ from meho_backplane.agent.invocation import (
     BudgetExceededError,
     get_agent_invoker,
 )
+from meho_backplane.agents.schemas import AgentDefinitionRead
 from meho_backplane.api.v1.agent_runs import AgentRunRequest, _bound_work_ref
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations.agent_run import (
@@ -145,7 +146,8 @@ from meho_backplane.ui.routes.agents.runs.events import (
     tail_frames,
 )
 from meho_backplane.ui.routes.agents.views import (
-    _fetch_agent_or_404,
+    agent_context,
+    fetch_agent_or_404,
     is_htmx_request,
 )
 from meho_backplane.ui.routes.work_ref_form import form_work_ref
@@ -170,9 +172,8 @@ def _console_context(
     session_ctx: UISessionContext,
     csrf_token: str,
     *,
-    agent_name: str,
-    turn_budget: int,
-    enabled: bool,
+    agent: AgentDefinitionRead,
+    can_write: bool,
     run_id: uuid.UUID | None,
 ) -> dict[str, object]:
     """Build the run-console template context.
@@ -185,9 +186,11 @@ def _console_context(
         "active_surface": "agents",
         "operator_sub": session_ctx.operator_sub,
         "csrf_token": csrf_token,
-        "agent_name": agent_name,
-        "turn_budget": turn_budget,
-        "enabled": enabled,
+        "agent": agent_context(agent, can_write=can_write),
+        "agent_tab": "run",
+        "agent_name": agent.name,
+        "turn_budget": agent.turn_budget,
+        "enabled": agent.enabled,
     }
     if run_id is not None:
         context["stream_url"] = f"/ui/agents/runs/{run_id}/events"
@@ -200,6 +203,7 @@ async def render_run_console(
     session_ctx: UISessionContext,
     *,
     name: str,
+    can_write: bool,
     run_id: uuid.UUID | None = None,
 ) -> HTMLResponse:
     """Render the run console page for one agent (operator-or-above).
@@ -215,14 +219,13 @@ async def render_run_console(
     events stream checks the run's tenant, so a run id of another tenant
     shows nothing.
     """
-    agent = await _fetch_agent_or_404(session_ctx, name)
+    agent = await fetch_agent_or_404(session_ctx, name)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = _console_context(
         session_ctx,
         csrf_token,
-        agent_name=agent.name,
-        turn_budget=agent.turn_budget,
-        enabled=agent.enabled,
+        agent=agent,
+        can_write=can_write,
         run_id=run_id,
     )
     template = (

@@ -3765,6 +3765,7 @@ type BodyUiAccountToolSignOutUiAccountToolsSignOutPost struct {
 
 // BodyUiAgentGrantsCreateSubmitUiAgentsGrantsCreatePost defines model for Body_ui_agent_grants_create_submit_ui_agents_grants_create_post.
 type BodyUiAgentGrantsCreateSubmitUiAgentsGrantsCreatePost struct {
+	Agent        *string `json:"agent,omitempty"`
 	ExpiresAt    *string `json:"expires_at"`
 	OpPattern    *string `json:"op_pattern,omitempty"`
 	PrincipalSub *string `json:"principal_sub,omitempty"`
@@ -3801,6 +3802,7 @@ type BodyUiAgentGrantsCreateSubmitUiAgentsGrantsCreatePost struct {
 
 // BodyUiAgentGrantsElevateSubmitUiAgentsGrantsElevatePost defines model for Body_ui_agent_grants_elevate_submit_ui_agents_grants_elevate_post.
 type BodyUiAgentGrantsElevateSubmitUiAgentsGrantsElevatePost struct {
+	Agent        *string `json:"agent,omitempty"`
 	ExpiresAt    *string `json:"expires_at"`
 	OpPattern    *string `json:"op_pattern,omitempty"`
 	PrincipalSub *string `json:"principal_sub,omitempty"`
@@ -3833,6 +3835,38 @@ type BodyUiAgentGrantsElevateSubmitUiAgentsGrantsElevatePost struct {
 	SessionCtx  *UISessionContext `json:"session_ctx,omitempty"`
 	TargetScope *string           `json:"target_scope"`
 	Verdict     *string           `json:"verdict,omitempty"`
+}
+
+// BodyUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost defines model for Body_ui_agent_grants_revoke_submit_ui_agents_grants__grant_id__revoke_post.
+type BodyUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost struct {
+	Agent *string `json:"agent,omitempty"`
+
+	// SessionCtx Per-request session identity exposed on ``request.state``.
+	//
+	// Frozen so a route handler that stashes the context on a logger
+	// or forwards it to a service layer cannot accidentally mutate
+	// fields downstream. The shape mirrors :class:`Operator` for the
+	// fields T5 (#866) needs to render an authenticated page header;
+	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
+	// the session-cookie path does not load them today (the encrypted
+	// row carries only the access token, not the decoded claims).
+	//
+	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
+	// from a same-request lookup against the ``tenant`` table (keyed on
+	// :attr:`tenant_id`). The fields are surfaced into every UI template
+	// by the chassis context processor so the page header's tenant chip
+	// renders the operator-readable name without each route having to
+	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
+	// tenant row was deleted between session-creation and the request
+	// (an ops anomaly; the operator still authenticates fine, the chip
+	// just falls back to the tenant UUID).
+	//
+	// ``tenant_id`` is the session's current tenant (#5240).
+	// ``tenant_chosen`` is ``False`` while a person with several tenants
+	// has not picked one; the middleware then lets the request reach only
+	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
+	// a switch.
+	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
 }
 
 // BodyUiAgentPrincipalsRegisterSubmitUiAgentsPrincipalsRegisterPost defines model for Body_ui_agent_principals_register_submit_ui_agents_principals_register_post.
@@ -17176,6 +17210,21 @@ type UiAgentGrantsListUiAgentsGrantsGetParams struct {
 	IncludeExpired *bool   `form:"include_expired,omitempty" json:"include_expired,omitempty"`
 }
 
+// UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams defines parameters for UiAgentGrantsCreateModalUiAgentsGrantsCreateGet.
+type UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams struct {
+	Agent *string `form:"agent,omitempty" json:"agent,omitempty"`
+}
+
+// UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams defines parameters for UiAgentGrantsElevateModalUiAgentsGrantsElevateGet.
+type UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams struct {
+	Agent *string `form:"agent,omitempty" json:"agent,omitempty"`
+}
+
+// UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams defines parameters for UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet.
+type UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams struct {
+	Agent *string `form:"agent,omitempty" json:"agent,omitempty"`
+}
+
 // UiAgentPrincipalsListUiAgentsPrincipalsGetParams defines parameters for UiAgentPrincipalsListUiAgentsPrincipalsGet.
 type UiAgentPrincipalsListUiAgentsPrincipalsGetParams struct {
 	IncludeRevoked *bool `form:"include_revoked,omitempty" json:"include_revoked,omitempty"`
@@ -17190,6 +17239,8 @@ type UiAgentsLiveGrantsUiAgentsPrincipalsLiveGrantsGetParams struct {
 type UiAgentsRunsListUiAgentsRunsGetParams struct {
 	Status  *AgentRunStatus `form:"status,omitempty" json:"status,omitempty"`
 	WorkRef *string         `form:"work_ref,omitempty" json:"work_ref,omitempty"`
+	Agent   *string         `form:"agent,omitempty" json:"agent,omitempty"`
+	Offset  *int            `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // UiAgentsRunConsoleUiAgentsNameRunGetParams defines parameters for UiAgentsRunConsoleUiAgentsNameRunGet.
@@ -17200,6 +17251,11 @@ type UiAgentsRunConsoleUiAgentsNameRunGetParams struct {
 // UiAgentsRunStreamUiAgentsNameRunStreamGetParams defines parameters for UiAgentsRunStreamUiAgentsNameRunStreamGet.
 type UiAgentsRunStreamUiAgentsNameRunStreamGetParams struct {
 	Token *string `form:"token,omitempty" json:"token,omitempty"`
+}
+
+// UiAgentsRunsTabUiAgentsNameRunsGetParams defines parameters for UiAgentsRunsTabUiAgentsNameRunsGet.
+type UiAgentsRunsTabUiAgentsNameRunsGetParams struct {
+	Offset *int `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ApprovalsIndexUiApprovalsGetParams defines parameters for ApprovalsIndexUiApprovalsGet.
@@ -18203,8 +18259,8 @@ type UiAgentGrantsDetailUiAgentsGrantsGrantIdGetJSONRequestBody = UISessionConte
 // UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody defines body for UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet for application/json ContentType.
 type UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody = UISessionContext
 
-// UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostJSONRequestBody defines body for UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost for application/json ContentType.
-type UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostJSONRequestBody = UISessionContext
+// UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostFormdataRequestBody defines body for UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost for application/x-www-form-urlencoded ContentType.
+type UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostFormdataRequestBody = BodyUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost
 
 // UiAgentPrincipalsListUiAgentsPrincipalsGetJSONRequestBody defines body for UiAgentPrincipalsListUiAgentsPrincipalsGet for application/json ContentType.
 type UiAgentPrincipalsListUiAgentsPrincipalsGetJSONRequestBody = UISessionContext
@@ -18239,6 +18295,12 @@ type UiAgentsDeleteSubmitUiAgentsNameDeletePostJSONRequestBody = UISessionContex
 // UiAgentsEditModalUiAgentsNameEditGetJSONRequestBody defines body for UiAgentsEditModalUiAgentsNameEditGet for application/json ContentType.
 type UiAgentsEditModalUiAgentsNameEditGetJSONRequestBody = UISessionContext
 
+// UiAgentsGrantsTabUiAgentsNameGrantsGetJSONRequestBody defines body for UiAgentsGrantsTabUiAgentsNameGrantsGet for application/json ContentType.
+type UiAgentsGrantsTabUiAgentsNameGrantsGetJSONRequestBody = UISessionContext
+
+// UiAgentsIdentityTabUiAgentsNameIdentityGetJSONRequestBody defines body for UiAgentsIdentityTabUiAgentsNameIdentityGet for application/json ContentType.
+type UiAgentsIdentityTabUiAgentsNameIdentityGetJSONRequestBody = UISessionContext
+
 // UiAgentsRunConsoleUiAgentsNameRunGetJSONRequestBody defines body for UiAgentsRunConsoleUiAgentsNameRunGet for application/json ContentType.
 type UiAgentsRunConsoleUiAgentsNameRunGetJSONRequestBody = UISessionContext
 
@@ -18250,6 +18312,9 @@ type UiAgentsRunStreamUiAgentsNameRunStreamGetJSONRequestBody = UISessionContext
 
 // UiAgentsRunCancelUiAgentsNameRunHandleCancelPostJSONRequestBody defines body for UiAgentsRunCancelUiAgentsNameRunHandleCancelPost for application/json ContentType.
 type UiAgentsRunCancelUiAgentsNameRunHandleCancelPostJSONRequestBody = UISessionContext
+
+// UiAgentsRunsTabUiAgentsNameRunsGetJSONRequestBody defines body for UiAgentsRunsTabUiAgentsNameRunsGet for application/json ContentType.
+type UiAgentsRunsTabUiAgentsNameRunsGetJSONRequestBody = UISessionContext
 
 // UiAgentsToggleUiAgentsNameTogglePostFormdataRequestBody defines body for UiAgentsToggleUiAgentsNameTogglePost for application/x-www-form-urlencoded ContentType.
 type UiAgentsToggleUiAgentsNameTogglePostFormdataRequestBody = BodyUiAgentsToggleUiAgentsNameTogglePost
@@ -22503,9 +22568,9 @@ type ClientInterface interface {
 	UiAgentGrantsListUiAgentsGrantsGet(ctx context.Context, params *UiAgentGrantsListUiAgentsGrantsGetParams, body UiAgentGrantsListUiAgentsGrantsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody request with any body
-	UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiAgentGrantsCreateModalUiAgentsGrantsCreateGet(ctx context.Context, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiAgentGrantsCreateModalUiAgentsGrantsCreateGet(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostWithBody request with any body
 	UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22513,9 +22578,9 @@ type ClientInterface interface {
 	UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostWithFormdataBody(ctx context.Context, body UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody request with any body
-	UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiAgentGrantsElevateModalUiAgentsGrantsElevateGet(ctx context.Context, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiAgentGrantsElevateModalUiAgentsGrantsElevateGet(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentGrantsElevateSubmitUiAgentsGrantsElevatePostWithBody request with any body
 	UiAgentGrantsElevateSubmitUiAgentsGrantsElevatePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22528,14 +22593,14 @@ type ClientInterface interface {
 	UiAgentGrantsDetailUiAgentsGrantsGrantIdGet(ctx context.Context, grantId string, body UiAgentGrantsDetailUiAgentsGrantsGrantIdGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody request with any body
-	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody(ctx context.Context, grantId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet(ctx context.Context, grantId string, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithBody request with any body
 	UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithBody(ctx context.Context, grantId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithFormdataBody(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentPrincipalsListUiAgentsPrincipalsGetWithBody request with any body
 	UiAgentPrincipalsListUiAgentsPrincipalsGetWithBody(ctx context.Context, params *UiAgentPrincipalsListUiAgentsPrincipalsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22601,6 +22666,16 @@ type ClientInterface interface {
 
 	UiAgentsEditModalUiAgentsNameEditGet(ctx context.Context, name string, body UiAgentsEditModalUiAgentsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UiAgentsGrantsTabUiAgentsNameGrantsGetWithBody request with any body
+	UiAgentsGrantsTabUiAgentsNameGrantsGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiAgentsGrantsTabUiAgentsNameGrantsGet(ctx context.Context, name string, body UiAgentsGrantsTabUiAgentsNameGrantsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiAgentsIdentityTabUiAgentsNameIdentityGetWithBody request with any body
+	UiAgentsIdentityTabUiAgentsNameIdentityGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiAgentsIdentityTabUiAgentsNameIdentityGet(ctx context.Context, name string, body UiAgentsIdentityTabUiAgentsNameIdentityGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiAgentsRunConsoleUiAgentsNameRunGetWithBody request with any body
 	UiAgentsRunConsoleUiAgentsNameRunGetWithBody(ctx context.Context, name string, params *UiAgentsRunConsoleUiAgentsNameRunGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -22620,6 +22695,11 @@ type ClientInterface interface {
 	UiAgentsRunCancelUiAgentsNameRunHandleCancelPostWithBody(ctx context.Context, name string, handle openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UiAgentsRunCancelUiAgentsNameRunHandleCancelPost(ctx context.Context, name string, handle openapi_types.UUID, body UiAgentsRunCancelUiAgentsNameRunHandleCancelPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiAgentsRunsTabUiAgentsNameRunsGetWithBody request with any body
+	UiAgentsRunsTabUiAgentsNameRunsGetWithBody(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiAgentsRunsTabUiAgentsNameRunsGet(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, body UiAgentsRunsTabUiAgentsNameRunsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAgentsToggleUiAgentsNameTogglePostWithBody request with any body
 	UiAgentsToggleUiAgentsNameTogglePostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -28046,8 +28126,8 @@ func (c *Client) UiAgentGrantsListUiAgentsGrantsGet(ctx context.Context, params 
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody(c.Server, contentType, body)
+func (c *Client) UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -28058,8 +28138,8 @@ func (c *Client) UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody(ctx con
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAgentGrantsCreateModalUiAgentsGrantsCreateGet(ctx context.Context, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequest(c.Server, body)
+func (c *Client) UiAgentGrantsCreateModalUiAgentsGrantsCreateGet(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -28094,8 +28174,8 @@ func (c *Client) UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostWithFormdataBo
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody(c.Server, contentType, body)
+func (c *Client) UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -28106,8 +28186,8 @@ func (c *Client) UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody(ctx c
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAgentGrantsElevateModalUiAgentsGrantsElevateGet(ctx context.Context, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequest(c.Server, body)
+func (c *Client) UiAgentGrantsElevateModalUiAgentsGrantsElevateGet(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -28166,8 +28246,8 @@ func (c *Client) UiAgentGrantsDetailUiAgentsGrantsGrantIdGet(ctx context.Context
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody(ctx context.Context, grantId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(c.Server, grantId, contentType, body)
+func (c *Client) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(c.Server, grantId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -28178,8 +28258,8 @@ func (c *Client) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody(
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet(ctx context.Context, grantId string, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequest(c.Server, grantId, body)
+func (c *Client) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequest(c.Server, grantId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -28202,8 +28282,8 @@ func (c *Client) UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithBod
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequest(c.Server, grantId, body)
+func (c *Client) UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithFormdataBody(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequestWithFormdataBody(c.Server, grantId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -28514,6 +28594,54 @@ func (c *Client) UiAgentsEditModalUiAgentsNameEditGet(ctx context.Context, name 
 	return c.Client.Do(req)
 }
 
+func (c *Client) UiAgentsGrantsTabUiAgentsNameGrantsGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentsGrantsTabUiAgentsNameGrantsGetRequestWithBody(c.Server, name, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiAgentsGrantsTabUiAgentsNameGrantsGet(ctx context.Context, name string, body UiAgentsGrantsTabUiAgentsNameGrantsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentsGrantsTabUiAgentsNameGrantsGetRequest(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiAgentsIdentityTabUiAgentsNameIdentityGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentsIdentityTabUiAgentsNameIdentityGetRequestWithBody(c.Server, name, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiAgentsIdentityTabUiAgentsNameIdentityGet(ctx context.Context, name string, body UiAgentsIdentityTabUiAgentsNameIdentityGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentsIdentityTabUiAgentsNameIdentityGetRequest(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) UiAgentsRunConsoleUiAgentsNameRunGetWithBody(ctx context.Context, name string, params *UiAgentsRunConsoleUiAgentsNameRunGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiAgentsRunConsoleUiAgentsNameRunGetRequestWithBody(c.Server, name, params, contentType, body)
 	if err != nil {
@@ -28600,6 +28728,30 @@ func (c *Client) UiAgentsRunCancelUiAgentsNameRunHandleCancelPostWithBody(ctx co
 
 func (c *Client) UiAgentsRunCancelUiAgentsNameRunHandleCancelPost(ctx context.Context, name string, handle openapi_types.UUID, body UiAgentsRunCancelUiAgentsNameRunHandleCancelPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiAgentsRunCancelUiAgentsNameRunHandleCancelPostRequest(c.Server, name, handle, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiAgentsRunsTabUiAgentsNameRunsGetWithBody(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentsRunsTabUiAgentsNameRunsGetRequestWithBody(c.Server, name, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiAgentsRunsTabUiAgentsNameRunsGet(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, body UiAgentsRunsTabUiAgentsNameRunsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAgentsRunsTabUiAgentsNameRunsGetRequest(c.Server, name, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -50622,18 +50774,18 @@ func NewUiAgentGrantsListUiAgentsGrantsGetRequestWithBody(server string, params 
 }
 
 // NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequest calls the generic UiAgentGrantsCreateModalUiAgentsGrantsCreateGet builder with application/json body
-func NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequest(server string, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody) (*http.Request, error) {
+func NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequest(server string, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody(server, "application/json", bodyReader)
+	return NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody(server, params, "application/json", bodyReader)
 }
 
 // NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody generates requests for UiAgentGrantsCreateModalUiAgentsGrantsCreateGet with any type of body
-func NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody(server string, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -50649,6 +50801,28 @@ func NewUiAgentGrantsCreateModalUiAgentsGrantsCreateGetRequestWithBody(server st
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Agent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "agent", runtime.ParamLocationQuery, *params.Agent); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), body)
@@ -50702,18 +50876,18 @@ func NewUiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostRequestWithBody(server 
 }
 
 // NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequest calls the generic UiAgentGrantsElevateModalUiAgentsGrantsElevateGet builder with application/json body
-func NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequest(server string, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody) (*http.Request, error) {
+func NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequest(server string, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody(server, "application/json", bodyReader)
+	return NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody(server, params, "application/json", bodyReader)
 }
 
 // NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody generates requests for UiAgentGrantsElevateModalUiAgentsGrantsElevateGet with any type of body
-func NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody(server string, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -50729,6 +50903,28 @@ func NewUiAgentGrantsElevateModalUiAgentsGrantsElevateGetRequestWithBody(server 
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Agent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "agent", runtime.ParamLocationQuery, *params.Agent); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), body)
@@ -50829,18 +51025,18 @@ func NewUiAgentGrantsDetailUiAgentsGrantsGrantIdGetRequestWithBody(server string
 }
 
 // NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequest calls the generic UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet builder with application/json body
-func NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequest(server string, grantId string, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody) (*http.Request, error) {
+func NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequest(server string, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(server, grantId, "application/json", bodyReader)
+	return NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(server, grantId, params, "application/json", bodyReader)
 }
 
 // NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody generates requests for UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet with any type of body
-func NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(server string, grantId string, contentType string, body io.Reader) (*http.Request, error) {
+func NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(server string, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -50865,6 +51061,28 @@ func NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(se
 		return nil, err
 	}
 
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Agent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "agent", runtime.ParamLocationQuery, *params.Agent); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
 	req, err := http.NewRequest("GET", queryURL.String(), body)
 	if err != nil {
 		return nil, err
@@ -50875,15 +51093,15 @@ func NewUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetRequestWithBody(se
 	return req, nil
 }
 
-// NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequest calls the generic UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost builder with application/json body
-func NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequest(server string, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostJSONRequestBody) (*http.Request, error) {
+// NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequestWithFormdataBody calls the generic UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost builder with application/x-www-form-urlencoded body
+func NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequestWithFormdataBody(server string, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostFormdataRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
+	bodyStr, err := runtime.MarshalForm(body, nil)
 	if err != nil {
 		return nil, err
 	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequestWithBody(server, grantId, "application/json", bodyReader)
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequestWithBody(server, grantId, "application/x-www-form-urlencoded", bodyReader)
 }
 
 // NewUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostRequestWithBody generates requests for UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost with any type of body
@@ -51274,6 +51492,38 @@ func NewUiAgentsRunsListUiAgentsRunsGetRequest(server string, params *UiAgentsRu
 
 		}
 
+		if params.Agent != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "agent", runtime.ParamLocationQuery, *params.Agent); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -51588,6 +51838,100 @@ func NewUiAgentsEditModalUiAgentsNameEditGetRequestWithBody(server string, name 
 	return req, nil
 }
 
+// NewUiAgentsGrantsTabUiAgentsNameGrantsGetRequest calls the generic UiAgentsGrantsTabUiAgentsNameGrantsGet builder with application/json body
+func NewUiAgentsGrantsTabUiAgentsNameGrantsGetRequest(server string, name string, body UiAgentsGrantsTabUiAgentsNameGrantsGetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUiAgentsGrantsTabUiAgentsNameGrantsGetRequestWithBody(server, name, "application/json", bodyReader)
+}
+
+// NewUiAgentsGrantsTabUiAgentsNameGrantsGetRequestWithBody generates requests for UiAgentsGrantsTabUiAgentsNameGrantsGet with any type of body
+func NewUiAgentsGrantsTabUiAgentsNameGrantsGetRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/agents/%s/grants", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiAgentsIdentityTabUiAgentsNameIdentityGetRequest calls the generic UiAgentsIdentityTabUiAgentsNameIdentityGet builder with application/json body
+func NewUiAgentsIdentityTabUiAgentsNameIdentityGetRequest(server string, name string, body UiAgentsIdentityTabUiAgentsNameIdentityGetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUiAgentsIdentityTabUiAgentsNameIdentityGetRequestWithBody(server, name, "application/json", bodyReader)
+}
+
+// NewUiAgentsIdentityTabUiAgentsNameIdentityGetRequestWithBody generates requests for UiAgentsIdentityTabUiAgentsNameIdentityGet with any type of body
+func NewUiAgentsIdentityTabUiAgentsNameIdentityGetRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/agents/%s/identity", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUiAgentsRunConsoleUiAgentsNameRunGetRequest calls the generic UiAgentsRunConsoleUiAgentsNameRunGet builder with application/json body
 func NewUiAgentsRunConsoleUiAgentsNameRunGetRequest(server string, name string, params *UiAgentsRunConsoleUiAgentsNameRunGetParams, body UiAgentsRunConsoleUiAgentsNameRunGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -51818,6 +52162,75 @@ func NewUiAgentsRunCancelUiAgentsNameRunHandleCancelPostRequestWithBody(server s
 	}
 
 	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiAgentsRunsTabUiAgentsNameRunsGetRequest calls the generic UiAgentsRunsTabUiAgentsNameRunsGet builder with application/json body
+func NewUiAgentsRunsTabUiAgentsNameRunsGetRequest(server string, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, body UiAgentsRunsTabUiAgentsNameRunsGetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUiAgentsRunsTabUiAgentsNameRunsGetRequestWithBody(server, name, params, "application/json", bodyReader)
+}
+
+// NewUiAgentsRunsTabUiAgentsNameRunsGetRequestWithBody generates requests for UiAgentsRunsTabUiAgentsNameRunsGet with any type of body
+func NewUiAgentsRunsTabUiAgentsNameRunsGetRequestWithBody(server string, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/agents/%s/runs", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -65394,9 +65807,9 @@ type ClientWithResponsesInterface interface {
 	UiAgentGrantsListUiAgentsGrantsGetWithResponse(ctx context.Context, params *UiAgentGrantsListUiAgentsGrantsGetParams, body UiAgentGrantsListUiAgentsGrantsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsListUiAgentsGrantsGetResponse, error)
 
 	// UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBodyWithResponse request with any body
-	UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error)
+	UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBodyWithResponse(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error)
 
-	UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithResponse(ctx context.Context, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error)
+	UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithResponse(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error)
 
 	// UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostWithBodyWithResponse request with any body
 	UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostResponse, error)
@@ -65404,9 +65817,9 @@ type ClientWithResponsesInterface interface {
 	UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostWithFormdataBodyWithResponse(ctx context.Context, body UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostResponse, error)
 
 	// UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBodyWithResponse request with any body
-	UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error)
+	UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBodyWithResponse(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error)
 
-	UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithResponse(ctx context.Context, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error)
+	UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithResponse(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error)
 
 	// UiAgentGrantsElevateSubmitUiAgentsGrantsElevatePostWithBodyWithResponse request with any body
 	UiAgentGrantsElevateSubmitUiAgentsGrantsElevatePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateSubmitUiAgentsGrantsElevatePostResponse, error)
@@ -65419,14 +65832,14 @@ type ClientWithResponsesInterface interface {
 	UiAgentGrantsDetailUiAgentsGrantsGrantIdGetWithResponse(ctx context.Context, grantId string, body UiAgentGrantsDetailUiAgentsGrantsGrantIdGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsDetailUiAgentsGrantsGrantIdGetResponse, error)
 
 	// UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBodyWithResponse request with any body
-	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBodyWithResponse(ctx context.Context, grantId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error)
+	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBodyWithResponse(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error)
 
-	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithResponse(ctx context.Context, grantId string, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error)
+	UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithResponse(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error)
 
 	// UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithBodyWithResponse request with any body
 	UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithBodyWithResponse(ctx context.Context, grantId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostResponse, error)
 
-	UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithResponse(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostResponse, error)
+	UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithFormdataBodyWithResponse(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostResponse, error)
 
 	// UiAgentPrincipalsListUiAgentsPrincipalsGetWithBodyWithResponse request with any body
 	UiAgentPrincipalsListUiAgentsPrincipalsGetWithBodyWithResponse(ctx context.Context, params *UiAgentPrincipalsListUiAgentsPrincipalsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentPrincipalsListUiAgentsPrincipalsGetResponse, error)
@@ -65492,6 +65905,16 @@ type ClientWithResponsesInterface interface {
 
 	UiAgentsEditModalUiAgentsNameEditGetWithResponse(ctx context.Context, name string, body UiAgentsEditModalUiAgentsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsEditModalUiAgentsNameEditGetResponse, error)
 
+	// UiAgentsGrantsTabUiAgentsNameGrantsGetWithBodyWithResponse request with any body
+	UiAgentsGrantsTabUiAgentsNameGrantsGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsGrantsTabUiAgentsNameGrantsGetResponse, error)
+
+	UiAgentsGrantsTabUiAgentsNameGrantsGetWithResponse(ctx context.Context, name string, body UiAgentsGrantsTabUiAgentsNameGrantsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsGrantsTabUiAgentsNameGrantsGetResponse, error)
+
+	// UiAgentsIdentityTabUiAgentsNameIdentityGetWithBodyWithResponse request with any body
+	UiAgentsIdentityTabUiAgentsNameIdentityGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsIdentityTabUiAgentsNameIdentityGetResponse, error)
+
+	UiAgentsIdentityTabUiAgentsNameIdentityGetWithResponse(ctx context.Context, name string, body UiAgentsIdentityTabUiAgentsNameIdentityGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsIdentityTabUiAgentsNameIdentityGetResponse, error)
+
 	// UiAgentsRunConsoleUiAgentsNameRunGetWithBodyWithResponse request with any body
 	UiAgentsRunConsoleUiAgentsNameRunGetWithBodyWithResponse(ctx context.Context, name string, params *UiAgentsRunConsoleUiAgentsNameRunGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsRunConsoleUiAgentsNameRunGetResponse, error)
 
@@ -65511,6 +65934,11 @@ type ClientWithResponsesInterface interface {
 	UiAgentsRunCancelUiAgentsNameRunHandleCancelPostWithBodyWithResponse(ctx context.Context, name string, handle openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsRunCancelUiAgentsNameRunHandleCancelPostResponse, error)
 
 	UiAgentsRunCancelUiAgentsNameRunHandleCancelPostWithResponse(ctx context.Context, name string, handle openapi_types.UUID, body UiAgentsRunCancelUiAgentsNameRunHandleCancelPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsRunCancelUiAgentsNameRunHandleCancelPostResponse, error)
+
+	// UiAgentsRunsTabUiAgentsNameRunsGetWithBodyWithResponse request with any body
+	UiAgentsRunsTabUiAgentsNameRunsGetWithBodyWithResponse(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsRunsTabUiAgentsNameRunsGetResponse, error)
+
+	UiAgentsRunsTabUiAgentsNameRunsGetWithResponse(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, body UiAgentsRunsTabUiAgentsNameRunsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsRunsTabUiAgentsNameRunsGetResponse, error)
 
 	// UiAgentsToggleUiAgentsNameTogglePostWithBodyWithResponse request with any body
 	UiAgentsToggleUiAgentsNameTogglePostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsToggleUiAgentsNameTogglePostResponse, error)
@@ -73272,6 +73700,50 @@ func (r UiAgentsEditModalUiAgentsNameEditGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiAgentsGrantsTabUiAgentsNameGrantsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiAgentsGrantsTabUiAgentsNameGrantsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiAgentsGrantsTabUiAgentsNameGrantsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiAgentsIdentityTabUiAgentsNameIdentityGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiAgentsIdentityTabUiAgentsNameIdentityGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiAgentsIdentityTabUiAgentsNameIdentityGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiAgentsRunConsoleUiAgentsNameRunGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -73355,6 +73827,28 @@ func (r UiAgentsRunCancelUiAgentsNameRunHandleCancelPostResponse) Status() strin
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UiAgentsRunCancelUiAgentsNameRunHandleCancelPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiAgentsRunsTabUiAgentsNameRunsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiAgentsRunsTabUiAgentsNameRunsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiAgentsRunsTabUiAgentsNameRunsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -81912,16 +82406,16 @@ func (c *ClientWithResponses) UiAgentGrantsListUiAgentsGrantsGetWithResponse(ctx
 }
 
 // UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBodyWithResponse request with arbitrary body returning *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse
-func (c *ClientWithResponses) UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error) {
-	rsp, err := c.UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBodyWithResponse(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error) {
+	rsp, err := c.UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseUiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithResponse(ctx context.Context, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error) {
-	rsp, err := c.UiAgentGrantsCreateModalUiAgentsGrantsCreateGet(ctx, body, reqEditors...)
+func (c *ClientWithResponses) UiAgentGrantsCreateModalUiAgentsGrantsCreateGetWithResponse(ctx context.Context, params *UiAgentGrantsCreateModalUiAgentsGrantsCreateGetParams, body UiAgentGrantsCreateModalUiAgentsGrantsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsCreateModalUiAgentsGrantsCreateGetResponse, error) {
+	rsp, err := c.UiAgentGrantsCreateModalUiAgentsGrantsCreateGet(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -81946,16 +82440,16 @@ func (c *ClientWithResponses) UiAgentGrantsCreateSubmitUiAgentsGrantsCreatePostW
 }
 
 // UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBodyWithResponse request with arbitrary body returning *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse
-func (c *ClientWithResponses) UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error) {
-	rsp, err := c.UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBodyWithResponse(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error) {
+	rsp, err := c.UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseUiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithResponse(ctx context.Context, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error) {
-	rsp, err := c.UiAgentGrantsElevateModalUiAgentsGrantsElevateGet(ctx, body, reqEditors...)
+func (c *ClientWithResponses) UiAgentGrantsElevateModalUiAgentsGrantsElevateGetWithResponse(ctx context.Context, params *UiAgentGrantsElevateModalUiAgentsGrantsElevateGetParams, body UiAgentGrantsElevateModalUiAgentsGrantsElevateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsElevateModalUiAgentsGrantsElevateGetResponse, error) {
+	rsp, err := c.UiAgentGrantsElevateModalUiAgentsGrantsElevateGet(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -81997,16 +82491,16 @@ func (c *ClientWithResponses) UiAgentGrantsDetailUiAgentsGrantsGrantIdGetWithRes
 }
 
 // UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBodyWithResponse request with arbitrary body returning *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse
-func (c *ClientWithResponses) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBodyWithResponse(ctx context.Context, grantId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error) {
-	rsp, err := c.UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody(ctx, grantId, contentType, body, reqEditors...)
+func (c *ClientWithResponses) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBodyWithResponse(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error) {
+	rsp, err := c.UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithBody(ctx, grantId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseUiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithResponse(ctx context.Context, grantId string, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error) {
-	rsp, err := c.UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet(ctx, grantId, body, reqEditors...)
+func (c *ClientWithResponses) UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetWithResponse(ctx context.Context, grantId string, params *UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetParams, body UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGetResponse, error) {
+	rsp, err := c.UiAgentGrantsRevokeModalUiAgentsGrantsGrantIdRevokeGet(ctx, grantId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -82022,8 +82516,8 @@ func (c *ClientWithResponses) UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevo
 	return ParseUiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithResponse(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostResponse, error) {
-	rsp, err := c.UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePost(ctx, grantId, body, reqEditors...)
+func (c *ClientWithResponses) UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithFormdataBodyWithResponse(ctx context.Context, grantId string, body UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostResponse, error) {
+	rsp, err := c.UiAgentGrantsRevokeSubmitUiAgentsGrantsGrantIdRevokePostWithFormdataBody(ctx, grantId, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -82244,6 +82738,40 @@ func (c *ClientWithResponses) UiAgentsEditModalUiAgentsNameEditGetWithResponse(c
 	return ParseUiAgentsEditModalUiAgentsNameEditGetResponse(rsp)
 }
 
+// UiAgentsGrantsTabUiAgentsNameGrantsGetWithBodyWithResponse request with arbitrary body returning *UiAgentsGrantsTabUiAgentsNameGrantsGetResponse
+func (c *ClientWithResponses) UiAgentsGrantsTabUiAgentsNameGrantsGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsGrantsTabUiAgentsNameGrantsGetResponse, error) {
+	rsp, err := c.UiAgentsGrantsTabUiAgentsNameGrantsGetWithBody(ctx, name, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiAgentsGrantsTabUiAgentsNameGrantsGetResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiAgentsGrantsTabUiAgentsNameGrantsGetWithResponse(ctx context.Context, name string, body UiAgentsGrantsTabUiAgentsNameGrantsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsGrantsTabUiAgentsNameGrantsGetResponse, error) {
+	rsp, err := c.UiAgentsGrantsTabUiAgentsNameGrantsGet(ctx, name, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiAgentsGrantsTabUiAgentsNameGrantsGetResponse(rsp)
+}
+
+// UiAgentsIdentityTabUiAgentsNameIdentityGetWithBodyWithResponse request with arbitrary body returning *UiAgentsIdentityTabUiAgentsNameIdentityGetResponse
+func (c *ClientWithResponses) UiAgentsIdentityTabUiAgentsNameIdentityGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsIdentityTabUiAgentsNameIdentityGetResponse, error) {
+	rsp, err := c.UiAgentsIdentityTabUiAgentsNameIdentityGetWithBody(ctx, name, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiAgentsIdentityTabUiAgentsNameIdentityGetResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiAgentsIdentityTabUiAgentsNameIdentityGetWithResponse(ctx context.Context, name string, body UiAgentsIdentityTabUiAgentsNameIdentityGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsIdentityTabUiAgentsNameIdentityGetResponse, error) {
+	rsp, err := c.UiAgentsIdentityTabUiAgentsNameIdentityGet(ctx, name, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiAgentsIdentityTabUiAgentsNameIdentityGetResponse(rsp)
+}
+
 // UiAgentsRunConsoleUiAgentsNameRunGetWithBodyWithResponse request with arbitrary body returning *UiAgentsRunConsoleUiAgentsNameRunGetResponse
 func (c *ClientWithResponses) UiAgentsRunConsoleUiAgentsNameRunGetWithBodyWithResponse(ctx context.Context, name string, params *UiAgentsRunConsoleUiAgentsNameRunGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsRunConsoleUiAgentsNameRunGetResponse, error) {
 	rsp, err := c.UiAgentsRunConsoleUiAgentsNameRunGetWithBody(ctx, name, params, contentType, body, reqEditors...)
@@ -82310,6 +82838,23 @@ func (c *ClientWithResponses) UiAgentsRunCancelUiAgentsNameRunHandleCancelPostWi
 		return nil, err
 	}
 	return ParseUiAgentsRunCancelUiAgentsNameRunHandleCancelPostResponse(rsp)
+}
+
+// UiAgentsRunsTabUiAgentsNameRunsGetWithBodyWithResponse request with arbitrary body returning *UiAgentsRunsTabUiAgentsNameRunsGetResponse
+func (c *ClientWithResponses) UiAgentsRunsTabUiAgentsNameRunsGetWithBodyWithResponse(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiAgentsRunsTabUiAgentsNameRunsGetResponse, error) {
+	rsp, err := c.UiAgentsRunsTabUiAgentsNameRunsGetWithBody(ctx, name, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiAgentsRunsTabUiAgentsNameRunsGetResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiAgentsRunsTabUiAgentsNameRunsGetWithResponse(ctx context.Context, name string, params *UiAgentsRunsTabUiAgentsNameRunsGetParams, body UiAgentsRunsTabUiAgentsNameRunsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiAgentsRunsTabUiAgentsNameRunsGetResponse, error) {
+	rsp, err := c.UiAgentsRunsTabUiAgentsNameRunsGet(ctx, name, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiAgentsRunsTabUiAgentsNameRunsGetResponse(rsp)
 }
 
 // UiAgentsToggleUiAgentsNameTogglePostWithBodyWithResponse request with arbitrary body returning *UiAgentsToggleUiAgentsNameTogglePostResponse
@@ -94766,6 +95311,58 @@ func ParseUiAgentsEditModalUiAgentsNameEditGetResponse(rsp *http.Response) (*UiA
 	return response, nil
 }
 
+// ParseUiAgentsGrantsTabUiAgentsNameGrantsGetResponse parses an HTTP response from a UiAgentsGrantsTabUiAgentsNameGrantsGetWithResponse call
+func ParseUiAgentsGrantsTabUiAgentsNameGrantsGetResponse(rsp *http.Response) (*UiAgentsGrantsTabUiAgentsNameGrantsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiAgentsGrantsTabUiAgentsNameGrantsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiAgentsIdentityTabUiAgentsNameIdentityGetResponse parses an HTTP response from a UiAgentsIdentityTabUiAgentsNameIdentityGetWithResponse call
+func ParseUiAgentsIdentityTabUiAgentsNameIdentityGetResponse(rsp *http.Response) (*UiAgentsIdentityTabUiAgentsNameIdentityGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiAgentsIdentityTabUiAgentsNameIdentityGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseUiAgentsRunConsoleUiAgentsNameRunGetResponse parses an HTTP response from a UiAgentsRunConsoleUiAgentsNameRunGetWithResponse call
 func ParseUiAgentsRunConsoleUiAgentsNameRunGetResponse(rsp *http.Response) (*UiAgentsRunConsoleUiAgentsNameRunGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -94865,6 +95462,32 @@ func ParseUiAgentsRunCancelUiAgentsNameRunHandleCancelPostResponse(rsp *http.Res
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiAgentsRunsTabUiAgentsNameRunsGetResponse parses an HTTP response from a UiAgentsRunsTabUiAgentsNameRunsGetWithResponse call
+func ParseUiAgentsRunsTabUiAgentsNameRunsGetResponse(rsp *http.Response) (*UiAgentsRunsTabUiAgentsNameRunsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiAgentsRunsTabUiAgentsNameRunsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

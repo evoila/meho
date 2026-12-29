@@ -371,8 +371,9 @@ def test_list_prints_created_as_utc_minutes() -> None:
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
-    assert ">2026-06-18 09:30 UTC</time>" in response.text
-    assert "T09:30:12" not in re.sub(r"<[^>]*>", " ", response.text)
+    shown = re.sub(r"<[^>]*>", "", response.text)
+    assert "2026-06-18 09:30 UTC" in shown
+    assert "T09:30:12" not in shown
 
 
 def test_list_include_revoked_toggle_shows_revoked() -> None:
@@ -507,7 +508,9 @@ def test_register_modal_renders_for_admin() -> None:
     # inline and the inputs rendered short of the modal width.
     assert "form-control" not in body
     assert "label-text" not in body
-    assert body.count("input input-bordered input-sm font-mono w-full") == 2
+    assert body.count("input input-sm") == 2
+    # The owner is searched by name: nobody copies an id into the form.
+    assert 'data-picker="people" data-picker-writes="id"' in body
 
 
 def test_register_persists_and_redirects(monkeypatch: pytest.MonkeyPatch) -> None:

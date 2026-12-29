@@ -13,11 +13,9 @@ and what the server refuses is tested in ``tests/test_ui_target_wizard.py``.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -37,13 +35,13 @@ from meho_backplane.ui.routes.connectors import (
 from meho_backplane.ui.routes.vault import routes as vault_routes
 from tests.browser._console import Console, open_console
 from tests.browser._contrast import page_text, too_low
+from tests.browser._layout_audit import VIEWPORTS, assert_layout_clean, capture_snapshot
 from tests.browser.pickers_browser import _TENANT, console_of  # noqa: F401  (a fixture)
 from tests.test_ui_connectors_test_connection import _PING, _op_row, _WithTestRead
 
 _NEW = "/ui/connectors/target-form/new"
 _ROOT = f"tenants/{_TENANT}"
 _SECRET = "made-up-password-77c0"
-_VIEWPORTS = {"laptop": (1280, 800), "desktop": (1440, 900)}
 _LONG = "backup-account-of-the-second-storage-array-in-the-frankfurt-data-centre-read-only"
 _FOLDERS: dict[str, list[str]] = {
     _ROOT: [
@@ -336,32 +334,20 @@ def test_a_refusal_without_a_field_is_in_view_on_both_steps(
 
 
 def _picture(page: Page, name: str) -> None:
-    """Take the picture, then check that nothing is cut off, too wide or faint."""
-    directory = os.environ.get("MEHO_UI_SNAPSHOT_DIR")
-    if directory:
-        page.screenshot(path=Path(directory) / f"wizard-{name}.png", animations="disabled")
-    wide = page.evaluate(
-        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
-    )
-    assert wide <= 0, f"{name}: the page is {wide}px too wide"
-    cut = page.locator("main").evaluate(
-        """box => [...box.querySelectorAll("a, button, input, select, span, p, code")]
-             .filter(e => e.checkVisibility() && e.getBoundingClientRect().width > 0)
-             .filter(e => e.getBoundingClientRect().right > box.getBoundingClientRect().right + 1)
-             .map(e => e.outerHTML.slice(0, 120))"""
-    )
-    assert not cut, f"{name}: {cut}"
+    """Take the picture, then check that nothing is cut off, too wide or raw."""
+    capture_snapshot(page, f"wizard-{name}")
+    assert_layout_clean(page, surface=name)
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("size", _VIEWPORTS)
+@pytest.mark.parametrize("size", VIEWPORTS)
 def test_every_step_is_whole_and_easy_to_read(
     signed_in: tuple[Browser, str, uuid.UUID],
     monkeypatch: pytest.MonkeyPatch,
     theme: str,
     size: str,
 ) -> None:
-    width, height = _VIEWPORTS[size]
+    width, height = VIEWPORTS[size]
     with open_console(*signed_in, theme=theme) as console:
         page = console.page
 

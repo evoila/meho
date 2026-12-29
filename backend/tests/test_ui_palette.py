@@ -17,13 +17,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import Mock, call
 
 import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
-from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -423,14 +423,18 @@ def test_one_failed_read_is_a_503_and_never_a_shorter_list(
         raise error
 
     monkeypatch.setattr(palette, read, _fails)
-    with capture_logs() as logs:
-        response = _ask("harbour")
+    # Not ``capture_logs``: a logger that an earlier test used does not see it.
+    log = Mock()
+    monkeypatch.setattr(palette, "_log", log)
+    response = _ask("harbour")
     assert (response.status_code, response.json()) == (503, {"detail": "palette_unavailable"})
     assert response.headers["cache-control"] == "no-store"
-    (line,) = [log for log in logs if log["event"] == "ui_palette_unavailable"]
-    assert line["error_class"] == type(error).__name__
-    assert _SECRET not in str(logs)
-    assert "harbour" not in str(line)
+    # The whole line: neither the error text nor the search text is in it.
+    assert log.mock_calls == [
+        call.warning(
+            "ui_palette_unavailable", tenant_id=str(_ONE), error_class=type(error).__name__
+        )
+    ]
 
 
 @pytest.mark.parametrize("text", ["a\x00b", "a" * (palette.MAX_TEXT_LENGTH + 1)])

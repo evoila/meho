@@ -793,6 +793,9 @@ With no text it shows the newest waiting requests and all pages.
 - **What is searched.** Only names that the list pages show: never the
   parameters of a request, the prompt of an agent, the steps of a runbook or
   the secret path of a target. MEHO does not log the search text.
+- **Look.** A waiting request has its target, time and ticket under the operation,
+  so two requests that differ only at the end can be told apart. The other kinds
+  have one line. `visual_hygiene_browser.py` has the open palette on dense data.
 - **Limits.** At most 6 matches of each kind. When there are more, a line says
   "6 of 31 shown" and opens the page that lists them all.
 - **Failures.** When one read fails, the answer is 503, never a shorter list.

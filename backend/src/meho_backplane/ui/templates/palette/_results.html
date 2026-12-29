@@ -38,11 +38,14 @@
     {% for item in group.items %}
       {% call option("meho-palette-" ~ group.key ~ "-" ~ loop.index0, item.href, group.key) %}
         {{ icon(item.icon, class="size-4 shrink-0") }}
-        {#- On a phone the detail goes under the name, so both can be read. -#}
-        <span class="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
-          <span class="truncate font-medium sm:min-w-0 sm:flex-1" title="{{ item.name }}">{{ item.name }}</span>
+        {#- On a phone the detail goes under the name, so both can be read. For a
+            request it does on every screen: requests often differ only at the end
+            of a long operation or in the ticket. -#}
+        {% set one_line = group.key != "approvals" %}
+        <span class="flex min-w-0 flex-1 flex-col {{ 'sm:flex-row sm:items-center sm:gap-3' if one_line else '' }}">
+          <span class="truncate font-medium {{ 'sm:min-w-0 sm:flex-1' if one_line else '' }}" title="{{ item.name }}">{{ item.name }}</span>
           {% if item.detail %}
-            <span class="truncate text-xs text-muted sm:max-w-[55%] sm:shrink-0" title="{{ item.detail }}">{{ item.detail }}</span>
+            <span class="truncate text-xs text-muted {{ 'sm:max-w-[55%] sm:shrink-0' if one_line else '' }}" title="{{ item.detail }}">{{ item.detail }}</span>
           {% endif %}
         </span>
       {% endcall %}

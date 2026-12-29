@@ -1565,6 +1565,9 @@ operation, so nobody has to write or copy JSON.
   value in the path, the query and the body
   (`ui/routes/operations/preview_secrets.py`). The `preview_hash` is made
   before that, so it still stands for the exact call.
+- When several parts of a schema (`allOf`, `$ref` and the words beside it)
+  describe the same parameter, the form and the preview join them. A secret
+  mark in any part counts, also when another part says `writeOnly: false`.
 - `static/src/app/operation-params.js` shows a refused preview, marks and
   focuses the named fields, and clears a preview after an edit, so a Run
   never carries the `preview_hash` of other parameters.

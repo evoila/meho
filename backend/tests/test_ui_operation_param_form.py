@@ -15,6 +15,7 @@ import asyncio
 import html
 import re
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -158,6 +159,62 @@ def test_parts_of_a_schema_are_joined() -> None:
         ("a", "text", True),
         ("b", "integer", False),
     ]
+
+
+_PASSWORD_MARKS = [{"writeOnly": True}, {"format": "password"}]
+
+#: Two parts of a schema that describe the same input ``code``. The first one
+#: says that it is a secret.
+_OVERLAPS: dict[str, Callable[[Any, Any], dict[str, Any]]] = {
+    "allOf": lambda one, two: {"allOf": [one, two]},
+    "allOf, other order": lambda one, two: {"allOf": [two, one]},
+    "allOf beside properties": lambda one, two: {"allOf": [one], **two},
+    "allOf in allOf": lambda one, two: {"allOf": [{"allOf": [one, {}]}, {"allOf": [two]}]},
+    "$ref beside properties": lambda one, two: {"$ref": "#/$defs/one", **two},
+    "$ref beside allOf": lambda one, two: {"$ref": "#/$defs/all", "allOf": [two]},
+    "lone anyOf": lambda one, two: {"anyOf": [one, {"type": "null"}], **two},
+}
+
+
+def _overlap(how: str, mark: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:
+    """An object whose ``code`` is marked in one part, and gets *more* in another."""
+    one = {"properties": {"code": {"type": "string", "default": _SECRET, **mark}}}
+    two = {"properties": {"code": more}}
+    defs = {"one": one, "all": {"allOf": [one]}}
+    return {"type": "object", "$defs": defs, **_OVERLAPS[how](one, two)}
+
+
+@pytest.mark.parametrize("mark", _PASSWORD_MARKS)
+@pytest.mark.parametrize("how", _OVERLAPS)
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"type": "string", "minLength": 4},
+        {"writeOnly": False, "format": "uuid"},
+        {"description": "x"},
+        {},
+        True,
+    ],
+)
+def test_a_secret_stays_one_when_two_parts_describe_it(
+    how: str, mark: dict[str, Any], more: Any
+) -> None:
+    (field,) = param_form(_overlap(how, mark, more)).fields
+    assert (field.name, field.kind, field.secret) == ("code", "text", True)
+    assert _SECRET not in repr(field)
+
+
+def test_parts_that_describe_the_same_input_keep_all_they_say() -> None:
+    one = {"type": "integer", "minimum": 3, "maximum": 9, "description": "How many"}
+    parts = [
+        {"properties": {"n": one, "in": {"properties": {"a": {}}}, "off": {}}, "required": ["n"]},
+        {"properties": {"n": {"minimum": 1, "maximum": 5}, "in": {"properties": {"b": {}}}}},
+        {"properties": {"off": False}},
+    ]
+    count, inner = param_form({"allOf": parts}).fields
+    assert (count.kind, count.required) == ("integer", True)
+    assert (count.hint, count.description) == ("3 to 5", "How many")
+    assert [child.name for child in inner.children] == ["a", "b"]
 
 
 @pytest.mark.parametrize(
@@ -513,9 +570,6 @@ def test_a_preview_of_the_form_hides_the_secret() -> None:
     assert _SECRET not in response.text + _audit_text()
 
 
-_PASSWORD_MARKS = [{"writeOnly": True}, {"format": "password"}]
-
-
 def _preview_page(schema: dict[str, Any], answers: dict[str, str], **op: Any) -> str:
     """The shown preview of the form, and the hash the page keeps for the Run."""
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -567,6 +621,39 @@ def test_a_preview_hides_what_the_schema_marks_as_a_secret(mark: dict[str, Any])
     assert page.count("[REDACTED:param_name]") == 5
     for kept in ("/repos/evoila/meho/issues", '"page": 7', '"title": "Hello"', '"at": "first"'):
         assert kept in page
+
+
+@pytest.mark.parametrize("mark", _PASSWORD_MARKS)
+@pytest.mark.parametrize("how", _OVERLAPS)
+def test_a_preview_hides_a_secret_that_two_parts_describe(how: str, mark: dict[str, Any]) -> None:
+    schema = _overlap(how, mark, {"type": "string", "minLength": 4})
+    schema["properties"] = {**schema.get("properties", {}), "page": {"type": "integer"}}
+    page = _preview_page(schema, {"p:/code": _SECRET, "p:/page": "7"}, path="/x")
+    assert '"code": "[REDACTED:param_name]"' in page
+    assert '"page": 7' in page
+
+
+@pytest.mark.parametrize("mark", _PASSWORD_MARKS)
+@pytest.mark.parametrize(
+    ("one", "two", "value"),
+    [
+        ({"items": {}}, {"items": {"minLength": 4}}, [_SECRET]),
+        ({"additionalProperties": {}}, {"additionalProperties": {"minLength": 4}}, {"k": _SECRET}),
+        ({"additionalProperties": {}}, {"additionalProperties": True}, {"k": _SECRET}),
+        ({"anyOf": [{}, {"type": "integer"}]}, {"anyOf": [{"minLength": 4}, {}]}, _SECRET),
+    ],
+)
+def test_a_preview_hides_a_secret_below_two_parts(
+    mark: dict[str, Any], one: dict[str, Any], two: dict[str, Any], value: Any
+) -> None:
+    """The mark is on the entries of a list, on free keys, or on one of the choices."""
+    ((word, inner),) = one.items()
+    marked = {word: [mark, *inner[1:]] if isinstance(inner, list) else mark}
+    for parts in ([marked, two], [two, marked]):
+        schema = {"allOf": [{"properties": {"x": part}} for part in parts]}
+        descriptor = EndpointDescriptor(op_id="t.op", source_kind="typed", parameter_schema=schema)
+        envelope = {"status": "ok", "redacted_body": {"x": value}, "plan_note": f"to {_SECRET}"}
+        assert _SECRET not in repr(hide_secret_params(envelope, descriptor, {"x": value}))
 
 
 @pytest.mark.parametrize("path", ["/repos/{owner}/{repo}/issues", "/repos/{owner}/{+repo}"])

@@ -56,6 +56,9 @@ _MAX_DEPTH: Final[int] = 3
 #: Joined ``$ref`` / single-branch steps followed for one field; more is a loop.
 _MAX_JOINS: Final[int] = 8
 
+#: The words of a schema that let a caller choose a shape.
+_CHOICES: Final[tuple[str, ...]] = ("anyOf", "oneOf")
+
 #: More characters than this in a number is no number a system takes.
 _MAX_NUMBER_LENGTH: Final[int] = 40
 
@@ -185,46 +188,74 @@ def joined_schema(node: object, root: object, joins: int = _MAX_JOINS) -> Mappin
     ``{"anyOf": [X, {"type": "null"}]}`` reads as X. A real choice between two
     shapes stays, and so becomes a JSON field.
     """
-    for left in range(joins, 0, -1):
-        if not isinstance(node, Mapping):
-            return {}
-        rest = dict(node)
-        if "$ref" in rest:
-            target = _local_ref(root, rest.pop("$ref"))
-            if not isinstance(target, Mapping):
-                return {}
-            node = _merged([target, rest])
-            continue
-        if isinstance(rest.get("allOf"), list):
-            parts = [joined_schema(part, root, left - 1) for part in rest.pop("allOf")]
-            node = _merged([*parts, rest])
-            continue
-        for word in ("anyOf", "oneOf"):
-            branches = rest.get(word)
-            if not isinstance(branches, list):
-                continue
+    if not isinstance(node, Mapping) or not joins:
+        return {}
+    rest = dict(node)
+    parts: list[object] = []
+    if "$ref" in rest:
+        parts.append(_local_ref(root, rest.pop("$ref")))
+    if isinstance(rest.get("allOf"), list):
+        parts += rest.pop("allOf")
+    for word in _CHOICES:
+        branches = rest.get(word)
+        if isinstance(branches, list):
             real = [b for b in branches if not (isinstance(b, Mapping) and b.get("type") == "null")]
             if len(real) == 1:
                 rest.pop(word)
-                node = _merged([real[0] if isinstance(real[0], Mapping) else {}, rest])
-                break
-        else:
-            return rest
-    return {}
+                parts += real
+    if not parts:
+        return rest
+    return _merged([*(joined_schema(part, root, joins - 1) for part in parts), rest])
 
 
 def _merged(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The parts as one schema: the inputs of all, else the last part wins."""
+    """One schema for a value that every one of the *parts* describes.
+
+    What one part says about an input stays when another part speaks of the
+    same input: above all that it is a secret. For a word that has no rule
+    here (``description``, ``default``) the last part wins.
+    """
     out: dict[str, Any] = {}
     for part in parts:
-        properties = {**_mapping(out.get("properties")), **_mapping(part.get("properties"))}
-        required = [*_names(out.get("required")), *_names(part.get("required"))]
         out.update(part)
-        if properties:
-            out["properties"] = properties
-        if required:
-            out["required"] = required
+    named: dict[str, list[object]] = {}
+    for part in parts:
+        for name, sub in _mapping(part.get("properties")).items():
+            named.setdefault(name, []).append(sub)
+    if named:
+        out["properties"] = {name: _all_of(subs) for name, subs in named.items()}
+    for word in ("items", "additionalProperties"):
+        if word in out:
+            out[word] = _all_of([part[word] for part in parts if word in part])
+    # Joined to one list, no shape gets lost. The dispatcher checks how they go together.
+    for word in ("required", *_CHOICES):
+        listed = [part[word] for part in parts if isinstance(part.get(word), list)]
+        if listed:
+            out[word] = [entry for entries in listed for entry in entries]
+    for word, tightest in (("minimum", max), ("maximum", min)):
+        limits = [part[word] for part in parts if _is_number(part.get(word))]
+        if limits:
+            out[word] = tightest(limits)
+    if any(marked_secret(part) for part in parts):
+        out["writeOnly"] = True
     return out
+
+
+def _all_of(schemas: Sequence[object]) -> object:
+    """The one schema that stands for all *schemas* of the same input."""
+    if any(schema is False for schema in schemas):
+        return False
+    different: list[object] = []
+    for schema in schemas:
+        if isinstance(schema, Mapping) and schema not in different:
+            different.append(schema)
+    if len(different) > 1:
+        return {"allOf": different}
+    return different[0] if different else schemas[-1]
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def _mapping(value: object) -> Mapping[str, Any]:

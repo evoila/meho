@@ -38,7 +38,8 @@
     error_message -- str | None: the inline form-error message (400 branch)
     problems      -- list[dict]: see ``_param_problems.html``
     connector_id  -- str: the dispatched connector id (for the heading)
-    op_id         -- str: the dispatched op id (for the heading)
+    op_id         -- str (optional): the dispatched op id; without it there is
+                     no link to the audit timeline
     chain         -- dict | None: {work_ref, step, total} when the parked
                      request is step k of N in its change ticket (#3596)
     sign_in_url   -- str (optional): set when a call with ``reveal_secret``
@@ -250,7 +251,7 @@
 {% endif %}
 
 {#- The run is also a row of the audit timeline: the way there. -#}
-{% if envelope and envelope.status in ("ok", "error", "denied") %}
+{% if op_id is defined and op_id and envelope and envelope.status in ("ok", "error", "denied") %}
   <p class="mt-2 text-xs">
     <a class="link link-primary" href="/ui/audit?op_id={{ op_id | urlencode }}&since=1h" data-run-audit-link>See the runs of this operation in the audit timeline</a>
   </p>

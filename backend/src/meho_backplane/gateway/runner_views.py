@@ -136,7 +136,9 @@ class RunnerResultListResponse(BaseModel):
 
 
 def _encode_cursor(kind: str, *key: str | int) -> str:
-    return base64.urlsafe_b64encode(json.dumps([kind, *key]).encode("utf-8")).decode("ascii")
+    # No \uXXXX escapes: they make the cursor of a long name too long to send back.
+    text = json.dumps([kind, *key], ensure_ascii=False)
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii")
 
 
 def _decode_cursor(cursor: str) -> list[object]:
@@ -160,7 +162,7 @@ def _checks_cursor(cursor: str | None) -> tuple[int, str | None]:
     if cursor is None:
         return 0, None
     match _decode_cursor(cursor):
-        case ["list", int(index)] if index >= 0:
+        case ["list", index] if type(index) is int and index >= 0:  # not true or false
             return index, None
         case ["sensor", str(name)] if _is_storable(name):
             return -1, name

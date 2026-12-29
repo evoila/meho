@@ -453,6 +453,18 @@ async def test_the_pages_of_the_checks_hold_every_check_once(
     ]
 
 
+async def test_the_pages_go_on_after_a_sensor_with_a_very_long_name(client: TestClient) -> None:
+    """128 characters outside the basic Unicode plane still give a cursor MEHO takes back."""
+    await _seed_world()
+    names = ["\U0001f600" * 128, "\U0001f601" * 128, "\U0001f602" * 128]
+    for name in names:
+        await _seed_sensor(name=name)
+
+    items = _all_pages(client, _CHECKS, 1)
+
+    assert [item["name"] for item in items] == names
+
+
 async def test_a_runner_with_nothing_has_empty_pages(client: TestClient) -> None:
     await _seed_world()
     for path in (_CHECKS, _RESULTS):
@@ -630,6 +642,8 @@ def _cursor(value: Any) -> str:
         _cursor([]),
         _cursor(["list", -1]),
         _cursor(["list", "1"]),
+        _cursor(["list", True]),
+        _cursor(["list", False]),
         _cursor(["sensor", None]),
         _cursor(["sensor", "a\x00"]),
         _cursor(["sensor", "\ud800"]),

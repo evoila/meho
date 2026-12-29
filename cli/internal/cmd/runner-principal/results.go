@@ -84,9 +84,10 @@ func runResults(cmd *cobra.Command, opts resultsOptions) error {
 	if resp.StatusCode() != http.StatusOK {
 		return renderHTTPStatus(cmd, backplaneURL, resp.StatusCode(), resp.Body, opts.JSONOut)
 	}
-	if resp.JSON200 == nil {
+	// A body of null or {} parses too, but it has no items. An empty page has [].
+	if resp.JSON200 == nil || resp.JSON200.Items == nil {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.Unexpected("results: empty response body"), opts.JSONOut)
+			output.Unexpected("results: the answer of the server has no list of items"), opts.JSONOut)
 	}
 	if opts.JSONOut {
 		return output.PrintJSON(cmd.OutOrStdout(), resp.JSON200)
@@ -135,6 +136,6 @@ func printResultsTable(w io.Writer, r *api.RunnerResultListResponse) {
 			safeCell(item.OpId), textCell(item.Error), safeCell(item.CheckRef))
 	}
 	if r.NextCursor != nil && *r.NextCursor != "" {
-		fmt.Fprintf(w, "older results: --cursor=%s\n", *r.NextCursor)
+		fmt.Fprintf(w, "older results: --cursor=%s\n", safeCell(*r.NextCursor))
 	}
 }

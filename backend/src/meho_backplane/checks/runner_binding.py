@@ -80,7 +80,7 @@ def require_interval_for_runner(
     Sensor that already has a cron schedule keeps it while the change leaves
     the schedule alone, so it can still be renamed.
     """
-    if cadence_kind is SensorCadenceKind.CRON and not _SCHEDULE_FIELDS.isdisjoint(changed):
+    if cadence_kind == SensorCadenceKind.CRON and not _SCHEDULE_FIELDS.isdisjoint(changed):
         raise SensorRunnerNeedsIntervalError
 
 

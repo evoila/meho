@@ -130,6 +130,9 @@ func TestChecksFailsWithNoPartialListWhenALaterPageFails(t *testing.T) {
 	}{
 		"server error": {http.StatusInternalServerError, `{"detail":"boom"}`},
 		"same cursor":  {http.StatusOK, `{"items":[],"next_cursor":"p2"}`},
+		"null":         {http.StatusOK, `null`},
+		"no items":     {http.StatusOK, `{}`},
+		"null items":   {http.StatusOK, `{"items":null,"next_cursor":null}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			backplaneURL, _ := recordingServer(t, "/api/v1/runner-principals/site-a/checks",
@@ -144,6 +147,49 @@ func TestChecksFailsWithNoPartialListWhenALaterPageFails(t *testing.T) {
 				t.Errorf("want only an error, got stdout=%q stderr=%q", stdout, stderr)
 			}
 		})
+	}
+}
+
+func TestChecksStopsWhenTheCursorsGoInACircle(t *testing.T) {
+	next := map[string]string{"": "p2", "p2": "p3", "p3": "p2"}
+	calls := 0
+	backplaneURL, queries := recordingServer(t, "/api/v1/runner-principals/site-a/checks",
+		func(q url.Values) (int, string) {
+			if calls++; calls > 10 { // end the test when the command does not stop
+				return http.StatusInternalServerError, `{"detail":"too many calls"}`
+			}
+			return http.StatusOK, `{"items":[` + listItemJSON + `],"next_cursor":"` + next[q.Get("cursor")] + `"}`
+		})
+	stdout, stderr := failCommand(t, newChecksCmd(), "site-a", "--backplane", backplaneURL)
+	if stdout != "" || !strings.Contains(stderr, "the same page cursor twice") || len(*queries) != 3 {
+		t.Errorf("after %d pages: stdout=%q stderr=%q", len(*queries), stdout, stderr)
+	}
+}
+
+func TestChecksAndResultsRefuseAnAnswerWithNoItems(t *testing.T) {
+	for view, newCmd := range map[string]func() *cobra.Command{"checks": newChecksCmd, "results": newResultsCmd} {
+		for _, body := range []string{`null`, `{}`, `{"items":null}`, `{"items":null,"next_cursor":"p2"}`} {
+			for _, extra := range [][]string{nil, {"--json"}} {
+				backplaneURL, _ := recordingServer(t, "/api/v1/runner-principals/site-a/"+view,
+					func(url.Values) (int, string) { return http.StatusOK, body })
+				args := append([]string{"site-a", "--backplane", backplaneURL}, extra...)
+				stdout, stderr := failCommand(t, newCmd(), args...)
+				if stdout != "" || !strings.Contains(stderr, "has no list of items") {
+					t.Errorf("%s %v on %s: stdout=%q stderr=%q", view, extra, body, stdout, stderr)
+				}
+			}
+		}
+	}
+}
+
+func TestResultsCleansTheCursorItPrints(t *testing.T) {
+	backplaneURL, _ := recordingServer(t, "/api/v1/runner-principals/site-a/results",
+		func(url.Values) (int, string) {
+			return http.StatusOK, strings.Replace(resultsJSON, `"b2xk"`, `"b2\u001b[2Jxk"`, 1)
+		})
+	out := runCommand(t, newResultsCmd(), backplaneURL, "site-a")
+	if strings.Contains(out, "\x1b") || !strings.Contains(out, "--cursor=b2\uFFFD[2Jxk") {
+		t.Errorf("a control character of the cursor reached the terminal: %q", out)
 	}
 }
 

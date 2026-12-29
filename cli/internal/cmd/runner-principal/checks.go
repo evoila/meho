@@ -65,6 +65,7 @@ func runChecks(cmd *cobra.Command, name string, jsonOut bool, backplaneOverride 
 	limit := checksPageSize
 	params := &api.ListChecksOfRunnerApiV1RunnerPrincipalsNameChecksGetParams{Limit: &limit}
 	all := &api.RunnerCheckListResponse{Items: []api.RunnerCheckRead{}}
+	seen := map[string]bool{}
 	for {
 		resp, err := getChecks(cmd.Context(), backplaneURL, name, params)
 		if err != nil {
@@ -73,20 +74,22 @@ func runChecks(cmd *cobra.Command, name string, jsonOut bool, backplaneOverride 
 		if resp.StatusCode() != http.StatusOK {
 			return renderHTTPStatus(cmd, backplaneURL, resp.StatusCode(), resp.Body, jsonOut)
 		}
-		if resp.JSON200 == nil {
+		// A body of null or {} parses too, but it has no items. An empty page has [].
+		if resp.JSON200 == nil || resp.JSON200.Items == nil {
 			return output.RenderError(cmd.ErrOrStderr(),
-				output.Unexpected("checks: empty response body"), jsonOut)
+				output.Unexpected("checks: the answer of the server has no list of items"), jsonOut)
 		}
 		all.Items = append(all.Items, resp.JSON200.Items...)
 		next := resp.JSON200.NextCursor
 		if next == nil || *next == "" {
 			break
 		}
-		if params.Cursor != nil && *params.Cursor == *next {
+		if seen[*next] {
 			return output.RenderError(cmd.ErrOrStderr(),
 				output.Unexpected("checks: the server gave the same page cursor twice, so the list is not complete"),
 				jsonOut)
 		}
+		seen[*next] = true
 		params.Cursor = next
 	}
 	if jsonOut {

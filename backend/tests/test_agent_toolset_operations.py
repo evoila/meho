@@ -147,7 +147,7 @@ def test_descriptions_follow_the_mcp_text() -> None:
     mcp_call = get_tool("call_operation")
     assert mcp_call is not None
     assert call_text.startswith(mcp_call[0].description.split(" For a long call", 1)[0])
-    for field in ("async: true", "run_id", "wait_seconds"):
+    for field in ("async: true", "run_id", "check_operation_run"):
         assert field not in call_text
     assert "There is no `async` mode." in call_text
 

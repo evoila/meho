@@ -1212,12 +1212,18 @@ async def test_on_mcp_the_wait_names_the_run_and_the_old_switch_changes_nothing(
     assert answer["result"]["handoff_token"] in instances.store_a.handoffs
 
 
-def test_the_mcp_text_of_run_approved_request_has_the_words_of_the_rest_field() -> None:
-    words = "after the approval, send the same `connector_id` and `op_id`"
+def test_the_rest_and_mcp_texts_of_run_approved_request_say_when_and_what_to_send() -> None:
+    """MCP says it shorter than REST: the MCP tool list has a size limit."""
+    rest = CallOperationBody.model_fields["run_approved_request"].description or ""
+    mcp = _PROPERTY["description"]
 
-    assert words in (CallOperationBody.model_fields["run_approved_request"].description or "")
-    assert words in _PROPERTY["description"]
-    assert "second person" not in _PROPERTY["description"]
+    assert "after the approval, send the same `connector_id` and `op_id`" in rest
+    assert "After the approval" in mcp
+    assert "Send only `connector_id`, `op_id` and this" in mcp
+    for text in (rest, mcp):
+        assert "`extras.approval_request_id`" in text
+        assert "once" in text
+        assert "second person" not in text
 
 
 async def test_an_export_asked_with_reveal_gives_the_token_only_on_the_value_page(

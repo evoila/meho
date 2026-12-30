@@ -62,12 +62,12 @@
       <p class="text-xs">
         <code>{{ connector_id }}</code> is registered but has no operations
         yet.
-        {% if next_step %}
-          Run the ingest verb to populate it, then retry:
-        {% endif %}
       </p>
       {% if next_step %}
-        <pre class="mt-2 overflow-x-auto rounded bg-base-300/40 px-2 py-1 text-xs"><code>{{ next_step.verb }}</code></pre>
+        <p class="mt-2 text-xs" data-import-hint>
+          {{ next_step.verb }}.
+          <a href="/ui/connectors/registry" class="link">Open Connectors</a>
+        </p>
         <p class="mt-1 text-xs text-muted">{{ next_step.rationale }}</p>
       {% endif %}
     </div>

@@ -33,6 +33,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import all_connectors_v2, register_connector_v2
 from meho_backplane.untrusted_text import DATA_NOTICE
+from tests._import_hint import assert_console_only_import_hint
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -449,8 +450,7 @@ def test_tools_call_list_operation_groups_not_ingested_is_typed_invalid_params(
     data = body["error"]["data"]
     assert data["reason"] == "connector_not_ingested"
     assert data["connector_id"] == "ghost-rest-9.0"
-    assert data["next_step"] is not None
-    assert "ingest" in data["next_step"]["verb"]
+    assert_console_only_import_hint(data["next_step"], body["error"]["message"])
 
 
 @pytest.mark.parametrize(

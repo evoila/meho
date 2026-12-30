@@ -1174,8 +1174,8 @@ def test_packaged_catalog_fetch_upstreams_are_raw_spec_urls_not_doc_portals() ->
 async def test_registered_next_step_verb_round_trips_to_dispatchable_ingest() -> None:
     """The ``vcfa`` registered-row ``next_step.verb`` ingests dispatchably.
 
-    The consumer-reported false success was: an operator copying
-    the verb ingested under a product the dispatcher never queried, so the
+    The consumer-reported false success was: an operator following
+    the hint ingested under a product the dispatcher never queried, so the
     catalog kept reporting ``registered, 0 ops``. #1814 (Initiative #1810)
     closed the underlying split by realigning ``VcfAutomationConnector`` to
     register under the short, dispatch-canonical ``product="vcfa"`` (vRLI
@@ -1183,10 +1183,10 @@ async def test_registered_next_step_verb_round_trips_to_dispatchable_ingest() ->
     register-time row reconciliation now that nothing diverges. This test
     pins the verb round-trip end-to-end against the realigned connector:
 
-    1. The verb for the ``vcfa`` registered row emits the **registry**
-       ``--product`` (``vcfa``), which equals the parser-derived listing
+    1. The hint for the ``vcfa`` registered row names the **registry**
+       product (``vcfa``), which equals the parser-derived listing
        product (it round-trips its connector_id).
-    2. Ingesting under exactly that ``--product`` persists rows under
+    2. Ingesting under exactly that product persists rows under
        ``vcfa`` and yields a connector the dispatch/query surface resolves
        (``connector_exists`` True) — no reconciliation hop needed.
     """
@@ -1222,16 +1222,16 @@ async def test_registered_next_step_verb_round_trips_to_dispatchable_ingest() ->
     assert item.product == "vcfa"
     assert item.next_step is not None
     verb = item.next_step.verb
-    match = re.search(r"--product (\S+)", verb)
-    assert match is not None, f"verb has no --product flag: {verb!r}"
-    verb_product = match.group(1)
+    match = re.search(r"catalog entry (\w+)/|product (\w+),", verb)
+    assert match is not None, f"verb names no product: {verb!r}"
+    verb_product = match.group(1) or match.group(2)
     assert verb_product == "vcfa", (
-        f"next_step.verb emits --product {verb_product!r}; expected the "
+        f"next_step.verb names the product {verb_product!r}; expected the "
         f"registry product 'vcfa' (the realigned, round-tripping token). "
         f"Full verb: {verb!r}"
     )
 
-    # Round-trip: ingest under the verb's --product and assert the rows
+    # Round-trip: ingest under the verb's product and assert the rows
     # persist under the dispatch-canonical key and dispatch.
     stub = AsyncMock()
     stub.encode_one.return_value = [0.25] * 384

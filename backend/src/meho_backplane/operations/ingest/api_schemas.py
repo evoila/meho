@@ -973,7 +973,7 @@ ConnectorAuthoringKind = Literal[
 
 
 class NextStep(BaseModel):
-    """Self-describing in-product hint pointing at the verb that closes the workflow.
+    """In-product hint that says what to do next with a connector that cannot be used yet.
 
     Surfaced on :class:`ConnectorListItem` rows whose :attr:`~ConnectorListItem.state`
     is ``"registered"`` (G0.13-T3 / #1133). An ``"ingested"`` row sets
@@ -981,17 +981,19 @@ class NextStep(BaseModel):
     already resolves operations against it -- there is nothing left for the
     operator to do.
 
-    Two ``verb`` shapes ship:
+    On a ``"registered"`` row ``verb`` is no command. It says what a person
+    does in the import wizard of the web console, because only a person
+    imports a connector's operations:
 
-    * ``meho connector ingest --catalog <product>/<version>`` -- when the
-      connector-spec catalog (G0.7-T8 / #743) carries an entry for the
-      registry's ``(product, version)``. The operator copies the verb,
-      ``meho connector ingest`` looks up the upstream spec URL, and
-      dispatchability follows after operator review.
-    * ``meho connector ingest --product <p> --version <v> --impl <i> --spec <uri>``
-      -- when the catalog has no entry. The ``rationale`` makes the
-      missing-catalog branch explicit so the operator knows they need
-      to source the OpenAPI spec themselves.
+    * pick the catalog entry -- when the connector-spec catalog (G0.7-T8 /
+      #743) has an entry for the registry's ``(product, version)`` that
+      MEHO can import.
+    * fill in the product, version, impl id and the address of the API
+      file -- when it has none. The ``rationale`` says that the person must
+      bring the API file.
+
+    On the rows that need another repair (for example a former product
+    name) ``verb`` is a ``meho`` command.
 
     Frozen for the same reason every wire shape in this module is frozen:
     responses are read-only and any in-place mutation should surface as a
@@ -1070,9 +1072,9 @@ class ConnectorListItem(BaseModel):
     a ``next_step`` naming ``meho connector delete <id>`` as the
     clean-up. For registered rows the hint is computed against the curated
     connector-spec catalog (#743): when the catalog carries an entry
-    for the registry's ``(product, version)`` the verb points at
-    ``meho connector ingest --catalog ...``; otherwise it points at
-    the manual-mode flags. Defaults to ``None`` so existing
+    for the registry's ``(product, version)`` the hint names that entry
+    in the import wizard of the web console; otherwise it names the
+    fields a person fills in there. Defaults to ``None`` so existing
     construction call sites (tests, MCP fakes) continue to compile
     without explicit assignment.
 

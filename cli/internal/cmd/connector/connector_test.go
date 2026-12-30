@@ -1282,7 +1282,7 @@ func TestListEntryJSONRoundTrip(t *testing.T) {
 			"enabled_operation_count": 0,
 			"state": "registered",
 			"next_step": {
-				"verb": "meho connector ingest --catalog nsx/4.2",
+				"verb": "In the web console, open Connectors (/ui/connectors/registry), choose Ingest, and pick the catalog entry nsx/4.2",
 				"rationale": "registered without descriptor rows; ingest the catalog spec to make it dispatchable"
 			},
 			"kind": "typed",
@@ -1298,7 +1298,7 @@ func TestListEntryJSONRoundTrip(t *testing.T) {
 		if got.NextStep == nil {
 			t.Fatal("next_step must decode to a non-nil pointer on a registered row")
 		}
-		if got.NextStep.Verb != "meho connector ingest --catalog nsx/4.2" {
+		if got.NextStep.Verb != "In the web console, open Connectors (/ui/connectors/registry), choose Ingest, and pick the catalog entry nsx/4.2" {
 			t.Errorf("next_step.verb: got %q", got.NextStep.Verb)
 		}
 		if got.NextStep.Rationale == "" {
@@ -1311,7 +1311,7 @@ func TestListEntryJSONRoundTrip(t *testing.T) {
 		out := buf.String()
 		for _, want := range []string{
 			`"state": "registered"`,
-			`"verb": "meho connector ingest --catalog nsx/4.2"`,
+			`"verb": "In the web console, open Connectors (/ui/connectors/registry), choose Ingest, and pick the catalog entry nsx/4.2"`,
 			`"rationale": "registered without descriptor rows; ingest the catalog spec to make it dispatchable"`,
 			`"enabled_operation_count": 0`,
 			`"kind": "typed"`,

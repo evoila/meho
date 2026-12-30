@@ -55,6 +55,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
 from meho_backplane.connectors.adapters import HttpConnector
+from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
@@ -464,6 +465,66 @@ def test_operations_ui_search_unknown_connector_renders_hint_not_empty_200() -> 
     assert response.status_code == 200
     body = response.text
     assert 'data-ops-error="unknown_connector"' in body
+
+
+def test_operations_ui_search_connector_without_operations_names_the_import_wizard() -> None:
+    """A connector with no operations sends the person to the wizard, not to a command."""
+
+    class _NoOperationsConnector(Connector):
+        product = "ghost"
+        version = "9.0"
+        impl_id = "ghost-rest"
+
+        async def fingerprint(self, target: Any, operator: Any = None) -> Any:
+            raise NotImplementedError
+
+        async def probe(self, target: Any) -> Any:
+            raise NotImplementedError
+
+        async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> Any:
+            raise NotImplementedError
+
+    register_connector_v2(
+        product="ghost", version="9.0", impl_id="ghost-rest", cls=_NoOperationsConnector
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        response = client.get(
+            "/ui/operations/search", params={"connector_id": "ghost-rest-9.0", "q": "x"}
+        )
+    assert response.status_code == 200
+    body = response.text
+    assert 'data-ops-error="connector_not_ingested"' in body
+    assert "data-import-hint" in body
+    assert 'href="/ui/connectors/registry"' in body
+    assert "meho connector ingest" not in body
+
+
+def test_operations_ui_search_shows_an_unconfirmed_import_as_waiting() -> None:
+    """An imported GET stored as ``safe`` waits until a person confirms it, and says so."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_ingested_op(
+        tenant_id=None,
+        op_id="GET:/items",
+        method="GET",
+        path="/items",
+        safety_level="safe",
+        confirmed=False,
+    )
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        response = client.get(
+            "/ui/operations/search", params={"connector_id": "gh-rest-3", "q": "issue"}
+        )
+    body = response.text
+    assert "GET:/items" in body
+    assert "dangerous" in body
+    assert "approval" in body
 
 
 # ---------------------------------------------------------------------------

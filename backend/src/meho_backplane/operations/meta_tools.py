@@ -161,12 +161,16 @@ from meho_backplane.operations.delivery_budget import (
 )
 from meho_backplane.operations.dispatch_limits import rate_limited_read_envelope
 from meho_backplane.operations.dispatcher import dispatch
-from meho_backplane.operations.ingest.list_connectors import next_step_for_registered_connector
+from meho_backplane.operations.ingest.list_connectors import (
+    how_to_import,
+    next_step_for_registered_connector,
+)
 from meho_backplane.operations.op_policy import (
     CLASSIFICATION_FIELDS,
     OpKey,
     effective_policy_map,
 )
+from meho_backplane.operations.shown_level import shown_policy
 from meho_backplane.operations.stored_facts_read import (
     FactsConfirmation,
     StoredFacts,
@@ -1032,9 +1036,9 @@ async def _require_dispatchable_connector(
     * **No DB rows, class registered** (:func:`connector_class_registered`
       ``True``) — "State 0.5": the connector is v2-registered but awaiting
       ingest. Raise :class:`ConnectorNotIngestedError` carrying the same
-      ``next_step`` ingest hint ``GET /api/v1/connectors`` renders on the
-      ``state="registered"`` row, so the agent can self-correct to the
-      ``meho connector ingest …`` verb instead of receiving an opaque
+      ``next_step`` hint ``GET /api/v1/connectors`` renders on the
+      ``state="registered"`` row, so the agent can tell a person to import
+      the operations in the web console instead of receiving an opaque
       unknown-connector error (#1482).
     * **No DB rows, no class** — genuinely unknown. Raise
       :class:`UnknownConnectorError`, which names up to 5 close ids the
@@ -1053,13 +1057,11 @@ async def _require_dispatchable_connector(
             version=version,
             impl_id=impl_id,
         )
-        verb = next_step.verb if next_step is not None else "meho connector ingest …"
         raise ConnectorNotIngestedError(
             f"connector {connector_id!r} is registered but not yet ingested "
-            f"(no operations available). Run `{verb}` to populate its "
-            f"operations, then retry. This is distinct from an unknown "
-            f"connector_id: the connector exists, it just has nothing to "
-            f"dispatch yet.",
+            f"(no operations available). {how_to_import(next_step)} Then try "
+            f"again. This is distinct from an unknown connector_id: the "
+            f"connector exists, it just has nothing to call yet.",
             connector_id=connector_id,
             next_step=next_step.model_dump(mode="json") if next_step is not None else None,
         )
@@ -1117,9 +1119,9 @@ async def list_operation_groups(
       ``404``, the MCP transport to ``-32602``.
     * *Registered but not ingested* (the class is in the v2 registry but
       has zero DB rows — "State 0.5") raises
-      :class:`ConnectorNotIngestedError` carrying the ``meho connector
-      ingest …`` ``next_step`` hint, so the caller self-corrects rather
-      than treating it as unknown (#1482).
+      :class:`ConnectorNotIngestedError` whose ``next_step`` says how a
+      person imports the operations in the web console, so the caller does
+      not treat it as unknown (#1482).
     * *Known/ingested* connector with zero enabled groups still returns
       an empty ``groups`` list (``200 []``): that empty is operationally
       meaningful (the connector exists; nothing is enabled yet). The
@@ -2396,9 +2398,10 @@ async def describe_descriptor(
         # #4711: show the risk level and approval that apply to this
         # tenant, with operator overrides, so the console run form and the
         # REST read match what a call does.
-        policy = (
-            await effective_policy_map(session, tenant_id=operator.tenant_id, rows=[descriptor])
-        )[OpKey.of(descriptor)]
+        policies = await effective_policy_map(
+            session, tenant_id=operator.tenant_id, rows=[descriptor]
+        )
+        policy = shown_policy(descriptor, policies[OpKey.of(descriptor)])
         return OperationDescriptor(
             id=descriptor.id,
             tenant_id=descriptor.tenant_id,

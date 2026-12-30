@@ -273,12 +273,19 @@ def _review_op(
     ``safety_level`` / ``requires_approval`` are the effective values from
     *policies* (the operator's overrides applied, #4711); the
     ``classified_*`` fields keep the value in code or in the API description.
+    ``token_call_waits`` also counts the facts of an imported operation
+    (:func:`~meho_backplane.operations.shown_level.shown_policy`). The two
+    effective values do not: they are what an edit starts from.
     *tenant_settings* is the reading tenant's own ``{op_id: enabled}``
     settings for a built-in connector (#5029); empty otherwise.
     """
+    # Local import: the policy level code imports this package.
+    from meho_backplane.operations.shown_level import shown_policy
+
     policy = (policies or {}).get(OpKey.of(op))
     safety_level = policy.safety_level if policy else op.safety_level
     requires_approval = policy.requires_approval if policy else op.requires_approval
+    shown = shown_policy(op, policy or EffectivePolicy(safety_level, requires_approval))
     return ConnectorReviewOp(
         op_id=op.op_id,
         summary=op.summary,
@@ -288,7 +295,7 @@ def _review_op(
         requires_approval=requires_approval,
         classified_safety_level=op.safety_level,
         classified_requires_approval=op.requires_approval,
-        token_call_waits=token_call_waits(safety_level, requires_approval),
+        token_call_waits=token_call_waits(shown.safety_level, shown.requires_approval),
         is_enabled=op.is_enabled,
         tags=list(op.tags),
         needs_reingest=op.needs_reingest,

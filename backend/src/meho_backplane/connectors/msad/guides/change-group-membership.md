@@ -52,6 +52,9 @@ a disabled account or an old password, not a missing group.
 
 To undo, call the opposite operation with the same `members`.
 
+Do not remove the account that MEHO signs in with from the group that gives it
+access. MEHO is then locked out and cannot undo it.
+
 ## Quirks
 
 - `identity` takes a SAM account name, a DN, a GUID or a SID. It does not take

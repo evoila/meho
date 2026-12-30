@@ -43,12 +43,15 @@ A name with a CNAME cannot have other records.
 `windns.record.remove` removes **all** records of that `type` at the name. It
 cannot take out one value.
 
-1. Preview the removal. It lists every value that goes away. Without that
-   list, stop.
+1. Call `preview_operation` for the removal and keep the `preview_hash`. The
+   preview does not ask the DNS server, so it shows no values. MEHO reads them
+   in step 3 and lists every value that goes away on the approval request.
 2. Tell the approver about the gap. Between the removal and the add, the name
    does not exist. Clients can keep that answer for
    `soa_minimum_ttl_seconds`. Ask them to be ready for the second approval.
-3. Call `windns.record.remove`. It always waits for approval.
+3. Call `windns.record.remove` with the same parameters and the
+   `preview_hash` from step 1. It always waits for approval. When MEHO cannot
+   read the values, it refuses the call: stop and find out why.
 4. Call `windns.record.add` once for each value that must be there, also for
    the old ones that stay. Give the old `ttl` back.
 5. Read the name again and compare it with the first answer.

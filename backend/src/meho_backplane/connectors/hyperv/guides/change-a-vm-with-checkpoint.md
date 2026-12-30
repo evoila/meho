@@ -40,7 +40,7 @@ that copies data between its members. Going back can break the group.
 
 ## Change
 
-Each call below waits for approval. Preview it with `preview_operation` first.
+Each change below waits for approval. Preview it with `preview_operation` first.
 
 1. **Create it.** Call `hyperv.checkpoints.create` with a new, clear
    `checkpoint_name`. Two checkpoints can have the same name, and a later call

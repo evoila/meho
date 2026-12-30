@@ -16,6 +16,7 @@ import json
 import re
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,15 +32,20 @@ from meho_backplane.connectors.hyperv import ops_vms as hyperv_vms
 from meho_backplane.connectors.mail import transport
 from meho_backplane.connectors.msad import ops_groups as msad_groups
 from meho_backplane.connectors.msad import ops_users as msad_users
+from meho_backplane.connectors.windows_dns import WindowsDnsConnector
 from meho_backplane.connectors.winsrv import ops_storage as winsrv_storage
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, Target
 from meho_backplane.mcp.handlers import handle_resources_read
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._target_connector_limit import connector_limit
 from meho_backplane.operations.caller_waits import token_call_waits
-from meho_backplane.operations.meta_tools import list_operation_groups
+from meho_backplane.operations.meta_tools import (
+    call_operation,
+    list_operation_groups,
+    preview_operation,
+)
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
 from tests._capability_label_helpers import embedding_service
@@ -240,6 +246,87 @@ def test_the_mail_guide_explains_every_reason_the_mail_code_can_give() -> None:
     assert "smtp_error" in given
     body = _guides()["mail.message.send"].body
     assert set(re.findall(r"`(smtp_\w+|not_in_\w+)`", body)) == given
+
+
+async def _seed_dns_target(tenant_id: uuid.UUID) -> str:
+    """Store a Windows DNS target with the same name in every tenant."""
+    target_id = await seed_target(tenant_id, "2.0.0.0", product="windns")
+    async with get_sessionmaker()() as session, session.begin():
+        target = await session.get(Target, target_id)
+        assert target is not None
+        target.name = "dns-one"
+    return "dns-one"
+
+
+async def _approval_requests() -> list[ApprovalRequest]:
+    async with get_sessionmaker()() as session:
+        return list((await session.execute(select(ApprovalRequest))).scalars().all())
+
+
+async def test_a_dns_removal_shows_its_values_on_the_approval_and_not_in_the_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The order of the DNS guide: preview, keep the hash, call with the hash."""
+    values = ["192.0.2.30", "192.0.2.31"]
+    rows = [{"type": "A", "rdata": value} for value in values]
+    answers = {"now": json.dumps({"ok": False, "category": "PermissionDenied"})}
+    asked: list[str] = []
+
+    async def answer(self: Any, target: Any, cmd: str, **kw: Any) -> Any:
+        asked.append(cmd)
+        return SimpleNamespace(stdout=answers["now"], stderr="", exit_status=0)
+
+    monkeypatch.setattr(WindowsDnsConnector, "_run_command", answer)
+    operations = await _operations()
+    listed = {op_id for guide in _guides().values() for op_id in guide.operations}
+    # Only this operation needs the hash. The other guides do not name it.
+    assert {op for op in listed if operations[op].safety_level == "destructive"} == {
+        "windns.record.remove"
+    }
+
+    call = {
+        "connector_id": "windns-ssh-2016.x",
+        "op_id": "windns.record.remove",
+        "target": await _seed_dns_target(_TENANT_A),
+        "params": {"zone": "example.test", "name": "www", "type": "A"},
+    }
+    await _seed_dns_target(_TENANT_B)
+
+    preview = await preview_operation(operator(_TENANT_A), call)
+    assert preview["status"] == "ok", preview
+    assert preview["plan_shown"] is False
+    assert "proposed_effect" not in preview
+    assert preview["preview_hash"]
+    other = await preview_operation(operator(_TENANT_B), call)
+    assert asked == [], "the preview must not ask the DNS server"
+
+    async def refusal(**extra: Any) -> str:
+        refused = await call_operation(operator(_TENANT_A), {**call, **extra})
+        assert refused["status"] == "denied", refused
+        code: str = refused["extras"]["error_code"]
+        return code
+
+    bound = {"preview_hash": preview["preview_hash"]}
+    # The DNS server refuses the read: MEHO sends nothing for approval.
+    assert await refusal(**bound) == "blast_radius_required"
+    answers["now"] = json.dumps({"ok": True, "rows": rows, "total": len(rows)})
+    assert await refusal() == "preview_binding_required"
+    assert await refusal(preview_hash=other["preview_hash"]) == "preview_hash_mismatch"
+    assert await _approval_requests() == []
+
+    waiting = await call_operation(operator(_TENANT_A), {**call, **bound})
+    assert waiting["status"] == "awaiting_approval", waiting
+    (request,) = await _approval_requests()
+    assert request.tenant_id == _TENANT_A
+    children = request.proposed_effect["blast_radius"]["children"]
+    assert [child["rdata"] for child in children] == values
+
+    _, change = _guides()["windns.record.safe-change"].body.split("## Change or remove")
+    first, third = (re.search(rf"^{n}\. .*?(?=^\d\. )", change, re.M | re.S) for n in (1, 3))
+    assert first and third
+    assert "`preview_operation`" in first[0] and "approval request" in first[0]
+    assert "`preview_hash`" in first[0] and "`preview_hash`" in third[0]
+    assert "`windns.record.remove`" in third[0]
 
 
 async def _listed(connector_id: str, tenant_id: uuid.UUID) -> list[dict[str, Any]]:

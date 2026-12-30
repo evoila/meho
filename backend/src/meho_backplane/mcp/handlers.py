@@ -104,6 +104,7 @@ from meho_backplane.input_refusal import refusal_text
 from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.human_only import human_only_remediation
 from meho_backplane.mcp.moved_inputs import moved_inputs_hint
+from meho_backplane.mcp.optional_text import drop_empty_optional_text
 from meho_backplane.mcp.profiles import (
     profile_admits,
     profile_admits_connector,
@@ -226,20 +227,6 @@ def _operation_result_audit(name: str, result: dict[str, Any]) -> tuple[int, dic
             return status_code_for_result("error", fields.get("error_code")), fields
         return (404 if error_code in _NOT_FOUND_ERROR_CODES else 400), fields
     return 200, fields
-
-
-def _drop_empty_optional_text(arguments: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
-    """Return *arguments* without top-level optional values that are empty or blank text.
-
-    A key the schema lists in its top-level ``required`` stays, so an
-    empty required field is still refused by the schema check.
-    """
-    required = set(schema.get("required", ()))
-    return {
-        key: value
-        for key, value in arguments.items()
-        if key in required or not (isinstance(value, str) and not value.strip())
-    }
 
 
 #: MCP-defined error code for "Resource not found" per spec
@@ -591,7 +578,7 @@ async def handle_tools_call(
         # (#4110): small models fill unused filters with "", and a filter
         # on "" silently matches nothing. Required fields keep the check.
         if defn.op_class == "read":
-            arguments = _drop_empty_optional_text(arguments, defn.inputSchema)
+            arguments = drop_empty_optional_text(arguments, defn.inputSchema)
 
         # Who-calls check (#5770): a tool that always refuses some callers
         # says so before the input check, so the caller gets the refusal on

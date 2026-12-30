@@ -88,19 +88,28 @@ async def list_group(
         int((await session.execute(count.where(*shown))).scalar_one()) if typed_only else everything
     )
     ids = (
-        await session.execute(
-            select(EndpointDescriptor.id)
-            .where(*shown)
-            .order_by(EndpointDescriptor.op_id, EndpointDescriptor.id)
-            .limit(limit)
+        (
+            await session.execute(
+                select(EndpointDescriptor.id)
+                .where(*shown)
+                .order_by(EndpointDescriptor.op_id, EndpointDescriptor.id)
+                .limit(limit)
+            )
         )
-    ).scalars()
-    # An entry starts with no score, and a listing never shows the score fields.
-    hits = await _hydrate_hits(
-        session, [_FusedEntry(row_id) for row_id in ids], tenant_id=tenant_id
+        .scalars()
+        .all()
     )
+    hits: list[OperationSearchHit] = []
+    if ids:
+        # An entry starts with no score, and a listing never shows the score fields.
+        hits = await _hydrate_hits(
+            session, [_FusedEntry(row_id) for row_id in ids], tenant_id=tenant_id
+        )
+    # The counts are separate reads: a change in between must not give a number below 0.
     return GroupListing(
-        hits=hits, left_out=max(total - len(hits), 0), hidden_raw=everything - total
+        hits=hits,
+        left_out=max(total - len(hits), 0),
+        hidden_raw=max(everything - total, 0),
     )
 
 

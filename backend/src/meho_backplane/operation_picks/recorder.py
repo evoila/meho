@@ -138,11 +138,16 @@ def _search_result(
     return (outcome if isinstance(outcome, str) else "error"), _hit_ids(answer)
 
 
+def _filled(value: object) -> str | None:
+    """Return *value*, or ``None`` when it is no text or only spaces."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _mode(op_id: str | None, query: str | None, group_key: str | None) -> str:
     """Return the stored mode of one search: ``exact``, ``group`` or ``ranked``."""
     if op_id is not None:
         return "exact"
-    return "group" if group_key and not (query or "").strip() else "ranked"
+    return "group" if _filled(group_key) and not _filled(query) else "ranked"
 
 
 def _search_row(
@@ -160,9 +165,8 @@ def _search_row(
         return None
     op_id = _text(arguments.get("op_id"))
     outcome, op_ids = _search_result(answer, error, op_id)
-    raw_query = arguments.get("query")
-    query = raw_query if op_id is None and isinstance(raw_query, str) else None
-    group_key = _text(arguments.get("group")) if op_id is None else None
+    query = _filled(arguments.get("query")) if op_id is None else None
+    group_key = _text(_filled(arguments.get("group"))) if op_id is None else None
     store_text = query is not None and get_settings().keep_search_question_text
     return OperationSearchRecord(
         id=uuid.uuid4(),

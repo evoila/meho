@@ -1737,8 +1737,11 @@ async def search_operations(
         )
         return {"operation": with_caller_waits(operator, contract.as_payload())}
 
+    # An empty or blank group counts as not given, on every surface.
     group_key: str | None = arguments.get("group")
-    if group_key and not (arguments.get("query") or "").strip():
+    if group_key is not None and not group_key.strip():
+        group_key = None
+    if group_key is not None and not (arguments.get("query") or "").strip():
         return await _group_listing_answer(
             operator,
             arguments,

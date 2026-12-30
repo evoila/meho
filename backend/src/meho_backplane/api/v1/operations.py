@@ -321,7 +321,7 @@ async def get_search(
     query the answer lists the operations of that group in ``op_id`` order
     (``outcome`` is ``listed``; ``operations_more`` counts the ones that did
     not fit under ``limit``). Without a query, a group and an ``op_id`` the
-    call is a ``422``.
+    call is a ``422``; a query or group of only spaces counts as not given.
 
     With ``op_id`` (#3668) the route skips ranking and returns one
     operation's call contract; a known connector with no such op is a
@@ -334,7 +334,7 @@ async def get_search(
     )
     if op_id is not None:
         return await _exact_op_search(operator, connector_id, op_id)
-    if search_query is None and not group:
+    if not (search_query and search_query.strip()) and not (group and group.strip()):
         raise HTTPException(
             status_code=422,
             detail=(

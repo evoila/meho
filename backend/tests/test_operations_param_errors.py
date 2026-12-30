@@ -99,11 +99,24 @@ def test_any_of_never_names_a_key_the_caller_sent() -> None:
 
 
 def test_any_of_counts_an_empty_property_as_missing() -> None:
-    filled = {"required": ["group"], "not": {"properties": {"group": {"enum": [None, ""]}}}}
+    blank = {"type": ["string", "null"], "pattern": r"^\s*$"}
+    filled = {"required": ["group"], "not": {"properties": {"group": blank}}}
     schema = {"type": "object", "anyOf": [{"required": ["query"]}, filled]}
-    for empty in (None, ""):
+    for empty in (None, "", "  ", "\t\n"):
         (entry,) = validate_params(schema, {"group": empty})
         assert entry["expected"].endswith('add at least one of: "query", "group"')
+
+
+def test_any_of_with_a_filled_branch_never_blames_the_other_branch() -> None:
+    """``group`` was sent and has a bad value: "add query" would be the wrong advice."""
+    group = {"required": ["group"], "properties": {"group": {"pattern": "^[a-z]+$"}}}
+    schema = {"type": "object", "anyOf": [{"required": ["query"]}, group]}
+    for branches in (schema["anyOf"], schema["anyOf"][::-1]):
+        (entry,) = validate_params({**schema, "anyOf": branches}, {"group": _BAD})
+        assert entry["validator"] == "anyOf"
+        assert entry["expected"] == "value matching at least one of the allowed shapes"
+        assert "query" not in json.dumps(entry)
+        assert _SECRET not in json.dumps(entry)
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -189,6 +190,9 @@ func newSearchCmd() *cobra.Command {
 	return cmd
 }
 
+// maxSearchLimit is the most hits one answer holds; the API clamps --limit to it.
+const maxSearchLimit = 50
+
 type searchOptions struct {
 	ConnectorID       string
 	Query             string
@@ -202,6 +206,9 @@ type searchOptions struct {
 }
 
 func runSearch(cmd *cobra.Command, opts searchOptions) error {
+	// A blank query or --group counts as not given, as on the backplane.
+	opts.Query = strings.TrimSpace(opts.Query)
+	opts.GroupKey = strings.TrimSpace(opts.GroupKey)
 	if opts.OpID == "" && opts.Query == "" && opts.GroupKey == "" {
 		return output.RenderError(
 			cmd.ErrOrStderr(),
@@ -357,7 +364,11 @@ func printGroupListing(w io.Writer, opts searchOptions, r *SearchResponse) {
 		printHitRows(w, r.Hits)
 	}
 	if r.OperationsMore > 0 {
-		fmt.Fprintf(w, "%d more not shown: raise --limit (at most 50) or add a query\n", r.OperationsMore)
+		hint := "add a query"
+		if opts.Limit < maxSearchLimit {
+			hint = fmt.Sprintf("raise --limit (at most %d) or add a query", maxSearchLimit)
+		}
+		fmt.Fprintf(w, "%d more not shown: %s\n", r.OperationsMore, hint)
 	}
 	printRawNote(w, r.RawOperations)
 }

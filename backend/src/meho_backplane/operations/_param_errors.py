@@ -199,14 +199,19 @@ def _required(err: ValidationError) -> tuple[str, str]:
     )
 
 
+def _is_blank(value: object) -> bool:
+    """Whether *value* is ``None`` or text with nothing but spaces in it."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def _any_of(err: ValidationError) -> tuple[str, str]:
     """Name the missing properties when one more property would satisfy the rule.
 
     ``anyOf`` is mostly used for "send at least one of these properties":
     each branch is a ``required`` list. The caller then reads which names to
-    add. A property sent as ``null`` or empty counts as missing when nothing
-    else is wrong with its branch. With any branch of another kind the names
-    alone could mislead, so the text stays general.
+    add. A property sent as ``null``, empty or blank counts as missing. The
+    text stays general when names could mislead: a branch has no ``required``
+    list, or the caller sent all of its names and another rule of it failed.
     """
     branches = err.validator_value if isinstance(err.validator_value, list) else []
     sent = err.instance if isinstance(err.instance, Mapping) else None
@@ -218,10 +223,12 @@ def _any_of(err: ValidationError) -> tuple[str, str]:
             break
         names = [str(name) for name in required]
         missing = [name for name in names if name not in sent] or [
-            name for name in names if sent[name] is None or sent[name] == ""
+            name for name in names if _is_blank(sent[name])
         ]
-        if missing:
-            choices.append(" and ".join(_name(name) for name in missing))
+        if not missing:
+            choices = []
+            break
+        choices.append(" and ".join(_name(name) for name in missing))
     if not choices:
         return "value matching at least one of the allowed shapes", _SEE_SCHEMA
     listed = _listing(choices)

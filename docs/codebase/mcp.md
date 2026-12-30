@@ -975,7 +975,8 @@ with the same fields as a ranked hit (never the scores). The outcome is
 holds at most `limit` operations (default 10, at most 50);
 `operations_more` counts the ones left out and is absent when the list is
 complete. Raw operations stay hidden as in a search, and `raw_operations`
-counts them. An empty or `null` `group` counts as not given. The REST twin
+counts them. An empty, blank or `null` `group` counts as not given on every
+surface. The REST twin
 is `GET /api/v1/operations/search?group=...` without `q`; the CLI twin is
 `meho operation search <connector_id> --group <key>`. Code:
 `operations/_search_group_list.py`. Tests:
@@ -986,7 +987,9 @@ with `-32602`, and the text names what to add: `required property missing,
 add at least one of: "query", "op_id", "group"`. The same wording comes
 back for every tool and operation whose schema has an `anyOf` of `required`
 lists (`_any_of` in `operations/_param_errors.py`). It holds names from the
-schema only, never a value or a key the caller sent.
+schema only, never a value or a key the caller sent. When the caller sent
+every name of one list and another rule of it failed, the text names nothing
+and says `value matching at least one of the allowed shapes`.
 
 ### Why a search found nothing, or nothing good (#3670)
 
@@ -2627,8 +2630,10 @@ Small models often send an unused filter as empty text, for example
 `list_targets` with `connector_id: ""`. A filter on empty text matches
 nothing, so the tool used to answer with an empty list and no warning.
 
-`handle_tools_call` (`mcp/handlers.py`) now drops these values for read
-tools (`op_class == "read"`) just before the `inputSchema` check:
+`handle_tools_call` (`mcp/handlers.py`) and the hosted agent tools
+(`agent/toolset_operations.py`) drop these values for read tools
+(`op_class == "read"`) just before the `inputSchema` check, both through
+`mcp/optional_text.py`:
 
 * A top-level argument whose value is empty text, or only spaces, is
   removed, so the handler sees it as "not given".
@@ -2637,7 +2642,8 @@ tools (`op_class == "read"`) just before the `inputSchema` check:
   conditional rule (`anyOf` / `if`-`then`) needs is removed and then
   fails the schema check as missing, for example `search_operations`
   with only `query: ""`.
-* Write tools, the REST API, and the CLI are not changed.
+* Write tools, the REST API, and the CLI are not changed. Only the
+  operation search treats a blank query or `group` as not given there too.
 * The audit row's `params_hash` is still computed over the arguments
   the client sent.
 

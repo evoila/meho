@@ -775,7 +775,11 @@ register_mcp_tool(
                 {"required": ["op_id"]},
                 {
                     "required": ["group"],
-                    "not": {"properties": {"group": {"enum": [None, ""]}}},
+                    "not": {
+                        "properties": {
+                            "group": {"type": ["string", "null"], "pattern": r"^\s*$"},
+                        },
+                    },
                 },
             ],
             "additionalProperties": False,

@@ -24,11 +24,12 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic_ai import ModelRetry
 
+from meho_backplane.agent.meta_tool import MetaToolSpec
 from meho_backplane.agent.toolset_operations import build_operation_meta_tools
 from meho_backplane.api.v1.operations import get_search
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.db.models import EndpointDescriptor, OperationGroup, TenantOperationSetting
 from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.operation_picks.recorder import _mode
@@ -111,6 +112,7 @@ async def _op(
     raw: bool = False,
     tenant_id: UUID | None = None,
     enabled: bool = True,
+    owner_package: str | None = None,
 ) -> None:
     now = datetime.now(UTC)
     async with get_sessionmaker()() as s, s.begin():
@@ -131,6 +133,7 @@ async def _op(
                 safety_level="safe",
                 requires_approval=False,
                 is_enabled=enabled,
+                owner_package=owner_package,
                 embedding=None,
                 created_at=now,
                 updated_at=now,
@@ -293,6 +296,81 @@ async def test_another_tenant_never_sees_a_private_group() -> None:
     assert _ids(for_b) == ["vault.kv.private", "vault.kv.private2"]
 
 
+async def test_operations_of_a_package_that_is_not_installed_stay_hidden() -> None:
+    """Neither the rows nor their number show; the answer says which package is missing."""
+    kv = await _group("kv")
+    await _op("vault.kv.gone", kv, owner_package="made-up-package")
+
+    all_gone = await _list({"group": "kv"})
+    assert all_gone["hits"] == []
+    assert all_gone["outcome"] == "package_not_installed"
+    assert "made-up-package" in all_gone["advisory"]
+
+    await _op("vault.kv.read", kv)
+    some_left = await _list({"group": "kv", "limit": 1})
+    assert _ids(some_left) == ["vault.kv.read"]
+    assert "operations_more" not in some_left
+    assert "vault.kv.gone" not in json.dumps([all_gone, some_left])
+
+
+async def test_an_operation_one_tenant_turned_off_is_hidden_for_that_tenant_only() -> None:
+    kv = await _group("kv")
+    await _op("vault.kv.list", kv)
+    await _op("vault.kv.read", kv)
+    async with get_sessionmaker()() as s, s.begin():
+        s.add(
+            TenantOperationSetting(
+                tenant_id=_TENANT_A,
+                op_id="vault.kv.list",
+                enabled=False,
+                set_by_sub="admin-test",
+                set_at=datetime.now(UTC),
+                **_TRIPLE,
+            )
+        )
+
+    for_a = await _list({"group": "kv", "limit": 1})
+    assert _ids(for_a) == ["vault.kv.read"]
+    assert "operations_more" not in for_a
+
+    for_b = await _list({"group": "kv"}, _operator(_TENANT_B))
+    assert _ids(for_b) == ["vault.kv.list", "vault.kv.read"]
+
+
+async def test_an_empty_listing_reads_no_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("nothing to read for an empty group")
+
+    monkeypatch.setattr("meho_backplane.operations._search_group_list._hydrate_hits", _refuse)
+    await _op("vault.sys.health", await _group("sys"))
+    await _group("kv")
+
+    answer = await _list({"group": "kv"})
+
+    assert answer["hits"] == []
+    assert answer["outcome"] == "no_match"
+
+
+@pytest.mark.parametrize("group", ["", "  "])
+async def test_blank_group_with_a_query_does_not_filter(
+    monkeypatch: pytest.MonkeyPatch, group: str
+) -> None:
+    """A blank group counts as not given: the search covers the whole connector."""
+    await _seed_kv()
+    asked: list[Any] = []
+
+    async def _search(_session: Any, **given: Any) -> list[Any]:
+        asked.append(given["group_id"])
+        return []
+
+    monkeypatch.setattr("meho_backplane.operations.meta_tools.hybrid_search", _search)
+
+    answer = await _list({"group": group, "query": "read"})
+
+    assert asked and set(asked) == {None}
+    assert answer["outcome"] == "no_match"
+
+
 def _call(client: TestClient, arguments: dict[str, Any]) -> dict[str, Any]:
     body: dict[str, Any] = post_mcp(
         client,
@@ -342,16 +420,48 @@ async def test_mcp_call_with_nothing_to_look_for_names_the_missing_inputs(
     assert _SECRET not in message
 
 
-async def test_hosted_agent_gets_the_same_rule() -> None:
-    await _seed_kv()
+def _hosted() -> MetaToolSpec:
     (spec,) = (s for s in build_operation_meta_tools() if s.name == "search_operations")
+    return spec
 
-    answer = await spec.handler(_operator(), {"connector_id": _CONNECTOR, "group": "kv"})
+
+@pytest.mark.parametrize("extra", [{}, {"query": ""}, {"query": "  ", "op_id": ""}])
+async def test_hosted_agent_lists_a_group_on_the_first_try(extra: dict[str, Any]) -> None:
+    await _seed_kv()
+
+    answer = await _hosted().handler(
+        _operator(), {"connector_id": _CONNECTOR, "group": "kv", **extra}
+    )
+
     assert answer["outcome"] == "listed"
+    assert _ids(answer) == ["vault.kv.list", "vault.kv.read"]
 
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"group": None}, {"group": ""}, {"group": "  "}, {"group": " ", "query": ""}]
+)
+async def test_hosted_agent_reads_which_inputs_are_missing(extra: dict[str, Any]) -> None:
     with pytest.raises(ModelRetry) as refused:
-        await spec.handler(_operator(), {"connector_id": _CONNECTOR, "group": None})
+        await _hosted().handler(_operator(), {"connector_id": _SECRET, **extra})
     assert 'add at least one of: "query", "op_id", "group"' in str(refused.value)
+    assert _SECRET not in str(refused.value)
+
+
+async def test_hosted_agent_still_refuses_an_empty_required_field() -> None:
+    with pytest.raises(ModelRetry) as refused:
+        await _hosted().handler(_operator(), {"connector_id": "", "group": "kv"})
+    assert "connector_id" in str(refused.value)
+
+
+@pytest.mark.parametrize("group", [None, "", "  ", "\t\n"])
+def test_the_input_schema_itself_refuses_a_blank_group(group: str | None) -> None:
+    """The rule holds also where nobody drops blank text before the check."""
+    entry = get_tool("search_operations")
+    assert entry is not None
+    check = jsonschema.Draft202012Validator(entry[0].inputSchema)
+    assert not check.is_valid({"connector_id": _CONNECTOR, "group": group})
+    assert check.is_valid({"connector_id": _CONNECTOR, "group": "kv"})
+    assert check.is_valid({"connector_id": _CONNECTOR, "group": group, "query": "read"})
 
 
 async def _rest(**given: Any) -> dict[str, Any]:
@@ -369,16 +479,18 @@ async def _rest(**given: Any) -> dict[str, Any]:
     return await get_search(**{**defaults, **given})
 
 
-async def test_rest_lists_a_group_without_q() -> None:
+@pytest.mark.parametrize("q", [None, "  "])
+async def test_rest_lists_a_group_without_q(q: str | None) -> None:
     await _seed_kv()
-    answer = await _rest(group="kv")
+    answer = await _rest(group="kv", q=q)
     assert _ids(answer) == ["vault.kv.list", "vault.kv.read"]
 
 
-@pytest.mark.parametrize("group", [None, ""])
-async def test_rest_without_q_and_group_is_refused(group: str | None) -> None:
+@pytest.mark.parametrize("q", [None, "  "])
+@pytest.mark.parametrize("group", [None, "", "  "])
+async def test_rest_without_q_and_group_is_refused(group: str | None, q: str | None) -> None:
     with pytest.raises(HTTPException) as refused:
-        await _rest(group=group)
+        await _rest(group=group, q=q)
     assert refused.value.status_code == 422
     assert "missing_query" in str(refused.value.detail)
 
@@ -390,6 +502,7 @@ async def test_rest_without_q_and_group_is_refused(group: str | None) -> None:
         (None, " ", "kv", "group"),
         (None, "read", "kv", "ranked"),
         (None, "read", None, "ranked"),
+        (None, None, "  ", "ranked"),
         ("vault.kv.read", None, None, "exact"),
     ],
 )

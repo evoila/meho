@@ -1306,6 +1306,11 @@ These guides ship today:
 | Guide | File under `connectors/` |
 |---|---|
 | `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
+| `linux.service.repair` | `linux/guides/repair-a-service.md` |
+| `loki.logs.find-lines` | `loki/guides/find-log-lines.md` |
+| `prometheus.alert.find-cause` | `prometheus/guides/check-an-alert.md` |
+| `rke2.node.safe-change` | `rke2/guides/change-a-node.md` |
+| `tempo.trace.find-slow-request` | `tempo/guides/find-a-slow-request.md` |
 | `vault.kv.replace-password` | `vault/guides/replace-password.md` |
 
 `backend/tests/cross/test_connector_guides_catalog.py` checks every guide of
@@ -1319,7 +1324,10 @@ Use `versions: "*"` when the steps are the same on every version. Give a range
 only when they are not. A connector ID such as `vault-1.x` holds no version
 number, so a guide with a range stays hidden until a probe finds the version of
 a target. The Vault guide uses `"*"` for this reason: an agent gets it for a
-Vault or OpenBao target with no known version too.
+Vault or OpenBao target with no known version too. The Linux, Loki,
+Prometheus, RKE2 and Tempo guides do the same. When one step needs a newer
+version, say so in the text, as the Tempo guide does. The test also checks that
+the parameters these guides name are in the schema of the operation.
 
 ## Known limits
 

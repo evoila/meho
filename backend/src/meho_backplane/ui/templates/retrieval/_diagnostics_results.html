@@ -55,7 +55,7 @@
   {% set duration_ms = duration_ms | default(none) %}
   {% if error_message %}
     {# ---------- Error card ---------- #}
-    <div class="alert alert-error" role="alert" aria-live="assertive">
+    <div class="alert alert-soft alert-error border border-error/40 text-base-content" role="alert" aria-live="assertive">
       <div>
         <h3 class="font-semibold">Diagnostics query failed</h3>
         <p class="text-sm text-muted">{{ error_message }}</p>

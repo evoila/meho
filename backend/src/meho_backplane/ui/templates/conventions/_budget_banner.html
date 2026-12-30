@@ -23,7 +23,7 @@
 {% if budget.over_budget %}
   <div
     role="alert"
-    class="alert alert-error items-start"
+    class="alert alert-soft alert-error border border-error/40 text-base-content items-start"
     data-budget-state="over"
     aria-live="polite"
   >
@@ -58,7 +58,7 @@
 {% else %}
   <div
     role="status"
-    class="alert alert-success"
+    class="alert alert-soft alert-success border border-success/40 text-base-content"
     data-budget-state="ok"
     aria-live="polite"
   >

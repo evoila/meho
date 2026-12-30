@@ -54,6 +54,8 @@ class NavPage:
     views: tuple[NavPage, ...] = ()
     #: What the page is called in that row, when the tab has a wider name.
     view_label: str = ""
+    #: Another name that the search (Cmd+K) finds the page by, such as its old one.
+    also: str = ""
 
     @property
     def all_views(self) -> tuple[NavPage, ...]:
@@ -189,11 +191,25 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         "Knowledge",
         "book-open",
         (
-            NavPage("knowledge", "/ui/kb", "Knowledge Base"),
-            NavPage("corpus", "/ui/corpus", "Docs Corpus"),
+            NavPage("knowledge", "/ui/kb", "Articles", also="Knowledge Base"),
             NavPage("memory", "/ui/memory", "Memory", _READER),
             NavPage("conventions", "/ui/conventions", "Conventions"),
-            NavPage("retrieval", "/ui/retrieval", "Retrieval"),
+            NavPage(
+                "corpus",
+                "/ui/corpus",
+                "Docs & Search",
+                view_label="Docs Corpus",
+                also="Docs Corpus",
+                views=(
+                    NavPage(
+                        "corpus-collections",
+                        "/ui/corpus/collections",
+                        "Docs collections",
+                        view_label="Collections",
+                    ),
+                    NavPage("retrieval", "/ui/retrieval", "Retrieval"),
+                ),
+            ),
         ),
     ),
     Workspace(
@@ -201,9 +217,36 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
         "Settings",
         "settings",
         (
-            NavPage("keycloak", "/ui/keycloak", "Keycloak"),
-            NavPage("vault", "/ui/vault", "Vault"),
-            NavPage("settings", "/ui/settings", "Settings file", _ADMIN),
+            NavPage("general", "/ui/settings/general", "General & Deploy", _READER),
+            NavPage(
+                "vault",
+                "/ui/vault",
+                "Vault",
+                hidden_below=True,
+                view_label="Secrets",
+                views=(
+                    NavPage(
+                        "vault-status", "/ui/vault/status", "Vault status", view_label="Status"
+                    ),
+                ),
+            ),
+            NavPage(
+                "keycloak",
+                "/ui/keycloak",
+                "Identity / Keycloak",
+                hidden_below=True,
+                view_label="Realm",
+                views=(
+                    NavPage(
+                        "keycloak-users",
+                        "/ui/keycloak/users",
+                        "Keycloak users",
+                        view_label="Users",
+                    ),
+                ),
+            ),
+            NavPage("settings", "/ui/settings", "Settings file", _ADMIN, True),
+            NavPage("account", "/ui/account", "Account & Passkeys", _READER),
         ),
         pinned=True,
     ),
@@ -211,5 +254,5 @@ WORKSPACES: Final[tuple[Workspace, ...]] = (
 
 
 def workspace_of(active_surface: str) -> Workspace | None:
-    """The workspace of a page; ``None`` for a page in none, like the account page."""
+    """The workspace of a page; ``None`` for a page in none, like the tenant picker."""
     return next((w for w in WORKSPACES if w.tab_of(active_surface) is not None), None)

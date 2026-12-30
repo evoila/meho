@@ -9,9 +9,8 @@ criteria on issue #871:
 * ``GET /ui/kb/upload`` requires ``tenant_admin`` role; unauthenticated
   requests 302-redirect to login; ``operator`` role gets 403.
 * ``POST /ui/kb/upload`` single-file: success → ``_upload_progress.html``
-  fragment with ``alert-success``, slug link, and OOB ``<tr>`` targeting
-  ``#kb-results-body``; rejects non-``.md`` files, oversized files, and
-  binary/non-UTF-8 files.
+  fragment with ``alert-success``, and a link to the entry; rejects
+  non-``.md`` files, oversized files, and binary/non-UTF-8 files.
 * ``POST /ui/kb/upload/bulk`` multi-file: returns per-file rows, partial
   failure is OK (some succeed, some error).
 * Idempotent: re-uploading the same body does not create a duplicate entry
@@ -421,9 +420,9 @@ def test_upload_single_success() -> None:
     # DaisyUI success alert.
     assert "alert-success" in body
     assert "my-entry" in body
-    # OOB swap row is present.
-    assert "hx-swap-oob" in body
-    assert "kb-results-body" in body
+    assert 'href="/ui/kb/my-entry"' in body
+    # The list of articles is not on this page: htmx would report an error.
+    assert "hx-swap-oob" not in body
 
 
 def test_upload_single_slug_override() -> None:
@@ -605,8 +604,8 @@ def test_upload_bulk_success_and_partial_failure() -> None:
     assert body.count("delta") >= 1
     # One error row for the PDF.
     assert "gamma.pdf" in body
-    # OOB rows for the three successes.
-    assert body.count("hx-swap-oob") >= 3
+    assert body.count('aria-label="Success"') == 3
+    assert "hx-swap-oob" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -717,9 +716,7 @@ def test_upload_drag_drop_files_reach_server() -> None:
     assert response.status_code == 200, response.text
     body = response.text
     assert "alert-success" in body
-    assert "dragged-entry" in body
-    # OOB swap row confirms entry was created.
-    assert "hx-swap-oob" in body
+    assert 'href="/ui/kb/dragged-entry"' in body
 
 
 # ---------------------------------------------------------------------------
@@ -767,9 +764,7 @@ def test_upload_browse_click_files_reach_server() -> None:
     assert response.status_code == 200, response.text
     body = response.text
     assert "alert-success" in body
-    assert "browsed-entry" in body
-    # OOB swap row confirms entry was created.
-    assert "hx-swap-oob" in body
+    assert 'href="/ui/kb/browsed-entry"' in body
 
 
 # ---------------------------------------------------------------------------

@@ -67,7 +67,7 @@
         <td>
           <span
             class="text-xs"
-            title="{{ row.last_probed_at.isoformat() }}"
+            title="{{ row.last_probed_at | format_utc(seconds=true) }}"
           >
             {{ _relative_time(row.last_probed_at) }}
           </span>

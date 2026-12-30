@@ -29,22 +29,17 @@
 -#}
 {% extends "base.html" %}
 
-{% from "_components.html" import badge %}
-{% from "_icons.html" import icon %}
+{% from "_ui_kit.html" import empty_state, facts, notice, page_header, value %}
+{% from "keycloak/_lists.html" import flag, list_note, list_title, none_yet %}
 
 {% block page_title %}Keycloak &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
-<section class="space-y-5" data-surface="keycloak">
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Keycloak{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        Read-only realm browser: realm configuration, clients, and client
-        scopes for the managed realm. Client secrets are redacted.
-      </p>
-    </div>
-  </header>
+<section class="space-y-4" data-surface="keycloak">
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {{ page_header("Keycloak", "The realm that people and programs sign in with: its settings, clients and client scopes. Client secrets never show.", maturity) }}
+  {% set views_query = "?target=" ~ (active_target | urlencode) if active_target else "" %}
+  {% include "_page_views.html" %}
 
   {#- Target picker. The connector is fixed (keycloak-admin-26.x); the
       operator only picks WHICH Keycloak deployment to read. Changing the
@@ -57,8 +52,8 @@
     hx-target="body"
     hx-push-url="true"
   >
-    <label>
-      <span class="mb-1 text-xs text-muted">Keycloak target</span>
+    <label class="flex flex-col gap-1">
+      <span class="text-sm font-medium">Keycloak target</span>
       <select
         name="target"
         class="select select-sm w-full font-mono"
@@ -80,127 +75,84 @@
   </form>
 
   {% if not targets %}
-    <div class="rounded-box border border-base-300 bg-base-100 px-4 py-8 text-center text-sm text-subtle">
-      No Keycloak targets registered for this tenant. Register a
-      <code>keycloak</code> target to browse its realm.
+    {% set connectors %}<a href="/ui/connectors" class="btn btn-sm">Targets</a>{% endset %}
+    <div class="rounded-box border border-base-content/10 bg-base-100">
+      {{ empty_state("No Keycloak targets registered for this tenant.", "Add a target with the product keycloak, and this page shows its realm.", connectors) }}
     </div>
   {% elif not active_target %}
-    <div class="rounded-box border border-base-300 bg-base-100 px-4 py-8 text-center text-sm text-subtle">
-      Select a Keycloak target to browse its realm configuration, clients,
-      and client scopes.
+    <div class="rounded-box border border-base-content/10 bg-base-100">
+      {{ empty_state("Select a Keycloak target", "The page then shows its realm settings, clients and client scopes.") }}
     </div>
   {% else %}
     {% if error %}
-      <div role="alert" class="alert alert-warning" data-keycloak-error>
-        <div>
-          <h3 class="text-sm font-semibold">Could not read the realm</h3>
-          <p class="text-xs">
-            Dispatch against <code>{{ active_target }}</code> failed:
-            <code>{{ error }}</code>
-          </p>
-        </div>
+      <div data-keycloak-error>
+        {{ notice("MEHO asked " ~ active_target ~ " and got: " ~ error, tone="warning", title="Could not read the realm") }}
       </div>
     {% endif %}
 
-    {#- ---- Realm config card -------------------------------------------- -#}
-    <section aria-label="Realm configuration" data-keycloak-realm>
-      <h2 class="mb-2 text-sm font-semibold text-muted">Realm configuration</h2>
+    <section aria-label="Realm configuration" class="space-y-2" data-keycloak-realm>
+      <h2 class="text-base font-semibold">Realm settings</h2>
       {% if realm %}
-        <div class="rounded-box border border-base-300 bg-base-100 p-4">
+        <div class="rounded-box border border-base-content/10 bg-base-100 p-4">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-lg font-semibold">{{ realm.get("realm") | default("—", true) }}</span>
-            {% if realm.get("enabled") %}
-              {{ badge("enabled", variant="success") }}
-            {% else %}
-              {{ badge("disabled", variant="quiet") }}
-            {% endif %}
+            <span class="wrap-anywhere text-lg font-semibold">{{ value(realm.get("realm")) }}</span>
+            {{ flag(realm.get("enabled"), "enabled", "disabled") }}
           </div>
           {% if realm.get("displayName") %}
-            <p class="mt-1 text-sm text-muted">{{ realm.get("displayName") }}</p>
+            <p class="mt-1 wrap-anywhere text-sm text-muted">{{ realm.get("displayName") }}</p>
           {% endif %}
-          <dl class="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
-            <div>
-              <dt class="text-xs text-subtle">Login with email</dt>
-              <dd>{{ realm.get("loginWithEmailAllowed") | default("—", true) }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-subtle">Registration</dt>
-              <dd>{{ realm.get("registrationAllowed") | default("—", true) }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-subtle">Access token lifespan (s)</dt>
-              <dd>{{ realm.get("accessTokenLifespan") | default("—", true) }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-subtle">SSO session idle (s)</dt>
-              <dd>{{ realm.get("ssoSessionIdleTimeout") | default("—", true) }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-subtle">SSO session max (s)</dt>
-              <dd>{{ realm.get("ssoSessionMaxLifespan") | default("—", true) }}</dd>
-            </div>
-            <div>
-              <dt class="text-xs text-subtle">Login theme</dt>
-              <dd>{{ realm.get("loginTheme") | default("—", true) }}</dd>
-            </div>
-          </dl>
+          <div class="mt-3">
+            {{ facts([
+              ("Sign in with email", flag(realm.get("loginWithEmailAllowed"))),
+              ("People can register", flag(realm.get("registrationAllowed"))),
+              ("Access token lifespan (s)", realm.get("accessTokenLifespan")),
+              ("SSO session idle (s)", realm.get("ssoSessionIdleTimeout")),
+              ("SSO session max (s)", realm.get("ssoSessionMaxLifespan")),
+              ("Login theme", realm.get("loginTheme")),
+            ]) }}
+          </div>
         </div>
       {% else %}
-        <div class="rounded-box border border-base-300 bg-base-100 px-4 py-6 text-center text-sm text-subtle">
-          No realm configuration returned.
-        </div>
+        {{ notice("MEHO could not read the realm settings.", tone="warning") }}
       {% endif %}
     </section>
 
-    {#- ---- Client list -------------------------------------------------- -#}
-    <section aria-label="Clients" data-keycloak-clients>
-      <h2 class="mb-2 text-sm font-semibold text-muted">
-        Clients <span class="text-xs text-subtle">({{ clients | length }})</span>
-      </h2>
-      {% if clients %}
-        <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+    {#- The client detail opens next to the clients. A dialog (new client
+        scope, new mapper) lands in the same container and covers the page. -#}
+    <section aria-label="Clients" class="space-y-2" data-keycloak-clients>
+      {{ list_title("Clients", clients) }}
+      {{ list_note("clients", clients, "keycloak.client.list") }}
+      <div class="grid items-start gap-4 lg:has-[#keycloak-client]:grid-cols-[minmax(0,1fr)_auto]">
+      {% if clients.rows %}
+        <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
           <table class="table table-sm">
             <thead>
               <tr>
-                <th>Client ID</th>
-                <th>Enabled</th>
-                <th>Public</th>
-                <th>Protocol</th>
-                <th></th>
+                <th scope="col">Client ID</th>
+                <th scope="col">Enabled</th>
+                <th scope="col">Type</th>
+                <th scope="col">Protocol</th>
+                <th scope="col"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
-              {% for client in clients %}
+              {% for client in clients.rows %}
                 <tr data-client-row data-client-uuid="{{ client.get('id') | default('', true) }}">
-                  <td class="font-mono">{{ client.get("clientId") | default("—", true) }}</td>
-                  <td>
-                    {% if client.get("enabled") %}
-                      {{ badge("yes", variant="success", size="xs") }}
-                    {% else %}
-                      {{ badge("no", variant="quiet", size="xs") }}
-                    {% endif %}
-                  </td>
-                  <td>
-                    {% if client.get("publicClient") %}
-                      {{ badge("public", variant="quiet", size="xs") }}
-                    {% else %}
-                      {{ badge("confidential", variant="outline", size="xs") }}
-                    {% endif %}
-                  </td>
-                  <td class="text-xs text-muted">{{ client.get("protocol") | default("openid-connect", true) }}</td>
+                  <td class="wrap-anywhere font-mono text-xs">{{ value(client.get("clientId")) }}</td>
+                  <td>{{ flag(client.get("enabled")) }}</td>
+                  <td>{{ flag(client.get("publicClient"), "public", "confidential", "quiet") }}</td>
+                  <td class="whitespace-nowrap text-xs text-muted">{{ value(client.get("protocol")) }}</td>
                   <td class="text-right">
                     {% if client.get("id") %}
                       <button
                         type="button"
                         class="btn btn-ghost btn-xs"
-                        hx-get="/ui/keycloak/clients/{{ client.get('id') }}?target={{ active_target | urlencode }}"
+                        hx-get="/ui/keycloak/clients/{{ client.get('id') | urlencode }}?target={{ active_target | urlencode }}"
                         hx-target="#keycloak-drawer-container"
                         hx-swap="innerHTML"
+                        aria-label="Show client {{ client.get("clientId") | display_value }}"
                         data-client-detail-link
-                      >
-                        {{ icon("arrow-right", class="size-3.5") }}
-                        Detail
-                      </button>
+                      >Details</button>
                     {% endif %}
                   </td>
                 </tr>
@@ -208,69 +160,56 @@
             </tbody>
           </table>
         </div>
-      {% else %}
-        <div class="rounded-box border border-base-300 bg-base-100 px-4 py-6 text-center text-sm text-subtle">
-          No clients in this realm.
-        </div>
+      {% elif clients.known and not clients.is_part %}
+        {{ none_yet("No clients in this realm.") }}
       {% endif %}
+      <div id="keycloak-drawer-container" class="min-w-0 empty:hidden"></div>
+      </div>
     </section>
 
-    {#- ---- Client-scope list -------------------------------------------- -#}
-    <section aria-label="Client scopes" data-keycloak-scopes>
-      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold text-muted">
-          Client scopes <span class="text-xs text-subtle">({{ client_scopes | length }})</span>
-        </h2>
-        {#- Create affordance: tenant_admin only (soft-hide). A plain operator
-            never sees the button; the write POST + the modal-render GET still
-            gate server-side with a 403, so hiding it is a UX hint, not the
-            authority. -#}
+    <section aria-label="Client scopes" class="space-y-2" data-keycloak-scopes>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        {{ list_title("Client scopes", client_scopes) }}
+        {#- Only a tenant admin; the write routes check the role again. -#}
         {% if is_tenant_admin %}
           <button
             type="button"
-            class="btn btn-warning btn-xs gap-1"
+            class="btn btn-sm"
             hx-get="/ui/keycloak/client-scopes/create?target={{ active_target | urlencode }}"
             hx-target="#keycloak-drawer-container"
             hx-swap="innerHTML"
             data-action="open-scope-create"
           >
-            {{ icon("key-round", class="size-3.5") }}
             New client scope
           </button>
         {% endif %}
       </div>
-      {% if client_scopes %}
-        <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
+      {{ list_note("client scopes", client_scopes, "keycloak.client_scope.list") }}
+      {% if client_scopes.rows %}
+        <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
           <table class="table table-sm">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Protocol</th>
-                <th>Description</th>
+                <th scope="col">Name</th>
+                <th scope="col">Protocol</th>
+                <th scope="col">Description</th>
               </tr>
             </thead>
             <tbody>
-              {% for scope in client_scopes %}
+              {% for scope in client_scopes.rows %}
                 <tr data-scope-row>
-                  <td class="font-mono">{{ scope.get("name") | default("—", true) }}</td>
-                  <td class="text-xs text-muted">{{ scope.get("protocol") | default("openid-connect", true) }}</td>
-                  <td class="text-xs text-muted">{{ scope.get("description") | default("", true) }}</td>
+                  <td class="wrap-anywhere font-mono text-xs">{{ value(scope.get("name")) }}</td>
+                  <td class="whitespace-nowrap text-xs text-muted">{{ value(scope.get("protocol")) }}</td>
+                  <td class="wrap-anywhere text-xs text-muted">{{ value(scope.get("description")) }}</td>
                 </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
-      {% else %}
-        <div class="rounded-box border border-base-300 bg-base-100 px-4 py-6 text-center text-sm text-subtle">
-          No client scopes in this realm.
-        </div>
+      {% elif client_scopes.known and not client_scopes.is_part %}
+        {{ none_yet("No client scopes in this realm.") }}
       {% endif %}
     </section>
   {% endif %}
-
-  {#- Stable drawer container -- lives OUTSIDE the surfaces above so a
-      client-detail swap never wipes the lists. Each client row's Detail
-      button ``hx-get``s the detail fragment into this container. -#}
-  <div id="keycloak-drawer-container"></div>
 </section>
 {% endblock %}

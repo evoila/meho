@@ -212,9 +212,8 @@ async def _render_table(
     rows = [_project_row(row) for row in await _list_tenant_collections(operator)]
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
-        "active_surface": "corpus",
+        "active_surface": "corpus-collections",
         "page_title": "Docs Corpus",
-        "active_tab": "collections",
         "collection_rows": rows,
         "is_tenant_admin": is_tenant_admin,
         "csrf_token": csrf_token,
@@ -232,7 +231,7 @@ async def _render_table(
 def _build_modal_context(csrf_token: str) -> dict[str, object]:
     """Build the register-modal template context (bare or error re-render)."""
     return {
-        "active_surface": "corpus",
+        "active_surface": "corpus-collections",
         "page_title": "Docs Corpus",
         "csrf_token": csrf_token,
         # Bare-form render carries no errors / submitted values.

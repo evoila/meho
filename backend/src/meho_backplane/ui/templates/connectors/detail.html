@@ -19,6 +19,7 @@
 
 {% from "_components.html" import badge %}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp %}
 
 {% block page_title %}{{ target.name }} &middot; Targets &middot; MEHO Operator Console{% endblock %}
 
@@ -148,11 +149,11 @@
             <dd class="font-mono text-xs">{{ target.preferred_impl_id or "—" }}</dd>
             <dt class="text-subtle">Created</dt>
             <dd class="text-xs">
-              <time datetime="{{ target.created_at.isoformat() }}">{{ target.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+              {{ timestamp(target.created_at) }}
             </dd>
             <dt class="text-subtle">Updated</dt>
             <dd class="text-xs">
-              <time datetime="{{ target.updated_at.isoformat() }}">{{ target.updated_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+              {{ timestamp(target.updated_at) }}
             </dd>
           </dl>
           {% if target.extras %}

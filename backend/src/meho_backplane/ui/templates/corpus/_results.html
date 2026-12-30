@@ -206,7 +206,7 @@
       {% set alert_class = "alert-error" %}
       {% set error_kind = "Invalid request" %}
     {% endif %}
-    <div class="alert {{ alert_class }}" role="alert" aria-live="assertive">
+    <div class="alert alert-soft {{ alert_class }} border text-base-content" role="alert" aria-live="assertive">
       <div>
         <h3 class="font-semibold">{{ error_kind }} ({{ error_status }})</h3>
         <p class="text-sm text-muted">{{ error_message | default("The search could not be completed.") }}</p>
@@ -220,7 +220,7 @@
        whatever chunks were retrieved (fail-open on the evidence), under a banner
        naming the failed leg so the operator can self-diagnose (#1918). For an
        expand/corpus leg there may be no chunks -- the banner stands alone. #}
-    <div class="alert alert-warning" role="alert" aria-live="assertive">
+    <div class="alert alert-soft alert-warning border border-warning/40 text-base-content" role="alert" aria-live="assertive">
       <div>
         <h3 class="font-semibold">
           Answer unavailable &mdash; showing retrieved chunks

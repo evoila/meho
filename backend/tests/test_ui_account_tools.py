@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import re
 import uuid
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -316,7 +317,7 @@ def test_section_lists_tool_kinds_with_last_use() -> None:
     with respx.mock(assert_all_called=False):
         page = client.get(_PAGE)
     assert page.status_code == 200, page.text
-    body = page.text
+    body = re.sub(r"</?span[^>]*>", "", page.text)
     assert "Your tools" in body
     for key in ("web", "cli", "claude-code", "claude-desktop", "other-mcp"):
         assert f'data-tool-row="{key}"' in body
@@ -344,7 +345,7 @@ def test_last_use_is_exact_behind_many_newer_rows_of_another_tool() -> None:
     _seed_audit(_ME, "meho-cli", now - LAST_USE_WINDOW - timedelta(days=1))  # too old
     client, _csrf = _client_for(_ME)
     with respx.mock(assert_all_called=False):
-        body = client.get(_PAGE).text
+        body = re.sub(r"</?span[^>]*>", "", client.get(_PAGE).text)
     assert "newest 500" not in body
     code_row = body.split('data-tool-row="claude-code"', 1)[1].split("data-tool-row=", 1)[0]
     assert (now - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M UTC") in code_row

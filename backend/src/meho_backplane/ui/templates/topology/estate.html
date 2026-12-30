@@ -23,6 +23,7 @@
 -#}
 {% from "_icons.html" import icon %}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp %}
 
 {% block page_title %}Topology &middot; MEHO Operator Console{% endblock %}
 
@@ -87,7 +88,7 @@
           {{ "{:,}".format(page.targets) }} target{{ "" if page.targets == 1 else "s" }},
           {{ "{:,}".format(page.nodes) }} node{{ "" if page.nodes == 1 else "s" }}
           ({{ "{:,}".format(page.assets) }} asset{{ "" if page.assets == 1 else "s" }}).
-          Read <time datetime="{{ page.as_of.isoformat() }}">{{ page.as_of.strftime("%Y-%m-%d %H:%M UTC") }}</time>.
+          Read {{ timestamp(page.as_of) }}.
         </p>
       {% endif %}
     </div>
@@ -306,7 +307,7 @@
                     <p class="estate-note" data-test="freshness" data-state="{{ card.freshness.state }}">
                       {{ icon("clock", class="size-3.5 shrink-0") }}
                       {% if card.freshness_at %}
-                        <time datetime="{{ card.freshness_at.isoformat() }}" title="{{ card.freshness_at.strftime("%Y-%m-%d %H:%M UTC") }}">{{ card.freshness.text }}</time>
+                        <time datetime="{{ card.freshness_at.isoformat() }}" title="{{ card.freshness_at | format_utc }}">{{ card.freshness.text }}</time>
                       {% else %}
                         <span>{{ card.freshness.text }}</span>
                       {% endif %}

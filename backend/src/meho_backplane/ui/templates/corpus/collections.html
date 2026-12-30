@@ -9,9 +9,7 @@
   identity may not hold ``meho-docs:<key>`` for), with a "Register
   collection" affordance shown only to admins.
 
-  Extends ``base.html`` so the chrome matches the rest of the console and
-  sets ``active_surface="corpus"`` so the sidebar highlight is identical to
-  the Search tab.
+  ``active_surface`` is ``corpus-collections``: a view of the Docs & Search tab.
 
   HTMX wiring:
     * The "Register collection" button ``hx-get``s
@@ -31,6 +29,7 @@
     * ``csrf_token``      -- str: minted double-submit token.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
 
 {% block page_title %}Docs Corpus &middot; Collections &middot; MEHO Operator Console{% endblock %}
 
@@ -39,19 +38,21 @@
   class="space-y-4"
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="text-2xl font-semibold">Docs Corpus</h1>
-      <p class="text-sm text-muted">
-        Manage the tenant&rsquo;s doc-collection registry: register a
-        collection, then probe it to make it searchable.
-      </p>
-    </div>
-  </header>
-
-  {# ---------- Tab strip: Search | Collections ---------- #}
-  {% set active_tab = "collections" %}
-  {% include "corpus/_tabs.html" %}
+  {% call page_header("Docs collections", "The document collections of this tenant. Register one, then check it to make it searchable.") %}
+    {# Only a tenant admin; the register routes check the role again. #}
+    {% if is_tenant_admin %}
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        hx-get="/ui/corpus/collections/register"
+        hx-target="#corpus-collections-modal-container"
+        hx-swap="innerHTML"
+      >
+        Register collection
+      </button>
+    {% endif %}
+  {% endcall %}
+  {% include "_page_views.html" %}
 
   {# HTMX modal mount point -- the register modal fragment is swapped in
      here; the shared modal controller opens the inserted
@@ -59,45 +60,21 @@
   <div id="corpus-collections-modal-container"></div>
 
   {# ---------- Collections table ---------- #}
-  <div class="card bg-base-100 border-base-300 border shadow-sm">
-    <div class="card-body gap-4 py-4">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-lg font-semibold">Collections</h2>
-        {# "Register collection" button -- tenant_admin only. The register
-           routes re-check the role server-side via
-           ``resolve_operator_or_403`` (403 for a non-admin); this hide is
-           the UX affordance, not the security gate. #}
-        {% if is_tenant_admin %}
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            hx-get="/ui/corpus/collections/register"
-            hx-target="#corpus-collections-modal-container"
-            hx-swap="innerHTML"
-            aria-label="Register collection"
-          >
-            Register collection
-          </button>
-        {% endif %}
-      </div>
-
-      <div class="overflow-x-auto rounded-box border border-base-300">
-        <table class="table table-sm">
-          <thead>
-            <tr>
-              <th>Collection</th>
-              <th>Vendor</th>
-              <th>Products</th>
-              <th>Status</th>
-              <th>Docs</th>
-              <th>Last ingested</th>
-              <th class="sr-only">Actions</th>
-            </tr>
-          </thead>
-          {% include "corpus/_collections_table.html" %}
-        </table>
-      </div>
-    </div>
+  <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+    <table class="table table-sm">
+      <thead>
+        <tr>
+          <th scope="col">Collection</th>
+          <th scope="col">Vendor</th>
+          <th scope="col">Products</th>
+          <th scope="col">Status</th>
+          <th scope="col" class="text-right">Docs</th>
+          <th scope="col">Last ingested</th>
+          <th scope="col"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      {% include "corpus/_collections_table.html" %}
+    </table>
   </div>
 </section>
 {% endblock %}

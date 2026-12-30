@@ -17,11 +17,11 @@
 <div class="card bg-base-100 border-base-300 border shadow-sm" data-settings-result>
   <div class="card-body space-y-3">
     {% if applied and not failed %}
-      <div class="alert alert-success" role="status" data-settings-applied>
+      <div class="alert alert-soft alert-success border border-success/40 text-base-content" role="status" data-settings-applied>
         <span>MEHO applied the file. Revision <code class="font-mono">{{ revision_id }}</code>.</span>
       </div>
     {% elif applied %}
-      <div class="alert alert-warning" role="status" data-settings-partly-applied>
+      <div class="alert alert-soft alert-warning border border-warning/40 text-base-content" role="status" data-settings-partly-applied>
         <span>MEHO applied part of the file. Revision <code class="font-mono">{{ revision_id }}</code>. The parts below were not written.</span>
       </div>
     {% elif failed %}
@@ -33,7 +33,7 @@
       <p class="text-sm" data-settings-applied-reason>Reason: {{ reason }}</p>
     {% endif %}
     {% if failed %}
-      <div class="alert alert-error" role="alert" data-settings-failed>
+      <div class="alert alert-soft alert-error border border-error/40 text-base-content" role="alert" data-settings-failed>
         <div>
           <p class="font-semibold">MEHO could not write these parts:</p>
           <ul class="list-disc pl-5 text-sm">
@@ -45,7 +45,7 @@
       </div>
     {% endif %}
     {% for warning in warnings %}
-      <div class="alert alert-warning" role="alert" data-settings-warning>
+      <div class="alert alert-soft alert-warning border border-warning/40 text-base-content" role="alert" data-settings-warning>
         <span>{{ warning }}</span>
       </div>
     {% endfor %}

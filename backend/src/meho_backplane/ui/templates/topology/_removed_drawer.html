@@ -11,6 +11,7 @@
   with it. No form, no hx- attribute, and no button but Close. Names and
   properties come from outside, so everything is escaped.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 {% macro row(label, value) -%}
   <dt class="text-subtle">{{ label }}</dt>
   <dd class="[overflow-wrap:anywhere]">{{ value }}</dd>
@@ -18,7 +19,7 @@
 {% macro time_row(label, at) -%}
   <dt class="text-subtle">{{ label }}</dt>
   <dd>
-    {%- if at %}<time datetime="{{ at.isoformat() }}">{{ at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+    {%- if at %}{{ timestamp(at) }}
     {%- else %}Not known
     {%- endif -%}
   </dd>

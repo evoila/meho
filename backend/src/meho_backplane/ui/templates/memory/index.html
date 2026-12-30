@@ -41,6 +41,7 @@
       (delete-from-detail, for example).
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
 
 {% block page_title %}Memory &middot; MEHO Operator Console{% endblock %}
 
@@ -49,35 +50,24 @@
   class="space-y-4"
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Memory{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        Operator + tenant + target memories across the 5 scopes.
-      </p>
-    </div>
-    <div class="flex items-center gap-3">
-      <span class="text-sm text-muted" aria-live="polite">
-        {{ entry_count }} memor{{ "y" if entry_count == 1 else "ies" }}
-      </span>
-      {# T2 #878: "+" button opens the HTMX-loaded create modal. The
-         button targets ``#memory-modal-container`` so the modal slots
-         into a dedicated DOM mount point rather than the cards grid;
-         the shared app-shell modal controller opens the inserted
-         ``<dialog>`` via ``showModal()`` on ``htmx:afterSwap`` (#1803). #}
-      <button
-        type="button"
-        class="btn btn-sm btn-primary"
-        hx-get="/ui/memory/create"
-        hx-target="#memory-modal-container"
-        hx-swap="innerHTML"
-        data-action="open-create-modal"
-        aria-label="Create memory"
-      >
-        + Create
-      </button>
-    </div>
-  </header>
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {% call page_header("Memory", "What agents and people wrote down to remember: for one person, one target or the whole tenant.", maturity) %}
+    <span class="text-sm text-muted" aria-live="polite">
+      {{ entry_count }} memor{{ "y" if entry_count == 1 else "ies" }}
+    </span>
+    {# The app-shell modal controller opens the dialog that htmx puts into
+       ``#memory-modal-container`` (#1803). #}
+    <button
+      type="button"
+      class="btn btn-sm btn-primary"
+      hx-get="/ui/memory/create"
+      hx-target="#memory-modal-container"
+      hx-swap="innerHTML"
+      data-action="open-create-modal"
+    >
+      New memory
+    </button>
+  {% endcall %}
 
   {# T2 #878: Mount point for HTMX-loaded modals (create, future
      bulk actions). The empty wrapper persists across HTMX swaps so
@@ -86,7 +76,7 @@
 
   {# ---------- Scope tabs ---------- #}
   <nav
-    class="tabs tabs-boxed"
+    class="tabs tabs-box"
     role="tablist"
     aria-label="Memory scope filter"
   >
@@ -108,7 +98,6 @@
 
   {# ---------- Tag filter ---------- #}
   <form
-    class="card bg-base-100 border-base-300 border shadow-sm"
     hx-get="/ui/memory"
     hx-target="#memory-cards"
     hx-swap="outerHTML"
@@ -119,32 +108,28 @@
     aria-label="Filter memories by tag"
     onsubmit="return false;"
   >
-    <div class="card-body grid gap-3 md:grid-cols-3">
-      <label class="flex flex-col gap-1 max-w-xs">
-        <span class="text-sm font-medium">Filter by tag</span>
-        <input
-          type="search"
-          name="tag"
-          value="{{ active_tag }}"
-          list="memory-tag-options"
-          placeholder="Equal-match against the row's tags list"
-          class="input input-bordered input-sm w-full"
-          aria-label="Filter memories by tag"
-        />
-        <datalist
-          id="memory-tag-options"
-          hx-get="/ui/memory/tags"
-          hx-trigger="load"
-          hx-target="this"
-          hx-swap="innerHTML"
-          hx-push-url="false"
-          hx-include="this"
-        ></datalist>
-      </label>
-      {# Hidden input echoes the active scope so a tag-filter change
-         doesn't drop the scope tab on the next HTMX swap. #}
-      <input type="hidden" name="scope" value="{{ active_scope }}" />
-    </div>
+    <label class="flex flex-col gap-1 max-w-xs">
+      <span class="text-sm font-medium">Filter by tag</span>
+      <input
+        type="search"
+        name="tag"
+        value="{{ active_tag }}"
+        list="memory-tag-options"
+        placeholder="The whole tag"
+        class="input input-sm w-full"
+      />
+      <datalist
+        id="memory-tag-options"
+        hx-get="/ui/memory/tags"
+        hx-trigger="load"
+        hx-target="this"
+        hx-swap="innerHTML"
+        hx-push-url="false"
+        hx-include="this"
+      ></datalist>
+    </label>
+    {# Keeps the scope when the tag changes. #}
+    <input type="hidden" name="scope" value="{{ active_scope }}" />
   </form>
 
   {# ---------- Card grid ---------- #}

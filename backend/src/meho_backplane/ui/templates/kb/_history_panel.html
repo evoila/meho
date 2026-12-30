@@ -6,11 +6,12 @@
   Loaded into ``#kb-history-panel`` on the entry page; "Older revisions"
   replaces itself with the next page.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 <ol class="space-y-2" aria-label="Revisions, newest first">
   {% for item in page.revisions %}
     <li class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" data-revision="{{ item.revision_number }}">
       <span class="font-medium">Revision {{ item.revision_number }}</span>
-      <span class="text-xs text-muted">{{ item.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>
+      <span class="text-xs text-muted">{{ timestamp(item.created_at) }}</span>
       <span class="text-xs">{% if item.written_by %}by {{ item.written_by }}{% else %}writer not known{% endif %}</span>
       <span class="text-xs text-muted">
         {%- if item.body_changed and item.metadata_changed %}text and header changed

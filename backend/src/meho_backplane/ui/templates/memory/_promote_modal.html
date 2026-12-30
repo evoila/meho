@@ -62,7 +62,7 @@
         <span class="text-sm font-medium">Promote to</span>
         <select
           name="to"
-          class="select select-bordered select-sm w-full"
+          class="select select-sm w-full"
           required
           data-action="promote-target-select"
         >
@@ -83,7 +83,7 @@
           name="target_name"
           value="{{ entry.target_name or '' }}"
           maxlength="{{ target_name_max_length }}"
-          class="input input-bordered input-sm w-full"
+          class="input input-sm w-full"
           placeholder="Required for user-target and target promotions"
           aria-describedby="memory-promote-target-name-hint"
         />
@@ -99,7 +99,7 @@
           type="button"
           class="btn btn-sm btn-ghost"
           data-action="cancel-promote"
-          onclick="document.getElementById('memory-promote-modal').close()"
+          data-close-dialog
         >
           Cancel
         </button>

@@ -5,15 +5,16 @@
   The person's passkeys in this tenant (swapped into ``#account-passkeys``).
   Shows the label and the times only, never the credential id or the key.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 {% if passkeys %}
 <ul class="divide-base-300 divide-y rounded-lg border border-base-300" data-field="passkeys-own">
   {% for p in passkeys %}
   <li class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm" data-passkey-row="{{ p.id }}">
     <span class="min-w-0">
       <span class="font-medium" data-field="passkey-label">{{ p.label }}</span>
-      <span class="text-xs text-subtle">added {{ p.created_at.strftime("%Y-%m-%d") }}</span>
+      <span class="text-xs text-subtle">added {{ timestamp(p.created_at) }}</span>
       <span class="text-xs text-subtle" data-field="passkey-last-used">
-        &middot; {% if p.last_used_at %}last used {{ p.last_used_at.strftime("%Y-%m-%d %H:%M UTC") }}{% else %}never used{% endif %}
+        &middot; {% if p.last_used_at %}last used {{ timestamp(p.last_used_at) }}{% else %}never used{% endif %}
       </span>
     </span>
     <button

@@ -68,8 +68,7 @@ Upload routes (T2, #871):
   provided. Calls :meth:`~meho_backplane.kb.KbService.create_entry`
   (idempotent on same ``body_hash``). On success returns the
   ``kb/_upload_progress.html`` fragment with ``status="success"``
-  plus an ``hx-swap-oob`` to insert the new entry row into the
-  ``#kb-results`` table; on failure returns the same fragment with
+  and a link to the entry; on failure returns the same fragment with
   ``status="error"`` and the error message. CSRF enforced via the
   chassis ``CSRFMiddleware``.
 
@@ -79,8 +78,7 @@ Upload routes (T2, #871):
   partial failures are allowed (some succeed, some report errors).
   Returns the ``kb/_upload_progress.html`` partial with per-file
   progress rows (``status="success"`` / ``status="error"`` per file).
-  On success rows the entry is also added to ``#kb-results`` via
-  ``hx-swap-oob``. CSRF enforced.
+  CSRF enforced.
 Tenant scoping
 --------------
 
@@ -362,7 +360,6 @@ def _similar_upload_row(
             + ", ".join(entry.slug for entry in similar)
             + '. Nothing was saved. Tick "Create anyway" to upload it.'
         ),
-        "entry": None,
         "similar": similar,
     }
 
@@ -788,8 +785,7 @@ def build_kb_router() -> APIRouter:
 
         Accepts one ``.md`` file via ``multipart/form-data``. The ``slug``
         form field overrides the filename-derived slug when non-empty. The
-        response fragment carries ``hx-swap-oob`` so HTMX inserts the new
-        entry row into ``#kb-results`` on success.
+        response fragment links to the new entry on success.
 
         CSRF enforced by the chassis :class:`~meho_backplane.ui.csrf.CSRFMiddleware`
         via the ``X-CSRF-Token`` header the Alpine component injects.
@@ -851,9 +847,8 @@ def build_kb_router() -> APIRouter:
 
         Each entry in the returned list is a dict with:
         ``filename``, ``slug``, ``status`` (``"success"`` / ``"error"``),
-        ``message`` (human-readable detail), and optionally ``entry``
-        (:class:`~meho_backplane.kb.KbEntry`) on success for the OOB swap,
-        or ``similar`` (the entries that stopped the file).
+        ``message`` (human-readable detail), and optionally ``similar``
+        (the entries that stopped the file).
 
         Errors are caught per-file; the list length always equals
         ``len(files)`` so the template can render every row.
@@ -870,7 +865,6 @@ def build_kb_router() -> APIRouter:
                         "slug": "",
                         "status": "error",
                         "message": "Only .md files are accepted",
-                        "entry": None,
                     }
                 )
                 continue
@@ -884,7 +878,6 @@ def build_kb_router() -> APIRouter:
                         "slug": "",
                         "status": "error",
                         "message": f"File exceeds {_MAX_UPLOAD_BYTES // 1024} KiB limit",
-                        "entry": None,
                     }
                 )
                 continue
@@ -898,7 +891,6 @@ def build_kb_router() -> APIRouter:
                         "slug": "",
                         "status": "error",
                         "message": "File is not valid UTF-8",
-                        "entry": None,
                     }
                 )
                 continue
@@ -913,7 +905,6 @@ def build_kb_router() -> APIRouter:
                         "slug": safe_kb_refusal_label(effective_slug),
                         "status": "error",
                         "message": "Could not derive a valid slug from filename",
-                        "entry": None,
                     }
                 )
                 continue
@@ -939,7 +930,7 @@ def build_kb_router() -> APIRouter:
                 if check is not None:
                     rows.append(_similar_upload_row(filename, effective_slug, check.similar))
                     continue
-                entry, created = await kb.create_entry(
+                _entry, created = await kb.create_entry(
                     tenant_id,  # type: ignore[arg-type]
                     effective_slug,
                     body,
@@ -967,7 +958,6 @@ def build_kb_router() -> APIRouter:
                         "slug": safe_slug,
                         "status": "error",
                         "message": str(exc),
-                        "entry": None,
                     }
                 )
                 continue
@@ -978,7 +968,6 @@ def build_kb_router() -> APIRouter:
                         "slug": safe_kb_refusal_label(effective_slug),
                         "status": "error",
                         "message": str(exc),
-                        "entry": None,
                     }
                 )
                 continue
@@ -990,7 +979,6 @@ def build_kb_router() -> APIRouter:
                         "status": "error",
                         "message": exists_message(exc),
                         "existing_slug": exc.detail.slug,
-                        "entry": None,
                     }
                 )
                 continue
@@ -1006,7 +994,6 @@ def build_kb_router() -> APIRouter:
                         "slug": effective_slug,
                         "status": "error",
                         "message": f"Upload failed: {type(exc).__name__}",
-                        "entry": None,
                     }
                 )
                 continue
@@ -1028,7 +1015,6 @@ def build_kb_router() -> APIRouter:
                     "slug": effective_slug,
                     "status": "success",
                     "message": "Uploaded successfully",
-                    "entry": entry,
                 }
             )
 

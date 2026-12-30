@@ -17,13 +17,14 @@
                          ``account_url``. Then the card shows the match code
                          and "Touch to approve" in place of Approve.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 <div id="run-approval-card" class="space-y-4" data-run-approval="{{ ra.id }}" data-status="{{ ra.status }}">
   <header class="space-y-1">
     <h1 class="text-2xl font-semibold">Run approval <span class="badge">{{ ra.status }}</span></h1>
     <p class="text-sm">Run <span class="font-mono">{{ ra.work_ref }}</span>, asked by
       <span class="font-mono">{{ ra.principal_sub }}</span>
-      at {{ ra.requested_at.strftime("%Y-%m-%d %H:%M UTC") }}.
-      It ends at {{ ra.expires_at.strftime("%Y-%m-%d %H:%M UTC") }}.</p>
+      at {{ timestamp(ra.requested_at) }}.
+      It ends at {{ timestamp(ra.expires_at) }}.</p>
     <p class="text-sm">Reason: {{ ra.reason }}</p>
     {% if ra.approved_by_sub %}<p class="text-sm">Approved by {{ ra.approved_by_sub }}.</p>{% endif %}
     {% if ra.revoked_by_sub %}<p class="text-sm">Taken back by {{ ra.revoked_by_sub }}{% if ra.revoked_reason %}: {{ ra.revoked_reason }}{% endif %}.</p>{% endif %}

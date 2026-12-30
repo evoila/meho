@@ -18,11 +18,11 @@
     </p>
     {% if passkeys_ready %}
     <div class="flex flex-wrap items-end gap-2">
-      <label class="form-control">
-        <span class="label-text text-xs">Name of this device</span>
+      <label class="flex flex-col gap-1">
+        <span class="text-sm">Name of this device</span>
         <input
           type="text"
-          class="input input-sm input-bordered"
+          class="input input-sm w-full"
           maxlength="64"
           placeholder="MacBook Touch ID"
           data-passkey-label

@@ -22,7 +22,7 @@
 -#}
 
 {% from "_components.html" import badge %}
-{% from "_ui_kit.html" import copy_id %}
+{% from "_ui_kit.html" import copy_id, timestamp %}
 {% extends "base.html" %}
 
 {% block page_title %}Scheduled trigger &middot; MEHO Operator Console{% endblock %}
@@ -78,7 +78,7 @@
             <dd>{{ trigger.timezone }}</dd>
           {% elif trigger.kind == "one_off" %}
             <dt class="text-subtle">Fire at</dt>
-            <dd>{% if trigger.fire_at %}<time datetime="{{ trigger.fire_at.isoformat() }}">{{ trigger.fire_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>{% else %}—{% endif %}</dd>
+            <dd>{% if trigger.fire_at %}{{ timestamp(trigger.fire_at) }}{% else %}—{% endif %}</dd>
           {% else %}
             {% if trigger.starts_on %}
               <dt class="text-subtle">Starts on</dt>
@@ -95,10 +95,10 @@
           {% endif %}
 
           <dt class="text-subtle">Next fire</dt>
-          <dd>{% if trigger.next_fire_at %}<time datetime="{{ trigger.next_fire_at.isoformat() }}">{{ trigger.next_fire_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>{% else %}<span class="text-subtle">— (no future fire)</span>{% endif %}</dd>
+          <dd>{% if trigger.next_fire_at %}{{ timestamp(trigger.next_fire_at) }}{% else %}<span class="text-subtle">— (no future fire)</span>{% endif %}</dd>
 
           <dt class="text-subtle">Last fired</dt>
-          <dd>{% if trigger.last_fired_at %}<time datetime="{{ trigger.last_fired_at.isoformat() }}">{{ trigger.last_fired_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>{% else %}<span class="text-subtle">— (never)</span>{% endif %}</dd>
+          <dd>{% if trigger.last_fired_at %}{{ timestamp(trigger.last_fired_at) }}{% else %}<span class="text-subtle">— (never)</span>{% endif %}</dd>
 
           {# Skip state (#2327): a non-zero skip_count means the scheduler
              is skipping this trigger every tick without firing it. Shown
@@ -113,7 +113,7 @@
             <dt class="text-subtle">Skip reason</dt>
             <dd class="font-mono text-xs">{{ trigger.last_skip_reason or "—" }}</dd>
             <dt class="text-subtle">Last skipped</dt>
-            <dd class="text-xs">{% if trigger.last_skipped_at %}<time datetime="{{ trigger.last_skipped_at.isoformat() }}">{{ trigger.last_skipped_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>{% else %}<span class="text-subtle">—</span>{% endif %}</dd>
+            <dd class="text-xs">{% if trigger.last_skipped_at %}{{ timestamp(trigger.last_skipped_at) }}{% else %}<span class="text-subtle">—</span>{% endif %}</dd>
           {% elif trigger.last_skip_reason %}
             {# skip_count reset to 0 by a later fire, but the last cause is
                retained on a parked row -- keep the reason visible. #}
@@ -160,9 +160,9 @@
           </dd>
 
           <dt class="text-subtle">Created</dt>
-          <dd class="text-xs">{% if trigger.created_at %}<time datetime="{{ trigger.created_at.isoformat() }}">{{ trigger.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>{% endif %}</dd>
+          <dd class="text-xs">{% if trigger.created_at %}{{ timestamp(trigger.created_at) }}{% endif %}</dd>
           <dt class="text-subtle">Updated</dt>
-          <dd class="text-xs">{% if trigger.updated_at %}<time datetime="{{ trigger.updated_at.isoformat() }}">{{ trigger.updated_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>{% endif %}</dd>
+          <dd class="text-xs">{% if trigger.updated_at %}{{ timestamp(trigger.updated_at) }}{% endif %}</dd>
         </dl>
       </div>
     </div>

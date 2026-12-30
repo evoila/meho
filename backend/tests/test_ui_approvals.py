@@ -2861,6 +2861,29 @@ def test_modal_names_what_each_container_runs_after_a_failed_dry_run() -> None:
     assert 'data-testid="approval-run-commands"' not in plain
 
 
+def test_modal_never_writes_a_value_as_python_does() -> None:
+    """A yes, a no and a missing value of an operation read as JSON or a dash."""
+    body = _render_modal(
+        {
+            "op_id": "k8s.apply",
+            "connector_id": "kubernetes-1.x",
+            "safety_level": "dangerous",
+            "registered_level": "dangerous",
+            "run_commands": [{"container": "web", "privileged": True, "tty": False, "user": None}],
+            "blast_radius": {"object": False, "children": [True, None, "web\u202e-1"]},
+        }
+    )
+    block = body.split('data-testid="approval-run-commands"')[1].split("</ul>")[0]
+    assert [word for word in ("true", "false", "—") if re.search(rf">\s*{word}\s*<", block)] == [
+        "true",
+        "false",
+        "—",
+    ]
+    assert not re.search(r">\s*(True|False|None)\s*<", body)
+    # A mark that turns the text around is shown, never obeyed.
+    assert "web\u202e-1" not in body
+
+
 def test_modal_summarises_each_object_of_an_apply() -> None:
     """The card says for each object: new or exists, other writers, risky fields."""
     summary = [

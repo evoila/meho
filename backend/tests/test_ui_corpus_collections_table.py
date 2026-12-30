@@ -324,14 +324,14 @@ def test_row_carries_visible_identity_link_and_view_button() -> None:
     assert response.status_code == 200, response.text
     body = response.text
     # Visible identity link (never the hover-only styling).
-    assert 'class="link link-primary"' in body
+    assert 'class="link link-primary whitespace-nowrap"' in body
     assert "link link-hover" not in body
     assert 'href="/ui/corpus/collections/vmware"' in body
     # Trailing View button to the same detail URL + its header cell.
     assert 'class="btn btn-ghost btn-xs"' in body
     assert 'aria-label="View collection vmware"' in body
     assert "View" in body
-    assert 'class="sr-only">Actions</th>' in body
+    assert '<span class="sr-only">Actions</span>' in body
 
 
 def test_table_renders_status_pill_for_each_lifecycle_state() -> None:
@@ -591,8 +591,8 @@ def test_register_modal_matches_kb_editor_form_language() -> None:
 
     Asserts the structural markers the kb ``_editor_modal.html`` uses so the
     register modal reads as the same write surface: a padding-less box with a
-    bordered header + close-circle button, ``label py-0`` label rows with a
-    right-aligned ``label-text-alt`` hint, section dividers, and a bordered
+    bordered header + close-circle button, label rows with a
+    right-aligned hint, section dividers, and a bordered
     footer. Purely cosmetic -- the field set and submit contract are covered
     by the neighbouring render/create tests.
     """
@@ -614,10 +614,13 @@ def test_register_modal_matches_kb_editor_form_language() -> None:
     # Bordered header with a close-circle button (kb editor lines 70-77).
     assert "border-b border-base-300" in body
     assert "btn btn-ghost btn-sm btn-circle" in body
-    # kb-style label rows: label py-0 + font-medium label-text + alt hint.
-    assert 'class="label py-0"' in body
-    assert 'class="label-text font-medium"' in body
-    assert 'class="label-text-alt text-subtle"' in body
+    # kb-style label rows: the name, and a hint at the end of the row.
+    assert 'class="flex flex-wrap items-baseline justify-between gap-x-2"' in body
+    assert 'class="text-sm font-medium"' in body
+    assert 'class="text-xs text-subtle"' in body
+    # Classes that DaisyUI 5 does not have any more.
+    assert "label-text" not in body
+    assert "form-control" not in body
     # Section grouping into Identity / Metadata / Backend, kb column-header style.
     assert "text-xs font-medium text-subtle uppercase tracking-wide" in body
     for section in ("Identity", "Metadata", "Backend"):

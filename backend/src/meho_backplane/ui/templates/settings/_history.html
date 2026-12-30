@@ -6,6 +6,7 @@
   ``meho settings history``. With ``history_oob``, the card replaces the one
   on the page out of band (after an apply that wrote a revision).
 -#}
+{% from "_ui_kit.html" import timestamp, copy_id, value %}
 <div id="settings-history"{% if history_oob is defined and history_oob %} hx-swap-oob="true"{% endif %} class="card bg-base-100 border-base-300 border shadow-sm">
   <div class="card-body space-y-3">
     <h2 class="card-title text-base">History</h2>
@@ -16,10 +17,10 @@
           <tbody>
             {% for revision in revisions %}
               <tr data-settings-revision="{{ revision.id }}">
-                <td class="whitespace-nowrap">{{ revision.ts.strftime("%Y-%m-%d %H:%M:%S UTC") }}</td>
-                <td class="font-mono text-xs">{{ revision.actor_sub }}</td>
-                <td>{{ revision.changed }}</td>
-                <td class="font-mono text-xs">{{ revision.id }}</td>
+                <td class="whitespace-nowrap">{{ timestamp(revision.ts, class="whitespace-nowrap") }}</td>
+                <td class="wrap-anywhere font-mono text-xs">{{ revision.actor_sub }}</td>
+                <td class="wrap-anywhere">{{ value(revision.changed) }}</td>
+                <td>{{ copy_id(revision.id, name="revision") }}</td>
               </tr>
             {% endfor %}
           </tbody>

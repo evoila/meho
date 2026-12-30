@@ -67,7 +67,7 @@ _INCLUDE_TAG = '{% include "_maturity_badge.html" %}'
 
 
 #: Pages in the navigation that are console chrome, not feature areas.
-_CHROME = {"dashboard", "get-started"}
+_CHROME = {"account", "dashboard", "general", "get-started"}
 
 
 def _render_badge(active_surface: str) -> str:

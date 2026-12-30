@@ -20,10 +20,11 @@
   ``priority DESC, created_at ASC`` (the service's order; the same key
   the preamble packer considers).
 -#}
+{% from "_ui_kit.html" import empty_state %}
 <div id="conventions-table">
   {% if entries %}
-    <div class="overflow-x-auto rounded-box border border-base-300 bg-base-100">
-      <table class="table table-zebra">
+    <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+      <table class="table table-sm">
         <thead>
           <tr>
             <th scope="col">Slug</th>
@@ -36,7 +37,7 @@
         <tbody>
           {% for entry in entries %}
             <tr>
-              <td class="font-mono break-all">
+              <td class="wrap-anywhere font-mono text-xs">
                 <a
                   href="/ui/conventions/{{ entry.slug | urlencode }}"
                   class="link link-primary"
@@ -45,13 +46,13 @@
                   {{ entry.slug }}
                 </a>
               </td>
-              <td>{{ entry.title }}</td>
+              <td class="wrap-anywhere">{{ entry.title }}</td>
               <td>
                 <span class="badge badge-outline badge-sm" data-kind="{{ entry.kind }}">
                   {{ entry.kind }}
                 </span>
               </td>
-              <td class="text-right font-mono">{{ entry.priority }}</td>
+              <td class="text-right tabular-nums">{{ entry.priority }}</td>
               <td>
                 <a
                   href="/ui/conventions/{{ entry.slug | urlencode }}"
@@ -67,8 +68,8 @@
       </table>
     </div>
   {% else %}
-    <div class="rounded-box border border-base-300 bg-base-100 p-8 text-center text-muted">
-      No conventions match the current kind filter.
+    <div class="rounded-box border border-base-content/10 bg-base-100">
+      {{ empty_state("No conventions match the current kind filter.", "Choose All, or let a tenant admin write a new one.") }}
     </div>
   {% endif %}
 </div>

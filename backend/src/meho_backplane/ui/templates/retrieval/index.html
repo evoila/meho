@@ -46,6 +46,7 @@
   would shadow the live value.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
 {% from "_icons.html" import icon %}
 
 {% block page_title %}Retrieval &middot; MEHO Operator Console{% endblock %}
@@ -55,21 +56,15 @@
   class="space-y-4"
   x-data="{ tab: 'diagnostics' }"
 >
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Retrieval{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        Run a query in-process and read back the ranked hits with the
-        per-signal RRF score &amp; rank breakdown the substrate carries.
-      </p>
-    </div>
-  </header>
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {{ page_header("Retrieval", "Run a search the way an agent does, and see why each hit is on the list.", maturity) }}
+  {% include "_page_views.html" %}
 
   {# ---------- Tab strip (client-side Alpine toggle) ---------- #}
   {#- Two tabs: Diagnostics (default) and Usage Analytics. Each button
       flips ``tab``; each panel ``x-show``s on it. ``aria-selected`` mirrors
       the active state for assistive tech. -#}
-  <div role="tablist" class="tabs tabs-bordered" aria-label="Retrieval console tabs">
+  <div role="tablist" class="tabs tabs-box w-fit" aria-label="What to look at">
     <button
       type="button"
       role="tab"
@@ -112,7 +107,7 @@
               rows="2"
               maxlength="{{ 2000 }}"
               placeholder="Enter a representative query&hellip;"
-              class="textarea textarea-bordered w-full"
+              class="textarea w-full"
               aria-label="Retrieval query"
               autocomplete="off"
               required
@@ -136,7 +131,7 @@
                 maxlength="64"
                 list="retrieval-source-options"
                 placeholder="e.g. kb, memory"
-                class="input input-bordered w-full"
+                class="input input-sm w-full"
                 aria-label="Source filter"
                 aria-describedby="retrieval-source-help"
                 autocomplete="off"
@@ -159,7 +154,7 @@
                 maxlength="64"
                 list="retrieval-kind-options"
                 placeholder="e.g. kb-entry"
-                class="input input-bordered w-full"
+                class="input input-sm w-full"
                 aria-label="Kind filter"
                 autocomplete="off"
               />
@@ -173,7 +168,7 @@
               <span class="text-sm font-medium">Limit</span>
               <select
                 name="limit"
-                class="select select-bordered w-full"
+                class="select select-sm w-full"
                 aria-label="Maximum hits to return"
               >
                 {% for option in limit_options %}
@@ -181,7 +176,7 @@
                 {% endfor %}
               </select>
             </label>
-            <button type="submit" class="btn btn-primary gap-1" aria-label="Run the diagnostics query">
+            <button type="submit" class="btn btn-primary btn-sm gap-1" aria-label="Run the diagnostics query">
               {{ icon("search") }}
               Run
             </button>
@@ -202,9 +197,8 @@
               it can no longer collide; the Source input references it via
               ``aria-describedby``. -#}
           <p id="retrieval-source-help" class="text-xs text-subtle">
-            Retrieval sources only. Docs-corpus collections are a separate
-            substrate &mdash; search them on
-            <a href="/ui/corpus" class="link">/ui/corpus</a>, not here.
+            This search reads articles and memories. Vendor documents are on
+            <a href="/ui/corpus" class="link">Docs Corpus</a>, not here.
           </p>
           {% if facets_unavailable %}
           <p class="text-sm text-muted" role="status" data-retrieval-facets-unavailable>
@@ -246,7 +240,7 @@
               maxlength="32"
               list="retrieval-usage-since-options"
               placeholder="e.g. 30d, 24h, 2026-05-01"
-              class="input input-bordered w-full"
+              class="input input-sm w-full"
               aria-label="Usage lookback window"
               autocomplete="off"
             />
@@ -256,7 +250,7 @@
               {% endfor %}
             </datalist>
           </label>
-          <button type="submit" class="btn btn-primary gap-1" aria-label="Run the usage report">
+          <button type="submit" class="btn btn-primary btn-sm gap-1" aria-label="Run the usage report">
             {{ icon("activity") }}
             Run
           </button>

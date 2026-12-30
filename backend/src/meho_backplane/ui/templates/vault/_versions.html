@@ -21,6 +21,7 @@
   Context: ``error`` (str|None), ``envelope`` (dict|None), ``mount``,
   ``path``, ``target``.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 {% from "vault/_envelope_error.html" import vault_envelope_error %}
@@ -54,7 +55,8 @@
             {#- Sort by version number descending (newest first). The keys
                 are version numbers as strings; ``int`` coercion orders
                 them numerically rather than lexically. -#}
-            {% for vnum, meta in versions.items() | sort(attribute="0", reverse=true) %}
+            {% for vnum in versions | map("int") | sort(reverse=true) %}
+              {%- set meta = versions.get(vnum | string) or {} -%}
               {%- set deletion_time = meta.get("deletion_time") -%}
               {%- set destroyed = meta.get("destroyed") -%}
               {%- set is_deleted = deletion_time and deletion_time | string | length > 0 -%}
@@ -65,8 +67,8 @@
                     {{ badge("current", variant="primary", size="xs", class="ml-1") }}
                   {% endif %}
                 </td>
-                <td class="font-mono text-xs text-muted">{{ meta.get("created_time") or "—" }}</td>
-                <td class="font-mono text-xs text-muted">{{ deletion_time if is_deleted else "—" }}</td>
+                <td class="text-xs text-muted">{{ timestamp(meta.get("created_time"), class="whitespace-nowrap") }}</td>
+                <td class="text-xs text-muted">{{ timestamp(deletion_time if is_deleted else none, class="whitespace-nowrap") }}</td>
                 <td>
                   {% if destroyed %}
                     <span class="badge badge-error badge-xs" data-vault-version-state="destroyed">destroyed</span>

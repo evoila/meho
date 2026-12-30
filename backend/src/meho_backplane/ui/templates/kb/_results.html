@@ -29,6 +29,7 @@
     * Empty state: friendly empty-state card.
 -#}
 
+{% from "_ui_kit.html" import timestamp, empty_state, value %}
 {% from "_components.html" import button %}
 <div id="kb-results" class="space-y-3">
   {% if query %}
@@ -56,13 +57,13 @@
                 <h3 class="card-title text-base font-mono">
                   <a
                     href="/ui/kb/{{ hit.slug }}"
-                    class="link link-primary"
+                    class="link link-primary wrap-anywhere"
                     aria-label="View entry {{ hit.slug }}"
                   >{{ hit.slug }}</a>
                 </h3>
               </div>
               {# Snippet preview #}
-              <p class="text-sm text-muted line-clamp-2">{{ hit.snippet }}</p>
+              <p class="line-clamp-2 wrap-anywhere text-sm text-muted">{{ hit.snippet }}</p>
               {# Hover-preview trigger button #}
               <div class="flex items-center gap-2">
                 <button
@@ -85,42 +86,36 @@
         {% endfor %}
       </ul>
     {% else %}
-      {# Empty search results #}
-      <div class="card bg-base-100 border-base-300 border shadow-sm">
-        <div class="card-body text-center py-10">
-          <p class="text-lg text-subtle">No entries matched &ldquo;{{ query }}&rdquo;</p>
-          <p class="text-sm text-subtle">
-            Try a different query or
-            <a href="/ui/kb" class="link">browse all entries</a>.
-          </p>
-        </div>
+      <div class="rounded-box border border-base-content/10 bg-base-100">
+        {% set browse %}<a href="/ui/kb" class="btn btn-sm">Show all articles</a>{% endset %}
+        {{ empty_state("No entries matched “" ~ query ~ "”", "Try another word, or fewer words.", browse) }}
       </div>
     {% endif %}
 
   {% else %}
     {# ---------- Paginated entry list (empty query) ---------- #}
     {% if entries %}
-      <div class="card bg-base-100 border-base-300 border shadow-sm overflow-x-auto">
+      <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
         <table class="table table-sm" aria-label="Knowledge base entries">
           <thead>
             <tr>
-              <th scope="col">Slug</th>
+              <th scope="col" class="w-full">Slug</th>
               <th scope="col" class="hidden sm:table-cell">Kind</th>
               <th scope="col" class="hidden md:table-cell">Indexed at</th>
-              <th scope="col" class="sr-only">Actions</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody id="kb-results-body">
             {% for entry in entries %}
               <tr>
-                <td class="font-mono">
-                  <a href="/ui/kb/{{ entry.slug }}" class="link link-primary">{{ entry.slug }}</a>
+                <td class="font-mono text-xs">
+                  <a href="/ui/kb/{{ entry.slug }}" class="link link-primary wrap-anywhere">{{ entry.slug }}</a>
                 </td>
-                <td class="hidden sm:table-cell text-muted">
-                  {{ entry.metadata.get("kind", "kb-entry") }}
+                <td class="hidden whitespace-nowrap text-muted sm:table-cell">
+                  {{ value(entry.metadata.get("kind") or "kb-entry") }}
                 </td>
                 <td class="hidden md:table-cell text-muted text-xs">
-                  {{ entry.updated_at.strftime("%Y-%m-%d %H:%M") }}
+                  {{ timestamp(entry.updated_at, class="whitespace-nowrap") }}
                 </td>
                 <td>
                   <a
@@ -168,16 +163,9 @@
       {% endif %}
 
     {% else %}
-      {# Empty state — no entries in this tenant's KB #}
-      <div class="card bg-base-100 border-base-300 border shadow-sm">
-        <div class="card-body text-center py-10">
-          <p class="text-lg text-subtle">No knowledge entries yet</p>
-          <p class="text-sm text-subtle">
-            The knowledge base is empty. Use <code>meho kb ingest &lt;dir&gt;</code>
-            to add entries via CLI, or
-            <a href="/ui/kb/upload" class="link">upload a .md file</a>.
-          </p>
-        </div>
+      <div class="rounded-box border border-base-content/10 bg-base-100">
+        {% set upload %}<a href="/ui/kb/upload" class="btn btn-sm">Upload a .md file</a>{% endset %}
+        {{ empty_state("No knowledge entries yet", "Write the first one with New entry, upload Markdown files, or run meho kb ingest <dir>.", upload) }}
       </div>
     {% endif %}
   {% endif %}

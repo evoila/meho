@@ -36,6 +36,7 @@
   the same response, so the double-submit pair always lines up (#1693).
 -#}
 
+{% from "_ui_kit.html" import timestamp %}
 {% from "_components.html" import badge, button %}
 <div id="broadcast-overrides-pane" class="space-y-4">
   {% if not is_tenant_admin %}
@@ -222,7 +223,7 @@
                 <td class="font-mono text-xs break-all">{{ rule.created_by_sub }}</td>
                 <td class="text-xs text-muted">
                   <time datetime="{{ rule.created_at.isoformat() }}">
-                    {{ rule.created_at.isoformat() }}
+                    {{ timestamp(rule.created_at) }}
                   </time>
                 </td>
                 <td class="text-right">

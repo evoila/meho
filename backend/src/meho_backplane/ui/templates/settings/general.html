@@ -1,0 +1,123 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  General & Deploy: which MEHO is running, is it healthy, and what an agent
+  sees. Read only, for every role. The values are those of ``GET /version`` and
+  ``GET /ready``. The text of a failed check can name a host, so only a tenant
+  admin sees it here.
+
+  Context (``ui/routes/settings_general.py``): ``version_label``, ``release``
+  (VersionResponse), ``built_at`` (none when the build has no date),
+  ``readiness`` (``ready`` and ``checks``), ``switches``, ``is_tenant_admin``.
+-#}
+{% extends "base.html" %}
+{% from "_components.html" import badge %}
+{% from "_ui_kit.html" import copy_id, empty_state, facts, page_header, timestamp, value %}
+
+{% block page_title %}General &amp; Deploy &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="space-y-4" data-surface="settings-general">
+  {{ page_header("General & Deploy", "Which MEHO is running, and is everything it needs working.") }}
+
+  <div class="grid items-start gap-4 lg:grid-cols-2">
+    <div class="card border border-base-content/10 bg-base-100" data-general="release">
+      <div class="card-body gap-3">
+        <h2 class="card-title text-base">Release</h2>
+        {{ facts([
+          ("Version", version_label),
+          ("Commit", copy_id(release.git_sha, name="commit") if release.git_sha != "unknown" else "unknown"),
+          ("Built", timestamp(built_at) if built_at else "unknown"),
+          ("Chart", release.chart_version or "not set"),
+        ]) }}
+      </div>
+    </div>
+
+    <div class="card border border-base-content/10 bg-base-100" data-general="checks">
+      <div class="card-body gap-3">
+        <h2 class="card-title text-base">
+          Checks
+          {% if readiness.ready %}{{ badge("ready", variant="success") }}{% else %}{{ badge("not ready", variant="error") }}{% endif %}
+        </h2>
+        {% if readiness.checks %}
+          <ul class="divide-y divide-base-content/10 text-sm">
+            {% for check in readiness.checks %}
+              <li class="py-2" data-check="{{ check.name }}">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="wrap-anywhere">{{ check.name }}</span>
+                  {% if check.ok %}{{ badge("ok", variant="success") }}{% else %}{{ badge("failed", variant="error") }}{% endif %}
+                </div>
+                {% if not check.ok and check.detail %}
+                  <p class="mt-1 wrap-anywhere text-xs text-muted">
+                    {%- if is_tenant_admin %}{{ check.detail }}{% else %}A tenant admin sees the reason here.{% endif -%}
+                  </p>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="text-sm text-muted">No check has run yet, so MEHO does not count as ready.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <section class="space-y-2" aria-label="Connector packages" data-general="packages">
+    <h2 class="text-base font-semibold">Connector packages <span class="text-sm font-normal text-subtle">({{ release.connector_packages | length }})</span></h2>
+    <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+      {% if release.connector_packages %}
+        <table class="table table-sm">
+          <thead>
+            <tr>
+              <th scope="col">Package</th>
+              <th scope="col">Version</th>
+              <th scope="col">Adds</th>
+              <th scope="col">Digest</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for package in release.connector_packages %}
+              <tr data-package="{{ package.name }}">
+                <td class="wrap-anywhere font-mono text-xs">{{ package.name }}</td>
+                <td class="whitespace-nowrap font-mono text-xs">{{ package.version }}</td>
+                <td class="wrap-anywhere text-xs">{{ package.folders | join(", ") }}</td>
+                <td>{{ copy_id(package.wheel_digest, name="digest of " ~ package.name) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        {{ empty_state("No extra connector packages", "This is the plain MEHO image. It has only the connectors that come with it.") }}
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="space-y-2" aria-label="What an agent sees" data-general="switches">
+    <h2 class="text-base font-semibold">Settings that change what an agent sees</h2>
+    <p class="text-sm text-muted">An operator of this install sets them as environment variables. A change needs a restart.</p>
+    <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
+      {% if switches %}
+        <table class="table table-sm">
+          <thead>
+            <tr>
+              <th scope="col">Setting</th>
+              <th scope="col">Value</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for name, content in switches.items() %}
+              <tr>
+                <td class="wrap-anywhere font-mono text-xs">{{ name }}</td>
+                <td class="whitespace-nowrap font-mono text-xs">{{ value(content) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        {{ empty_state("No such setting", "This release has no setting that changes what an agent sees.") }}
+      {% endif %}
+    </div>
+  </section>
+</section>
+{% endblock %}

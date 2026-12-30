@@ -6,7 +6,7 @@
 
   Initiative #339 (G10.2 Knowledge base UI), Task #871 (T2).
 
-  Alpine.js component (``x-data="kbUpload()"``) handles:
+  The Alpine component ``kbUpload`` (``static/src/app/kb-upload.js``) does:
     * Drag-and-drop: ``@dragover.prevent`` + ``@drop.prevent``
       intercept native drag events; ``files`` array is populated
       from ``event.dataTransfer.files``.
@@ -31,11 +31,12 @@
   Template blocks:
     * ``page_title`` — overrides ``<title>`` suffix.
     * ``content`` — overrides the base.html main pane.
-    * ``scripts`` — no extra JS (Alpine is loaded by base.html vendor).
+    * ``component_scripts`` — ``kb-upload.js``, which must load before Alpine.
 -#}
 
-{% from "_components.html" import button %}
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_ui_kit.html" import page_header %}
 
 {% block page_title %}Upload · Knowledge &middot; MEHO Operator Console{% endblock %}
 
@@ -44,57 +45,16 @@
   class="space-y-4"
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <nav aria-label="Breadcrumb" class="mb-1">
-        <a href="/ui/kb" class="btn btn-ghost btn-xs gap-1">
-          <span aria-hidden="true">&larr;</span>
-          Knowledge
-        </a>
-      </nav>
-      <h1 class="text-2xl font-semibold">Upload Knowledge Entries</h1>
-      <p class="text-sm text-muted">
-        Drag-and-drop or browse to upload <code>.md</code> files.
-        Duplicate content (same body hash) is silently ignored.
-      </p>
-    </div>
-    <div>
-      {{ button("View all entries", variant="quiet", href="/ui/kb") }}
-    </div>
-  </header>
+  <div>
+    <nav aria-label="Breadcrumb" class="mb-2">
+      <a href="/ui/kb" class="link link-hover text-sm">&larr; Knowledge articles</a>
+    </nav>
+    {{ page_header("Upload Knowledge Entries", "Choose one or more Markdown files (.md). A file that is already here with the same text changes nothing.") }}
+  </div>
 
   {# ---------- Shared Alpine upload component ---------- #}
   <div
-    x-data='{
-      files: [],
-      dragOver: false,
-      slugOverride: "",
-      clearFiles() { this.files = []; this.slugOverride = ""; },
-      handleDrop(ev) {
-        this.dragOver = false;
-        const dropped = Array.from(ev.dataTransfer.files).filter(f => f.name.endsWith(".md"));
-        this.files = dropped;
-        // Sync dragged files into the hidden file input so HTMX's
-        // hx-include="#kb-file-input" serialises them in the multipart
-        // request (Alpine's this.files array is not read by HTMX).
-        const dt = new DataTransfer();
-        dropped.forEach(f => dt.items.add(f));
-        document.getElementById("kb-file-input").files = dt.files;
-        if (dropped.length === 1) {
-          const stem = dropped[0].name.replace(/\.md$/i, "");
-          this.slugOverride = stem.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        }
-      },
-      openBrowse() { document.getElementById("kb-file-input").click(); },
-      handleBrowse(ev) {
-        const picked = Array.from(ev.target.files).filter(f => f.name.endsWith(".md"));
-        this.files = picked;
-        if (picked.length === 1) {
-          const stem = picked[0].name.replace(/\.md$/i, "");
-          this.slugOverride = stem.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        }
-      }
-    }'
+    x-data="kbUpload"
     class="space-y-4"
   >
     {# --- Drop zone --- #}
@@ -108,7 +68,7 @@
       aria-label="Drag and drop .md files here"
     >
       <div class="card-body items-center text-center py-10 gap-3">
-        <div class="text-4xl text-subtle" aria-hidden="true">&#x1F4C1;</div>
+        {{ icon("package", class="size-8 text-subtle") }}
         <p class="text-base font-medium">
           Drop <code>.md</code> files here
         </p>
@@ -117,7 +77,6 @@
           type="button"
           class="btn btn-primary btn-sm"
           @click="openBrowse()"
-          aria-label="Browse files to upload"
         >
           Browse files
         </button>
@@ -135,7 +94,8 @@
         />
         <p class="text-xs text-subtle" aria-live="polite">
           <span x-show="files.length === 0">No files selected</span>
-          <span x-show="files.length === 1" x-text="`1 file selected: ${files[0].name}`"></span>
+          <span x-show="skipped > 0" x-cloak x-text="skippedText"></span>
+          <span x-show="files.length === 1" x-text="`1 file selected: ${firstName}`"></span>
           <span x-show="files.length > 1" x-text="`${files.length} files selected`"></span>
         </p>
       </div>
@@ -146,6 +106,7 @@
       <form
         id="kb-single-upload-form"
         hx-post="/ui/kb/upload"
+        hx-include="#kb-file-input"
         hx-target="#upload-results"
         hx-swap="innerHTML"
         hx-encoding="multipart/form-data"
@@ -153,34 +114,28 @@
         class="card bg-base-100 border-base-300 border shadow-sm"
       >
         <div class="card-body space-y-4">
-          <h2 class="card-title text-base">Single file upload</h2>
+          <h2 class="card-title text-base">Upload this file</h2>
 
-          {# The hidden file input value is wired via Alpine's @change above;
-             HTMX picks it up from #kb-file-input on submit via hx-include. #}
           <div>
-            <label class="label" for="single-slug">
-              <span>Slug</span>
-              <span class="text-subtle">override filename-derived value</span>
-            </label>
+            <label class="mb-1 block text-sm font-medium" for="single-slug">Slug</label>
             <input
               id="single-slug"
               type="text"
               name="slug"
-              class="input w-full font-mono"
+              class="input input-sm w-full font-mono"
               x-model="slugOverride"
               placeholder="kebab-case-slug"
               pattern="[a-z][a-z0-9.\-]*[a-z0-9]?"
-              aria-label="Slug for the uploaded entry"
+              aria-describedby="single-slug-help"
             />
-            <div class="label">
-              <span class="text-subtle">
-                Must start with [a-z], may contain hyphens + dots.
-              </span>
-            </div>
+            <p id="single-slug-help" class="mt-1 text-xs text-subtle">
+              Made from the file name; you can change it. It starts with a small letter
+              and has small letters, digits, hyphens and dots.
+            </p>
           </div>
 
           {% if similar_check %}
-          <label class="label cursor-pointer justify-start gap-2">
+          <label class="flex cursor-pointer items-center gap-2 text-sm">
             <input type="checkbox" name="create_anyway" value="true" class="checkbox checkbox-sm" />
             <span>Create anyway, even when similar entries exist</span>
           </label>
@@ -190,7 +145,6 @@
             <button
               type="submit"
               class="btn btn-primary btn-sm"
-              hx-include="#kb-file-input"
               aria-label="Upload the selected file"
             >
               Upload
@@ -218,6 +172,7 @@
       <form
         id="kb-bulk-upload-form"
         hx-post="/ui/kb/upload/bulk"
+        hx-include="#kb-file-input"
         hx-target="#upload-results"
         hx-swap="innerHTML"
         hx-encoding="multipart/form-data"
@@ -226,7 +181,7 @@
       >
         <div class="card-body space-y-4">
           <h2 class="card-title text-base">
-            Bulk upload
+            Upload these files
             <span class="badge badge-primary badge-outline" x-text="`${files.length} files`"></span>
           </h2>
 
@@ -234,18 +189,17 @@
           <ul class="space-y-1 text-sm max-h-48 overflow-y-auto" role="list" aria-label="Files to upload">
             <template x-for="(f, i) in files" :key="i">
               <li class="flex items-center gap-2 text-muted">
-                <span aria-hidden="true" class="text-xs">&#x1F4C4;</span>
-                <span class="font-mono" x-text="f.name"></span>
+                <span class="wrap-anywhere font-mono text-xs" x-text="f.name"></span>
               </li>
             </template>
           </ul>
 
           <p class="text-xs text-subtle">
-            Slugs are derived from filenames. Re-uploading unchanged content is a no-op.
+            MEHO makes each slug from the file name. A file with the same text changes nothing.
           </p>
 
           {% if similar_check %}
-          <label class="label cursor-pointer justify-start gap-2">
+          <label class="flex cursor-pointer items-center gap-2 text-sm">
             <input type="checkbox" name="create_anyway" value="true" class="checkbox checkbox-sm" />
             <span>Create anyway, even when similar entries exist</span>
           </label>
@@ -255,7 +209,6 @@
             <button
               type="submit"
               class="btn btn-primary btn-sm"
-              hx-include="#kb-file-input"
               aria-label="Upload all selected files"
             >
               Upload all
@@ -282,4 +235,8 @@
     <div id="upload-results" aria-live="polite"></div>
   </div>
 </section>
+{% endblock %}
+
+{% block component_scripts %}
+  <script src="/ui/static/src/app/kb-upload.js" defer></script>
 {% endblock %}

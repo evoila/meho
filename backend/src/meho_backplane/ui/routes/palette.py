@@ -82,19 +82,17 @@ class PalettePage:
     label: str
     icon: str
     lowest: MenuRole
-    #: The name of its workspace. Empty for a page in none.
-    workspace: str = ""
+    #: The name of its workspace.
+    workspace: str
+    #: Another name to find it by; the answer never shows it.
+    also: str = ""
 
 
-#: The pages of the navigation in its order, also those that share a tab, then the
-#: account page of the user menu.
-PAGES: Final[tuple[PalettePage, ...]] = (
-    *(
-        PalettePage(page.href, page.label, workspace.icon, page.lowest, workspace.label)
-        for workspace in WORKSPACES
-        for page in workspace.all_pages
-    ),
-    PalettePage("/ui/account", "Account", "user", MenuRole.READER),
+#: The pages of the navigation in its order, also those that share a tab.
+PAGES: Final[tuple[PalettePage, ...]] = tuple(
+    PalettePage(page.href, page.label, workspace.icon, page.lowest, workspace.label, page.also)
+    for workspace in WORKSPACES
+    for page in workspace.all_pages
 )
 
 
@@ -311,7 +309,7 @@ def _find_pages(operator: Operator, text: str) -> _Group:
         page
         for page in PAGES
         if (may_read_approvals(operator) if page.href == "/ui/approvals" else role >= page.lowest)
-        and all(word in f"{page.label} {page.workspace}".casefold() for word in words)
+        and all(word in f"{page.label} {page.workspace} {page.also}".casefold() for word in words)
     ]
     if words:
         found.sort(key=lambda page: not page.label.casefold().startswith(text.casefold()))

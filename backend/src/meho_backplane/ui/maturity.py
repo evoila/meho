@@ -35,8 +35,8 @@ re-derive them):
   memory/knowledge plane → ``memory_knowledge``.
 * ``keycloak`` (realm/user admin) and the account page's parent
   surface belong to ``auth_tenancy``.
-* The dashboard (``/ui/``) and ``/ui/account`` are console chrome,
-  not feature areas — deliberately unmapped, no chip. The console
+* The dashboard (``/ui/``), ``/ui/account`` and ``/ui/settings/general``
+  are console chrome, not feature areas — deliberately unmapped, no chip. The console
   chassis's own tier (``ui_console``) is a deploy-wide property, not
   an area property; stamping "Beta" on every page would drown the
   per-area signal this surface exists to carry.
@@ -61,10 +61,10 @@ MATURITY_INDEX_URL = "https://evoila.github.io/meho/latest/reference/maturity/"
 
 #: Page key (``active_surface``, as listed in
 #: :data:`~meho_backplane.ui.navigation.WORKSPACES`) → canonical
-#: :data:`FEATURE_MATURITY` key. Every page is mapped, except the two
-#: that are console chrome (the dashboard and the guide) — including GA
-#: ones, so a future retier needs no edit here — and the test suite pins
-#: this dict against the navigation so the two cannot drift silently.
+#: :data:`FEATURE_MATURITY` key. Every page is mapped, except the four
+#: that are console chrome (the dashboard, the guide, the general settings and
+#: the account) — including GA ones, so a future retier needs no edit here —
+#: and the test suite pins this dict against the navigation so the two cannot drift silently.
 SURFACE_FEATURE: dict[str, str] = {
     "pairing": "addon_pairing",
     # Paired-surface activation (#3029): the automation panel is part of the
@@ -73,6 +73,7 @@ SURFACE_FEATURE: dict[str, str] = {
     "broadcast": "broadcast",
     "knowledge": "memory_knowledge",
     "corpus": "doc_collections",
+    "corpus-collections": "doc_collections",
     "retrieval": "memory_knowledge",
     "topology": "topology",
     "connectors": "targets",
@@ -92,7 +93,9 @@ SURFACE_FEATURE: dict[str, str] = {
     "event-source": "scheduler",
     "operations": "write_surfaces",
     "keycloak": "auth_tenancy",
+    "keycloak-users": "auth_tenancy",
     "vault": "write_surfaces",
+    "vault-status": "write_surfaces",
     "approvals": "approvals",
     "approvals-history": "approvals",
     "approval-channels": "approvals",

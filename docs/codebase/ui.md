@@ -1273,8 +1273,8 @@ bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
 | Infrastructure | Targets, Topology, Connectors, Runners, Pairing |
 | Automation | Health & Sensors, Runbooks, Schedules & Triggers |
 | Agents | Agents, Runs, Principals, Agent grants (Admin only) |
-| Knowledge | Knowledge Base, Docs Corpus, Memory, Conventions, Retrieval |
-| Settings | Keycloak, Vault, Settings file |
+| Knowledge | Articles, Memory, Conventions, Docs & Search |
+| Settings | General & Deploy, Vault, Identity / Keycloak, Settings file (Admin only), Account & Passkeys |
 
 - **Addresses.** A workspace only groups pages. Each page keeps its address,
   so an old bookmark or a link in a message opens the same page, now with the
@@ -1284,11 +1284,20 @@ bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
   Schedules & Triggers has three: Schedules (`/ui/scheduler`), Event sources
   (`/ui/event-sources`) and Automation add-on (`/ui/automation`). Each of these
   pages shows `_page_views.html` under its header, a row of links to the others.
+  Docs & Search has Docs Corpus (`/ui/corpus`), Collections
+  (`/ui/corpus/collections`) and Retrieval (`/ui/retrieval`); Vault has Secrets
+  and Status; Identity / Keycloak has Realm and Users.
+- **General & Deploy** (`/ui/settings/general`, `ui/routes/settings_general.py`)
+  shows the running version, the checks of `/ready`, the connector packages and
+  the settings that change what an agent sees. Every role may open it. Only a
+  tenant admin reads why a check failed: the reason can name a host.
+- **A list that was not read.** The Keycloak pages use `ListRead`
+  (`ui/routes/keycloak/rows.py`). A failed read is a warning, never "no users",
+  and a part of a list says so ("40 of 412").
 - **One page, no tabs.** A workspace with one page shows
   no tab row.
 - **Which tab is marked.** The route passes `active_surface`, the key of the
-  page. `base.html` marks that tab, and its workspace in the menu. A page in
-  no workspace (the account page) has the menu and no tabs.
+  page. `base.html` marks that tab, and its workspace in the menu.
 - **What a workspace link opens.** The first page that the person may open. A
   refused page is a page without a menu, so a link to one would be a dead
   end: for a Reader, Knowledge opens Memory and Automation opens the add-on

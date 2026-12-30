@@ -38,7 +38,7 @@
       {% for label, value in rows %}
       <div class="flex items-baseline justify-between gap-4">
         <dt class="shrink-0 text-subtle">{{ label }}</dt>
-        <dd class="font-mono text-right [overflow-wrap:anywhere]">{{ value }}</dd>
+        <dd class="font-mono text-right [overflow-wrap:anywhere]">{{ value | display_value }}</dd>
       </div>
       {% endfor %}
     </dl>

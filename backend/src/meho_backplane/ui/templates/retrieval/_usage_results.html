@@ -35,13 +35,14 @@
                       form lives in index.html)
 -#}
 
+{% from "_ui_kit.html" import timestamp %}
 {% from "_components.html" import badge %}
 <div id="retrieval-usage-results" class="space-y-3">
   {% set error_message = error_message | default(none) %}
   {% set report = report | default(none) %}
   {% if error_message %}
     {# ---------- Inline 400 error card (malformed since) ---------- #}
-    <div class="alert alert-error" role="alert" aria-live="assertive">
+    <div class="alert alert-soft alert-error border border-error/40 text-base-content" role="alert" aria-live="assertive">
       <div>
         <h3 class="font-semibold">Invalid lookback window</h3>
         <p class="text-sm text-muted">{{ error_message }}</p>
@@ -54,8 +55,8 @@
       <p class="text-sm text-muted" aria-live="polite">
         <span class="font-mono">{{ report.total_searches }}</span>
         search{% if report.total_searches != 1 %}es{% endif %} counted
-        &middot; <span class="font-mono">{{ report.since.strftime("%Y-%m-%d %H:%M") }}</span>
-        &ndash; <span class="font-mono">{{ report.until.strftime("%Y-%m-%d %H:%M") }}</span> UTC
+        &middot; {{ timestamp(report.since) }}
+        &ndash; {{ timestamp(report.until) }}
       </p>
     </div>
 
@@ -64,7 +65,7 @@
        dogfood through REST, which this counter deliberately excludes". The
        badge disambiguates so the zero never reads as inactivity. #}
     {% if report.total_searches == 0 and report.rest_excluded %}
-      <div class="alert alert-info" role="status">
+      <div class="alert alert-soft alert-info border border-info/40 text-base-content" role="status">
         <div>
           <h3 class="font-semibold">REST excluded &mdash; only audited /mcp search tools are counted</h3>
           <p class="text-sm text-muted">
@@ -93,7 +94,7 @@
 
     {# ---------- Per-(day, surface) bucket table ---------- #}
     {% if report.buckets %}
-      <div class="overflow-x-auto">
+      <div class="overflow-x-auto rounded-box border border-base-content/10 bg-base-100">
         <table class="table table-sm" aria-label="Per-day per-surface usage">
           <thead>
             <tr>
@@ -107,7 +108,7 @@
           <tbody>
             {% for bucket in report.buckets %}
               <tr>
-                <td class="font-mono">{{ bucket.date.isoformat() }}</td>
+                <td class="whitespace-nowrap tabular-nums">{{ bucket.date.isoformat() }}</td>
                 <td>
                   {{ badge(bucket.surface, variant="quiet-outline", size="md") }}
                 </td>

@@ -228,7 +228,7 @@ async def _render_detail(
     collection = await resolve_doc_collection(db_session, collection_key, operator.tenant_id)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
-        "active_surface": "corpus",
+        "active_surface": "corpus-collections",
         "page_title": f"Docs Corpus · {collection.collection_key}",
         "collection": _project_detail(collection),
         "is_tenant_admin": role_probe.is_tenant_admin,

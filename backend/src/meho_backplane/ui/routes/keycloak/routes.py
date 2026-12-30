@@ -127,6 +127,7 @@ from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
 )
+from meho_backplane.ui.routes.keycloak.rows import ListRead, read_rows
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["KEYCLOAK_CONNECTOR_ID", "KEYCLOAK_PRODUCT", "build_keycloak_router"]
@@ -635,8 +636,8 @@ async def _render_index(
         "active_target": active_target,
         "is_tenant_admin": role_probe.is_tenant_admin,
         "realm": None,
-        "clients": [],
-        "client_scopes": [],
+        "clients": ListRead(),
+        "client_scopes": ListRead(),
         "error": None,
     }
 
@@ -658,8 +659,8 @@ async def _render_index(
         # The connector guarantees secrets are scrubbed inside ``result``;
         # we read the named projections, never the raw envelope.
         context["realm"] = (realm_env.get("result") or {}).get("realm")
-        context["clients"] = (clients_env.get("result") or {}).get("rows", [])
-        context["client_scopes"] = (scopes_env.get("result") or {}).get("rows", [])
+        context["clients"] = read_rows(clients_env)
+        context["client_scopes"] = read_rows(scopes_env)
 
     return get_templates().TemplateResponse(request, "keycloak/index.html", context)
 
@@ -777,14 +778,14 @@ async def _render_user_list(
     username_filter = username.strip()
 
     context: dict[str, Any] = {
-        "active_surface": "keycloak",
+        "active_surface": "keycloak-users",
         "page_title": "Keycloak users",
         "connector_id": KEYCLOAK_CONNECTOR_ID,
         "targets": targets,
         "active_target": active_target,
         "username_filter": username_filter,
         "is_tenant_admin": role_probe.is_tenant_admin,
-        "users": [],
+        "users": ListRead(),
         "error": None,
     }
 
@@ -798,7 +799,7 @@ async def _render_user_list(
         context["error"] = _dispatch_failed(users_env)
         # The connector redacts credential material inside ``result``; read
         # the named ``rows`` projection, never the raw envelope.
-        context["users"] = (users_env.get("result") or {}).get("rows", [])
+        context["users"] = read_rows(users_env)
 
     return get_templates().TemplateResponse(request, "keycloak/users.html", context)
 

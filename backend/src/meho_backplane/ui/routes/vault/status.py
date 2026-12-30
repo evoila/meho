@@ -36,7 +36,7 @@ Route inventory (read-only, all GET)
 * ``GET /ui/vault/status`` -- the status panel. Content-negotiated on
   ``HX-Request`` (mirroring ``_is_htmx`` in the operations launcher): a
   normal navigation renders the full page (``extends base.html``,
-  ``active_surface="vault"``) with a "back to the KV browser" link; an
+  ``active_surface="vault-status"``) with a "back to the KV browser" link; an
   HTMX fetch (the index's auto-loaded panel + the Refresh button) renders
   only the ``_status.html`` partial. Dispatches three ops in parallel:
   ``vault.sys.seal_status`` (seal state + unseal progress),
@@ -208,7 +208,11 @@ async def _render_status(
     template = "vault/_status.html" if htmx else "vault/status.html"
 
     if connector_id is None:
-        context = {"active_surface": "vault", "page_title": "Vault", **_no_connector_context()}
+        context = {
+            "active_surface": "vault-status",
+            "page_title": "Vault",
+            **_no_connector_context(),
+        }
         return get_templates().TemplateResponse(request, template, context)
 
     # Dispatch the three independent reads concurrently -- one slow/failing
@@ -221,7 +225,7 @@ async def _render_status(
         _dispatch(operator, connector_id, _OP_MOUNTS),
     )
     context = {
-        "active_surface": "vault",
+        "active_surface": "vault-status",
         "page_title": "Vault",
         "error": None,
         "seal": seal,

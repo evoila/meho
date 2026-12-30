@@ -231,6 +231,9 @@ RIGHTS_IN_HANDLER: Final[frozenset[str]] = frozenset(
         "GET /ui/palette",
         "GET /ui/automation",
         "GET /ui/first-start",
+        # Which MEHO is running, as ``GET /version`` and ``GET /ready`` say it
+        # without a login; the reason of a failed check is for an admin.
+        "GET /ui/settings/general",
     }
 )
 

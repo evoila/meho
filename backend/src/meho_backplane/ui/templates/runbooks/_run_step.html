@@ -36,6 +36,7 @@
   the same response (the #1693 desync footgun).
 -#}
 
+{% from "_ui_kit.html" import timestamp %}
 {% from "_components.html" import badge, button %}
 <div id="runbook-run-step" class="space-y-4">
 
@@ -58,7 +59,7 @@
           Every step verified.
           {% if completed_at %}
             Completed at
-            <span class="font-mono">{{ completed_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>.
+            <span class="font-mono">{{ timestamp(completed_at) }}</span>.
           {% endif %}
         </p>
       </div>
@@ -75,7 +76,7 @@
           This run was aborted; the reason is recorded in the audit log.
           {% if abandoned_at %}
             Abandoned at
-            <span class="font-mono">{{ abandoned_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>.
+            <span class="font-mono">{{ timestamp(abandoned_at) }}</span>.
           {% endif %}
         </p>
       </div>

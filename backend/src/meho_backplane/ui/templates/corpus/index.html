@@ -38,6 +38,7 @@
   a route literal would shadow the live value.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header, empty_state %}
 {% from "_components.html" import badge, button %}
 {% from "_icons.html" import icon %}
 
@@ -45,18 +46,9 @@
 
 {% block content %}
 <section class="space-y-4">
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Docs Corpus{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        Ask the attached vendor-document corpus and read the cited chunks.
-      </p>
-    </div>
-  </header>
-
-  {# ---------- Tab strip: Search | Collections (#1882) ---------- #}
-  {% set active_tab = "search" %}
-  {% include "corpus/_tabs.html" %}
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {{ page_header("Docs Corpus", "Ask the vendor documents that are attached to MEHO, and read the passages the answer comes from.", maturity) }}
+  {% include "_page_views.html" %}
 
   {# ---------- Collection picker + query form ---------- #}
   <div class="card bg-base-100 border-base-300 border shadow-sm">
@@ -75,13 +67,11 @@
           role="search"
           aria-label="Search the docs corpus"
         >
-          <label class="w-full sm:w-64">
-            <div class="label">
-              <span>Collection</span>
-            </div>
+          <label class="flex w-full flex-col gap-1 sm:w-64">
+            <span class="text-sm font-medium">Collection</span>
             <select
               name="collection"
-              class="select w-full"
+              class="select select-sm w-full"
               aria-label="Doc collection to search"
               required
             >
@@ -103,16 +93,14 @@
               {% endfor %}
             </select>
           </label>
-          <label class="w-full flex-1">
-            <div class="label">
-              <span>Query</span>
-            </div>
+          <label class="flex w-full flex-1 flex-col gap-1">
+            <span class="text-sm font-medium">Query</span>
             <input
               type="search"
               name="q"
               value="{{ query }}"
               placeholder="Ask the corpus&hellip;"
-              class="input w-full"
+              class="input input-sm w-full"
               autofocus
               aria-label="Docs corpus query"
               autocomplete="off"
@@ -128,10 +116,8 @@
              submitted with the query; the backend defaults to "search" for any
              unrecognised value. ``aria-label`` on the fieldset names the choice
              for assistive tech. #}
-          <fieldset aria-label="Result mode">
-            <div class="label">
-              <span>Mode</span>
-            </div>
+          <fieldset class="flex flex-col gap-1" aria-label="Result mode">
+            <span class="text-sm font-medium">Mode</span>
             <div class="join" role="radiogroup" aria-label="Result mode">
               <label class="btn btn-sm join-item gap-1 has-[:checked]:btn-primary">
                 <input
@@ -164,7 +150,7 @@
             <input type="hidden" name="target" value="{{ target }}" />
             {{ badge("Target: " ~ target, variant="quiet", size="md", class="self-center", title="Version hint from this target") }}
           {% endif %}
-          <button type="submit" class="btn btn-primary gap-1" aria-label="Search the corpus">
+          <button type="submit" class="btn btn-primary btn-sm gap-1" aria-label="Search the corpus">
             {{ icon("search") }}
             Go
           </button>
@@ -182,7 +168,7 @@
            the concrete missing meho-docs:<key> + the identity/tenant it was
            checked against so the operator knows which Keycloak claim to grant
            on which identity, instead of an opaque "no collections". #}
-        <div class="alert alert-warning" role="alert" aria-live="polite">
+        <div class="alert alert-soft alert-warning border border-warning/40 text-base-content" role="alert" aria-live="polite">
           <div>
             <h3 class="font-semibold">Not entitled to the attached docs corpus</h3>
             <p class="text-sm text-muted">
@@ -214,22 +200,13 @@
            the in-console register flow for a tenant_admin (who can register a
            collection right here) rather than the old "ask an administrator"
            dead end. #}
-        <div class="text-center py-8 space-y-3">
-          <p class="text-lg text-subtle">No doc collections available</p>
-          {% if is_tenant_admin %}
-            <p class="text-sm text-subtle">
-              This tenant has no doc collections registered yet. Register one
-              from the Collections tab to provision the docs corpus.
-            </p>
-            {{ button("Register a collection", variant="primary", href="/ui/corpus/collections") }}
-          {% else %}
-            <p class="text-sm text-subtle">
-              This tenant has no doc collections registered yet. A tenant
-              administrator can register one from the
-              <a href="/ui/corpus/collections" class="link link-hover">Collections tab</a>.
-            </p>
-          {% endif %}
-        </div>
+        {% if is_tenant_admin %}
+          {% set register = button("Register a collection", variant="primary", href="/ui/corpus/collections") %}
+          {{ empty_state("No doc collections available", "This tenant has no document collection yet. Register one on the Collections page.", register) }}
+        {% else %}
+          {% set collections_link = button("Collections", href="/ui/corpus/collections") %}
+          {{ empty_state("No doc collections available", "This tenant has no document collection yet. A tenant admin can register one on the Collections page.", collections_link) }}
+        {% endif %}
       {% endif %}
     </div>
   </div>

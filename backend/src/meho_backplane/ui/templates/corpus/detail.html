@@ -4,8 +4,8 @@
 
   Docs Corpus per-collection detail page (Initiative #1836 Task #1883).
   Extends ``base.html`` so the chrome matches the rest of the console; sets
-  ``active_surface="corpus"`` so the sidebar highlight stays on the corpus
-  surface (the same surface the Collections table lives under).
+  ``active_surface="corpus-collections"`` so the Docs & Search tab stays marked
+  with its Collections view.
 
   Layout (top-down):
     * Breadcrumb back to the Collections table + the collection identity
@@ -26,6 +26,7 @@
 
 {% from "_components.html" import badge %}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp, copy_id, value %}
 
 {% block page_title %}{{ collection.collection_key }} &middot; Collections &middot; MEHO Operator Console{% endblock %}
 
@@ -42,7 +43,7 @@
 
   <header class="flex flex-wrap items-baseline justify-between gap-4">
     <div>
-      <h1 class="text-2xl font-semibold font-mono">{{ collection.collection_key }}</h1>
+      <h1 class="wrap-anywhere font-mono text-2xl font-semibold">{{ collection.collection_key }}</h1>
       <p class="text-sm text-muted">
         {% if collection.vendor %}<span>{{ collection.vendor }}</span>{% endif %}
         {% if collection.products %}
@@ -117,11 +118,11 @@
           <h2 class="card-title text-base">Properties</h2>
           <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
             <dt class="text-subtle">id</dt>
-            <dd class="font-mono text-xs">{{ collection.id }}</dd>
-            <dt class="text-subtle">collection_key</dt>
+            <dd>{{ copy_id(collection.id, name="collection id") }}</dd>
+            <dt class="text-subtle">key</dt>
             <dd class="font-mono">{{ collection.collection_key }}</dd>
             <dt class="text-subtle">vendor</dt>
-            <dd>{{ collection.vendor }}</dd>
+            <dd>{{ value(collection.vendor) }}</dd>
             <dt class="text-subtle">products</dt>
             <dd>
               {% if collection.products %}
@@ -132,10 +133,10 @@
             </dd>
             <dt class="text-subtle">scope</dt>
             <dd>{{ "tenant" if collection.tenant_id is not none else "global" }}</dd>
-            <dt class="text-subtle">created_at</dt>
-            <dd class="text-xs">{{ collection.created_at.isoformat() }}</dd>
-            <dt class="text-subtle">updated_at</dt>
-            <dd class="text-xs">{{ collection.updated_at.isoformat() }}</dd>
+            <dt class="text-subtle">created</dt>
+            <dd class="text-xs">{{ timestamp(collection.created_at) }}</dd>
+            <dt class="text-subtle">updated</dt>
+            <dd class="text-xs">{{ timestamp(collection.updated_at) }}</dd>
           </dl>
           {% if collection.description %}
             <div class="mt-1">
@@ -170,7 +171,7 @@
             </p>
             <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
               <dt class="text-subtle">type</dt>
-              <dd class="font-mono">{{ collection.backend.get("type", "—") }}</dd>
+              <dd class="font-mono">{{ value(collection.backend.get("type")) }}</dd>
             </dl>
             <details class="mt-1">
               <summary class="cursor-pointer text-xs text-muted">Backend ref JSON</summary>

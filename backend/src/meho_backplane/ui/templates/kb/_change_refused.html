@@ -7,14 +7,15 @@
   the person left it. ``stale`` (KbStaleRevisionDetail or none) is set when
   the entry changed meanwhile. Every value is escaped text.
 -#}
-<div id="kb-change-notice" role="alert" class="alert alert-warning flex-col items-start text-sm">
+{% from "_ui_kit.html" import timestamp %}
+<div id="kb-change-notice" role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content flex-col items-start text-sm">
   <p class="font-medium">{{ message }}</p>
   {% if stale %}
     {% if stale.cause == "gone" %}
       <p>The entry was deleted. Copy your text if you need it.</p>
     {% else %}
       <p>
-        Current revision: {{ stale.current_revision_number }}{% if stale.changed_by %}, by {{ stale.changed_by }}{% endif %}{% if stale.changed_at %}, {{ stale.changed_at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}.
+        Current revision: {{ stale.current_revision_number }}{% if stale.changed_by %}, by {{ stale.changed_by }}{% endif %}{% if stale.changed_at %}, {{ timestamp(stale.changed_at) }}{% endif %}.
         <a class="link" href="/ui/kb/{{ stale.slug }}" target="_blank" rel="noopener">Open the current text</a>
       </p>
       {% if stale.changed_metadata_keys %}

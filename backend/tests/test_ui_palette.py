@@ -332,6 +332,7 @@ def test_a_reader_finds_no_record_and_only_the_pages_a_reader_opens(
         "/ui/",
         "/ui/automation",
         "/ui/memory",
+        "/ui/settings/general",
         "/ui/account",
     ]
 
@@ -359,7 +360,7 @@ def test_the_palette_offers_exactly_the_pages_that_open(
 def test_an_admin_finds_every_page_of_the_navigation_in_its_order(_bff_env: None) -> None:
     _save()
     navigation = [page.href for workspace in WORKSPACES for page in workspace.all_pages]
-    assert _links(_ask(None, role=TenantRole.TENANT_ADMIN)) == [*navigation, "/ui/account"]
+    assert _links(_ask(None, role=TenantRole.TENANT_ADMIN)) == navigation
 
 
 def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
@@ -394,9 +395,36 @@ def test_the_name_of_a_workspace_finds_its_pages(_bff_env: None) -> None:
     ]
     assert _links(_ask("access", role=TenantRole.READ_ONLY)) == []
     # The Settings file is for an Admin too.
-    assert _links(_ask("settings")) == ["/ui/keycloak", "/ui/vault"]
-    assert _links(_ask("settings", role=TenantRole.READ_ONLY)) == []
+    settings = [
+        "/ui/settings/general",
+        "/ui/vault",
+        "/ui/vault/status",
+        "/ui/keycloak",
+        "/ui/keycloak/users",
+        "/ui/account",
+    ]
+    assert _links(_ask("settings")) == settings
+    assert set(_links(_ask("settings", role=TenantRole.TENANT_ADMIN))) == {
+        *settings,
+        "/ui/settings",
+    }
+    assert _links(_ask("settings", role=TenantRole.READ_ONLY)) == [
+        "/ui/settings/general",
+        "/ui/account",
+    ]
     assert _links(_ask("knowledge", role=TenantRole.READ_ONLY)) == ["/ui/memory"]
+
+
+def test_the_old_name_of_a_page_still_finds_it(_bff_env: None) -> None:
+    _save()
+    found = _ask("knowledge base")
+    assert _links(found) == ["/ui/kb"]
+    # The answer has the name that the tab has now.
+    assert "Articles" in found.text
+    assert _links(_ask("docs corpus")) == ["/ui/corpus"]
+    assert _links(_ask("passkeys")) == ["/ui/account"]
+    # The old name opens nothing that the role may not open.
+    assert _links(_ask("knowledge base", role=TenantRole.READ_ONLY)) == []
 
 
 def test_a_page_shows_its_workspace_unless_it_has_the_same_name(_bff_env: None) -> None:

@@ -6,6 +6,7 @@
   or "not in file" entry. Every row is shown. Context: ``rows`` (see
   :func:`~meho_backplane.ui.routes.settings.diff_rows`).
 -#}
+{% from "_ui_kit.html" import value %}
 <div class="overflow-x-auto rounded-box border border-base-300">
   <table class="table table-sm" data-settings-diff>
     <thead>
@@ -31,8 +32,8 @@
           </td>
           <td>{{ row.section }}</td>
           <td class="font-mono text-xs">{{ row.tenant }}</td>
-          <td class="font-mono">{{ row.key }}</td>
-          <td class="font-mono text-xs break-all">{{ row.detail }}</td>
+          <td class="wrap-anywhere font-mono text-xs">{{ row.key }}</td>
+          <td class="wrap-anywhere font-mono text-xs">{{ value(row.detail) }}</td>
         </tr>
       {% endfor %}
     </tbody>

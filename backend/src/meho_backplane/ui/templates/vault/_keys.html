@@ -35,7 +35,7 @@
     {#- Set-shaped spill: the key set crossed the JSONFlux threshold and
         was reduced to a sample + handle. Render the handle metadata, NOT
         the full list. -#}
-    <div role="status" class="alert alert-info items-start" data-vault-keys="handle">
+    <div role="status" class="alert alert-soft alert-info border border-info/40 text-base-content items-start" data-vault-keys="handle">
       {{ icon("package", class="size-5 shrink-0") }}
       <div class="min-w-0">
         <h4 class="text-sm font-semibold">Large key set stored out-of-band</h4>
@@ -79,9 +79,9 @@
           {%- set child_path = (path.rstrip("/") ~ "/" ~ key.rstrip("/")) if path else key.rstrip("/") -%}
           <li class="flex items-center gap-2 px-3 py-2" data-vault-key="{{ key }}">
             {% if is_folder %}
-              {{ icon("table", class="size-3.5 shrink-0 opacity-50") }}
+              {{ icon("table", class="size-3.5 shrink-0 text-subtle") }}
             {% else %}
-              {{ icon("lock", class="size-3.5 shrink-0 opacity-50") }}
+              {{ icon("lock", class="size-3.5 shrink-0 text-subtle") }}
             {% endif %}
             <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ key }}</span>
             {% if not is_folder %}

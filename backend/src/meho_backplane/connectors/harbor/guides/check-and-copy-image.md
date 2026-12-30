@@ -39,9 +39,10 @@ once, then use it in every later step. Steps 1 to 4 only read.
    `fix_version` has a fix. `generated_at` is the time of the scan. An old
    scan does not know new vulnerabilities. A long list comes as a link to the
    stored result: read all of it with `result_query` before you count.
-4. **Check the target project.** `harbor.project.info` shows if it is there
-   and if it is `public`. `harbor.project.summary` shows the space in bytes:
-   `hard` is the limit (-1 is no limit) and `used` is what is taken.
+4. **Check the target project.** `harbor.project.info` shows if it is there.
+   Its `metadata.public` is a string, `"true"` or `"false"`, not a boolean.
+   `harbor.project.summary` shows the space in bytes: `hard` is the limit (-1
+   is no limit) and `used` is what is taken.
 5. **Copy it.** Call `harbor.artifact.copy` with `project` and `repository`
    of the target, and `from` as `project/repository@digest` of the source.
    It waits for approval.

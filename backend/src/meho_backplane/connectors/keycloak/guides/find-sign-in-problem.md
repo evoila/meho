@@ -59,7 +59,8 @@ Each write waits for approval. Ask for the one that fits the cause.
   who changed it. With `permanentLockout` true, too many failed logins turn
   it off too. Then call `keycloak.user.enable`.
 - **Password forgotten:** store a new one in Vault. Call
-  `keycloak.user.reset_password` with its path as `password_secret_ref` and
-  `temporary: true`. Never paste a password.
+  `keycloak.user.reset_password` with the user's `id` (or the exact
+  `username`), the Vault path as `password_secret_ref` and `temporary: true`.
+  Never paste a password.
 
 Then repeat steps 2 and 3, and ask the person to sign in once.

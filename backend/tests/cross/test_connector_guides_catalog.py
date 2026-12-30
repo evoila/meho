@@ -65,7 +65,10 @@ NAMES_FROM_ELSEWHERE = {
     ARGOCD_GUIDE: {"finishedAt", "syncPolicy"},
     # Harbor 2, NativeReportSummary, and one word of a made-up image name
     HARBOR_GUIDE: {"scan_status", "Success", "web"},
-    # The MEHO tool, and a field of the preview of phpipam.address.release
+    # The MEHO tool, and a field of the approval card of phpipam.address.release.
+    # The tool itself never fills that field: see
+    # test_only_the_approval_card_of_a_release_names_the_holder in
+    # tests/test_connectors_phpipam_governed.py.
     PHPIPAM_GUIDE: {"preview_operation", "held_by"},
 }
 

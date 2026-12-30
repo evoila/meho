@@ -27,8 +27,9 @@ Sync and health are two things. An application can be `Synced` and still be
    `status.operationState` (the last sync) and `spec.syncPolicy`.
 3. **Read the difference.** Call `argocd.app.diff`. An item with `modified`
    true differs. Compare `normalizedLiveState` with `predictedLiveState`.
-   When `liveState` is `null`, the object is missing in the cluster. When
-   `targetState` is `null`, it is no longer in Git.
+   Each state is a string that holds JSON. When `liveState` is empty or the
+   string `"null"`, the object is missing in the cluster. When `targetState`
+   is, the object is not in Git.
 4. **Follow the cause** in the table.
 
 | What you see | What to check next |

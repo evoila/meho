@@ -45,11 +45,17 @@ gets that same address back. For a second address, name it with `ip`.
 ## Give an address back
 
 1. Make sure that no host uses it. Another build can take it at once.
-2. Call `preview_operation` for `phpipam.address.release` with `subnet_id`
-   and `ip`. `held_by` must be the host you mean. Stop when it is another one.
-3. Call `phpipam.address.release` with the same values. It waits for approval.
-   In the answer, check `released_hostname` once more. When `status` is
-   `unknown`, send the same call again.
+2. Tell the user which host you expect to hold the address. No operation here
+   reads the holder. `preview_operation` does not ask phpIPAM: it only checks
+   `subnet_id` and `ip`, and its `held_by` is always null.
+3. Call `phpipam.address.release` with `subnet_id` and `ip`. It waits for
+   approval. MEHO now reads phpIPAM and puts `held_by` on the approval card.
+   Ask the approver to compare it with the host from step 2, and to reject
+   the call when it is another host or was not read.
+4. Read the answer after the approval. With `status` `released`,
+   `released_hostname` must be that host: if not, tell the user at once. With
+   `nothing_to_do`, nobody held the address. With `unknown`, send the same
+   call again.
 
 DNS is not changed by any of these calls. Add or remove the DNS record with
 the connector of your DNS server.

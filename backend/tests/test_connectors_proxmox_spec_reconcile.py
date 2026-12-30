@@ -84,11 +84,14 @@ _API_MOUNT = "/api2/json"
 #: :func:`test_passthrough_ops_are_the_only_uncaptured_ops`.
 _PASSTHROUGH_OP_IDS = frozenset({"proxmox.api.get", "proxmox.api.get_secret", "proxmox.api.write"})
 
+#: A made-up task UPID in the shape Proxmox uses.
+_CAPTURE_UPID = "UPID:NODE:00000001:00000002:00000003:type:id:user@realm:"
+
 #: Per-op params for the capture. ``proxmox.about`` needs none; the task poll
-#: needs a node + upid, injected as visibly-placeholder literals that
-#: template-match the served ``{node}`` / ``{upid}`` segments.
+#: needs a node + upid, injected as made-up literals that template-match the
+#: served ``{node}`` / ``{upid}`` segments.
 _CAPTURE_PARAMS: dict[str, dict[str, Any]] = {
-    "proxmox.task.status": {"node": "NODE", "upid": "UPID"},
+    "proxmox.task.status": {"node": "NODE", "upid": _CAPTURE_UPID},
 }
 
 
@@ -217,7 +220,7 @@ def test_capture_enumerates_the_hand_coded_read_ops() -> None:
     """
     assert _captured_paths_by_op() == {
         "proxmox.about": {"/api2/json/version", "/api2/json/nodes"},
-        "proxmox.task.status": {"/api2/json/nodes/NODE/tasks/UPID/status"},
+        "proxmox.task.status": {f"/api2/json/nodes/NODE/tasks/{_CAPTURE_UPID}/status"},
     }
 
 
@@ -264,7 +267,7 @@ def test_declared_op_id_manifest_is_pinned() -> None:
     """Pin the declared op_id set so drift can't silently shrink the reconcile.
 
     Runs unconditionally (no shelf needed), so the enumeration is proven on
-    every sweep. ``NODE`` / ``UPID`` are the injected placeholder values the
+    every sweep. ``NODE`` / ``_CAPTURE_UPID`` are the made-up values the
     task-poll capture carries (they template-match ``{node}`` / ``{upid}`` in
     the reconcile below). A new hand-coded path, a renamed handler literal, or
     a dropped op must update this manifest consciously.
@@ -272,7 +275,7 @@ def test_declared_op_id_manifest_is_pinned() -> None:
     assert _declared_op_ids() == {
         "GET:/api2/json/version",
         "GET:/api2/json/nodes",
-        "GET:/api2/json/nodes/NODE/tasks/UPID/status",
+        f"GET:/api2/json/nodes/NODE/tasks/{_CAPTURE_UPID}/status",
         "POST:/api2/json/access/ticket",
     }
 

@@ -44,6 +44,8 @@ or change a policy: report what a person must do.
 
 ## What goes wrong often
 
+- A long list comes as a link to the stored result. Sort and filter all of it
+  with `result_query`. The sample can miss the full queue.
 - The same queue name can exist in more than one `vhost`. Always compare
   both. Pass the default one as `/`.
 - A missing number is unknown, not 0. The broker leaves a field out when it

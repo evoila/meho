@@ -58,7 +58,11 @@ from meho_backplane.connectors.proxmox.connector import (
     ProxmoxConnector,
     _node_status_list,
 )
-from meho_backplane.connectors.proxmox.ops import PROXMOX_READ_OPS, ProxmoxPathError
+from meho_backplane.connectors.proxmox.ops import (
+    PROXMOX_READ_OPS,
+    ProxmoxPathError,
+    validate_api_path,
+)
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.settings import get_settings
 
@@ -402,7 +406,7 @@ class _RecordingProxmox(ProxmoxConnector):
         return self.answer
 
 
-_UPID = "UPID:pve:0001:qmstop:100:root@pam:"
+_UPID = "UPID:pve:0001A2B3:0C4D5E6F:6750A1B2:qmstop:100:root@pam:"
 _TASK_SCHEMA = next(op for op in PROXMOX_READ_OPS if op.op_id == "proxmox.task.status")
 
 
@@ -430,6 +434,117 @@ async def test_proxmox_task_status_refuses_a_value_that_is_not_one_path_part(
     assert connector.paths == []
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"node": node, "upid": upid}, _TASK_SCHEMA.parameter_schema)
+
+
+_UPID_START = "UPID:pve:0001A2B3:0C4D5E6F:6750A1B2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "upid",
+    [
+        f"{_UPID_START}:qmstart:100:root@pam:",
+        f"{_UPID_START}:qmstart:100:root@pam!ci:",
+        f"{_UPID_START}:vzdump:100:ops.bot@corp-ad.example!deploy_key-1.b:",
+        # A task with no worker id, and a node that is up for over 497 days.
+        f"{_UPID_START}:aptupdate::root@pam!ci:",
+        "UPID:pve-01:0001a2b3:10C4D5E6F:6750a1b2:qmclone:100:root@pam!ci:",
+    ],
+)
+async def test_proxmox_task_status_takes_the_upid_of_a_person_and_of_an_api_token(
+    upid: str,
+) -> None:
+    connector = _RecordingProxmox({"data": {"status": "stopped", "exitstatus": "OK"}})
+    params = {"node": "pve", "upid": upid}
+    jsonschema.validate(params, _TASK_SCHEMA.parameter_schema)
+    assert (await connector.task_status(object(), object(), params))["exitstatus"] == "OK"
+    assert connector.paths == [f"/api2/json/nodes/pve/tasks/{upid}/status"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "upid",
+    [
+        # Not a UPID, or not a whole one.
+        "UPID",
+        "100",
+        "UPID:pve:0001:qmstop:100:root@pam:",
+        _UPID.removesuffix(":"),
+        f"{_UPID}extra",
+        _UPID.lower(),
+        f"x{_UPID}",
+        "UPID::0001A2B3:0C4D5E6F:6750A1B2:qmstop:100:root@pam:",
+        "UPID:pve:0001A2BG:0C4D5E6F:6750A1B2:qmstop:100:root@pam:",
+        "UPID:pve:0001A2B3:0C4D5E6F:6750A1B2::100:root@pam:",
+        # A user that is not name@realm or name@realm!tokenid.
+        f"{_UPID_START}:qmstop:100::",
+        f"{_UPID_START}:qmstop:100:root:",
+        f"{_UPID_START}:qmstop:100:root!ci:",
+        f"{_UPID_START}:qmstop:100:!ci:",
+        f"{_UPID_START}:qmstop:100:root@pam!:",
+        f"{_UPID_START}:qmstop:100:root@pam!ci!two:",
+        f"{_UPID_START}:qmstop:100:root!ci@pam:",
+        # A "!" outside the user field.
+        "UPID:pve!x:0001A2B3:0C4D5E6F:6750A1B2:qmstop:100:root@pam:",
+        f"{_UPID_START}:qm!stop:100:root@pam:",
+        f"{_UPID_START}:qmstop:1!00:root@pam:",
+        # Another path, a second URL part, whitespace, or a control character.
+        f"{_UPID_START}:qmstop:100:root@pam!../../version:",
+        f"{_UPID_START}:qmstop:100:root@pam!a..b:",
+        f"{_UPID_START}:qmstop:..:root@pam!ci:",
+        f"{_UPID_START}:qmstop:100:root@pam!ci/log:",
+        f"{_UPID_START}:qmstop:100:root@pam!ci%2Flog:",
+        f"{_UPID_START}:qmstop:100:root@pam!ci\\log:",
+        f"{_UPID_START}:qmstop:100:root@pam!ci?a=1:",
+        f"{_UPID_START}:qmstop:100:root@pam!ci#a:",
+        f"{_UPID_START}:qmstop:100:root@pam!c i:",
+        f" {_UPID}",
+        f"{_UPID}\n",
+        f"{_UPID_START}:qmstop:100:root@pam!ci\r\nX-Made-Up: 1:",
+        f"{_UPID_START}:qmstop:100:root@pam!ci\x00:",
+        f"{_UPID_START}:qmstop:100:root@pam!c\u0456:",
+    ],
+)
+async def test_proxmox_task_status_refuses_a_value_that_is_not_a_upid(upid: str) -> None:
+    connector = _RecordingProxmox({"data": {"status": "stopped"}})
+    params = {"node": "pve", "upid": upid}
+    with pytest.raises(ProxmoxPathError):
+        await connector.task_status(object(), object(), params)
+    assert connector.paths == []
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(params, _TASK_SCHEMA.parameter_schema)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upid", [None, 100, True, ["x"], {"upid": "x"}])
+async def test_proxmox_task_status_refuses_a_upid_of_another_type(upid: Any) -> None:
+    connector = _RecordingProxmox({"data": {"status": "stopped"}})
+    params = {"node": "pve", "upid": upid}
+    with pytest.raises(ProxmoxPathError):
+        await connector.task_status(object(), object(), params)
+    assert connector.paths == []
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(params, _TASK_SCHEMA.parameter_schema)
+
+
+@pytest.mark.asyncio
+async def test_proxmox_task_status_does_not_repeat_a_pasted_token_secret() -> None:
+    made_up = "made-up-token-secret-0123"
+    connector = _RecordingProxmox({"data": {"status": "stopped"}})
+    with pytest.raises(ProxmoxPathError) as caught:
+        await connector.task_status(
+            object(), object(), {"node": "pve", "upid": f"root@pam!ci={made_up}"}
+        )
+    assert made_up not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["access/users/root@pam!ci", f"nodes/pve/tasks/{_UPID_START}:qmstop:100:root@pam!ci:/log"],
+)
+def test_proxmox_passthrough_paths_still_refuse_an_exclamation_mark(path: str) -> None:
+    with pytest.raises(ProxmoxPathError):
+        validate_api_path(path)
 
 
 @pytest.mark.asyncio

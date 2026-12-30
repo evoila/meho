@@ -24,14 +24,16 @@ go in `query`, not in the path.
 3. `proxmox.api.get` with `path: cluster/resources` and
    `query: {"type": "vm"}` lists all guests. Keep `node`, `vmid`, `name` and
    `type`: `qemu` is a VM, `lxc` a container. The `type` and the `node` are
-   part of every path below.
+   part of every path below. A long list comes as a link to the stored
+   result: read all of it with `result_query`.
 4. `proxmox.api.get` with `path: nodes/{node}/{type}/{vmid}/status/current`.
    Read `status`. A `lock`, such as `backup` or `migrate`, means that another
    task works on it: wait.
 
 ## Change it
 
-1. Call `proxmox.api.write` once, with `method`, `path` and `body`:
+1. Choose `method`, `path` and `body`. Try them with `preview_operation` and
+   show them to the user. Then call `proxmox.api.write` once:
 
 | Task | `method` and `path` |
 |---|---|
@@ -50,10 +52,8 @@ go in `query`, not in the path.
 
 ## What goes wrong often
 
-- With an API token login, the `upid` holds a `!` and `proxmox.task.status`
-  refuses it. Then use `proxmox.api.get` with `path: nodes/{node}/tasks` and
-  `query: {"vmid": 100, "source": "all"}`. A row with an `endtime` is
-  finished; its `status` is `OK` or the error.
+- No answer to a change: the state is unknown. Read `status/current` and
+  `path: nodes/{node}/tasks` before you try again.
 - `status/stop` cuts the power. Use `status/shutdown` first.
 - An empty list can mean that the login may not see the guests. It does not
   prove that there are none.

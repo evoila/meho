@@ -45,6 +45,9 @@ VACUUM or drop an index: report what a person must do.
 
 ## What goes wrong often
 
+- A long list comes as a link to the stored result. Sort and filter all of it
+  with `result_query`. The sample can miss the session that blocks.
+- A failed call means unknown. It does not mean that nothing is wrong.
 - `postgres.activity` never shows the SQL text. With `complete: false` the
   login may not see every session: counts by state are then too low. The role
   `pg_read_all_stats` fixes that.

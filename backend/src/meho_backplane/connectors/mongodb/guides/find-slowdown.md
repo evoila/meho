@@ -41,6 +41,9 @@ build an index or read documents: report what a person must do.
 
 ## What goes wrong often
 
+- A long list comes as a link to the stored result. Sort and filter all of it
+  with `result_query`. The sample can miss the slow operation.
+- A failed call means unknown. It does not mean that nothing is wrong.
 - `lag_seconds: null` is not zero. It is null on the primary, on an arbiter,
   and on every member when there is no primary.
 - `primary: null` in a replica set means that no write works now.

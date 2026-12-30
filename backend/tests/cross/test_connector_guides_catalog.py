@@ -33,7 +33,6 @@ from meho_backplane.connectors.postgres.query_guard import (
 )
 from meho_backplane.connectors.postgres.session import assert_read_only_sql
 from meho_backplane.connectors.proxmox.ops import (
-    PATH_PART_PATTERN,
     check_api_get_path,
     validate_api_path,
 )
@@ -44,9 +43,15 @@ from meho_backplane.operations.typed_register import (
     run_typed_op_registrars,
 )
 from meho_backplane.settings import get_settings
+from tests._robot_vswitch_fixtures import ingest_shipped_spec, make_embedding_service
 
 K8S_GUIDE = "k8s.workload.find-failure"
 VAULT_GUIDE = "vault.kv.replace-password"
+LINUX_GUIDE = "linux.service.repair"
+LOKI_GUIDE = "loki.logs.find-lines"
+PROMETHEUS_GUIDE = "prometheus.alert.find-cause"
+RKE2_GUIDE = "rke2.node.safe-change"
+TEMPO_GUIDE = "tempo.trace.find-slow-request"
 POSTGRES_GUIDE = "postgres.server.find-slowdown"
 MONGODB_GUIDE = "mongodb.server.find-slowdown"
 RABBITMQ_GUIDE = "rabbitmq.queue.find-backlog"
@@ -54,16 +59,70 @@ PROXMOX_GUIDE = "proxmox.vm.safe-change"
 BIND9_GUIDE = "bind9.record.safe-change"
 FREEIPA_GUIDE = "freeipa.access.find-login-refusal"
 
-#: One operation that each guide lists and also uses in its text.
-ONE_OPERATION = {
+#: An operation of each guide that the text also names. The check must notice
+#: when it goes away.
+NAMED_OPERATION = {
     K8S_GUIDE: "k8s.pod.info",
     VAULT_GUIDE: "vault.kv.generate",
+    LINUX_GUIDE: "linux.logs.read",
+    LOKI_GUIDE: "loki.query_range",
+    PROMETHEUS_GUIDE: "prometheus.targets",
+    RKE2_GUIDE: "rke2.node.service.status",
+    TEMPO_GUIDE: "tempo.trace",
     POSTGRES_GUIDE: "postgres.activity",
     MONGODB_GUIDE: "mongodb.current_ops",
     RABBITMQ_GUIDE: "rabbitmq.queues",
     PROXMOX_GUIDE: "proxmox.api.write",
     BIND9_GUIDE: "bind9.record.add",
     FREEIPA_GUIDE: "freeipa.hbac.test",
+}
+
+#: The parameters a guide tells an agent to send, by guide and operation.
+NAMED_PARAMETERS: dict[str, dict[str, set[str]]] = {
+    LINUX_GUIDE: {
+        "linux.service.status": {"unit"},
+        "linux.logs.read": {"source", "since"},
+        "linux.file.write": {"validate_command"},
+        "linux.service.control": {"unit", "action"},
+    },
+    LOKI_GUIDE: {
+        "loki.label_values": {"name", "start", "end", "tenant"},
+        "loki.series": {"match", "start", "end", "tenant"},
+        "loki.query": {"time", "tenant"},
+        "loki.query_range": {"start", "end", "limit", "direction", "tenant"},
+    },
+    PROMETHEUS_GUIDE: {
+        "prometheus.rules": {"type"},
+        "prometheus.targets": {"state"},
+        "prometheus.series": {"match"},
+        "prometheus.query_range": {"query", "start", "end", "step"},
+    },
+    RKE2_GUIDE: {
+        "rke2.node.config.update": {"patch", "semantics"},
+        "rke2.node.service.restart": {"unit"},
+    },
+    TEMPO_GUIDE: {
+        "tempo.search_tag_values": {"tag", "start", "end", "tenant"},
+        "tempo.search": {"q", "start", "end", "limit", "tenant"},
+        "tempo.trace": {"trace_id", "start", "end", "tenant"},
+        "tempo.metrics_query_range": {"q", "start", "end", "step", "tenant"},
+    },
+}
+
+#: The operations that wait for approval, as the guide text says. Every other
+#: operation of these guides must be a plain read.
+WAITS_FOR_APPROVAL = {
+    LINUX_GUIDE: {"linux.file.write", "linux.service.control", "linux.script.run"},
+    LOKI_GUIDE: set(),
+    PROMETHEUS_GUIDE: set(),
+    RKE2_GUIDE: {
+        "rke2.node.config.get",
+        "rke2.node.config.update",
+        "rke2.node.service.restart",
+        "rke2.etcd-snapshot.save",
+        "rke2.token.rotate",
+    },
+    TEMPO_GUIDE: set(),
 }
 
 
@@ -89,6 +148,8 @@ async def _built_in_operations() -> dict[str, EndpointDescriptor]:
     embedding.encode.return_value = [[0.1] * 384]
     embedding.dimension = 384
     await run_typed_op_registrars(embedding_service=embedding)
+    # Hetzner Robot has no operation in code: all come from the API spec that MEHO ships.
+    await ingest_shipped_spec(make_embedding_service())
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(EndpointDescriptor))).scalars().all()
         session.expunge_all()
@@ -99,7 +160,7 @@ async def _built_in_operations() -> dict[str, EndpointDescriptor]:
 @pytest.mark.usefixtures("_built_in_settings")
 async def test_shipped_guides_name_only_registered_operations() -> None:
     guides = _shipped()
-    assert ONE_OPERATION.keys() <= guides.keys()
+    assert NAMED_OPERATION.keys() <= guides.keys()
     operations = await _built_in_operations()
 
     assert validate_guide_operations(guides.values(), operations) == []
@@ -108,12 +169,29 @@ async def test_shipped_guides_name_only_registered_operations() -> None:
         assert {entry.connector for entry in guide.applies_to} <= products, guide.source
 
     # The same check fails when an operation that a guide names goes away.
-    for guide_id, op_id in ONE_OPERATION.items():
+    for guide_id, op_id in NAMED_OPERATION.items():
         errors = validate_guide_operations([guides[guide_id]], operations.keys() - {op_id})
         assert {(e.guide_id, e.op_id, e.where) for e in errors} == {
             (guide_id, op_id, "operations"),
             (guide_id, op_id, "body"),
         }
+
+
+@pytest.mark.usefixtures("_built_in_settings")
+async def test_guides_name_real_parameters_and_the_right_approval() -> None:
+    guides = _shipped()
+    operations = await _built_in_operations()
+    for guide_id, by_operation in NAMED_PARAMETERS.items():
+        guide = guides[guide_id]
+        for op_id, names in by_operation.items():
+            assert op_id in guide.operations
+            assert names <= operations[op_id].parameter_schema["properties"].keys(), op_id
+            for name in names:
+                assert re.search(rf"`{name}[`:]", guide.body), (guide_id, name)
+    for guide_id, waits in WAITS_FOR_APPROVAL.items():
+        rows = [operations[op_id] for op_id in guides[guide_id].operations]
+        assert {row.op_id for row in rows if row.requires_approval} == waits
+        assert {row.op_id for row in rows if row.safety_level != "safe"} == waits
 
 
 def test_every_listed_operation_is_used_in_the_guide_text() -> None:
@@ -136,6 +214,20 @@ def test_every_listed_operation_is_used_in_the_guide_text() -> None:
         (VAULT_GUIDE, "vault", None, True),
         (VAULT_GUIDE, "vault", "", True),
         (VAULT_GUIDE, "vault", "not-a-version", True),
+        (LINUX_GUIDE, "linux", "24.04", True),
+        (LINUX_GUIDE, "linux", None, True),
+        (LOKI_GUIDE, "loki", "2.9.4", True),
+        (LOKI_GUIDE, "loki", None, True),
+        (PROMETHEUS_GUIDE, "prometheus", "3.1.0", True),
+        (PROMETHEUS_GUIDE, "prometheus", "0.36.1", True),
+        (PROMETHEUS_GUIDE, "prometheus", None, True),
+        (RKE2_GUIDE, "rke2", "v1.34.2+rke2r1", True),
+        (RKE2_GUIDE, "rke2", None, True),
+        (RKE2_GUIDE, "rke2", "", True),
+        (TEMPO_GUIDE, "tempo", "2.6.1", True),
+        (TEMPO_GUIDE, "tempo", "not-a-version", True),
+        (LINUX_GUIDE, "rke2", "24.04", False),
+        (RKE2_GUIDE, "k8s", "v1.34.2+rke2r1", False),
         (POSTGRES_GUIDE, "postgres", "16.4 (Debian 16.4-1.pgdg120+1)", True),
         (POSTGRES_GUIDE, "postgres", "15", True),
         (POSTGRES_GUIDE, "postgres", "18.1", True),
@@ -220,11 +312,3 @@ def test_the_proxmox_guide_names_only_paths_that_the_operations_accept() -> None
         assert check_api_get_path({"path": path}) is None
     for path in writes:
         assert validate_api_path(path) == path
-
-
-def test_the_proxmox_guide_is_right_about_the_task_of_a_token_login() -> None:
-    """When this fails, `proxmox.task.status` takes such a task: drop the way around it."""
-    upid = "UPID:pve1:0001A2B3:0C4D5E6F:6750A1B2:qmstart:100:root@pam{}:"
-    assert re.search(PATH_PART_PATTERN, upid.format(""))
-    assert not re.search(PATH_PART_PATTERN, upid.format("!made-up"))
-    assert "holds a `!`" in _shipped()[PROXMOX_GUIDE].body

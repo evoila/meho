@@ -341,6 +341,9 @@ PARAMS: Final[Mapping[str, Mapping[str, Any]]] = {
     "net.http_probe": {"url": "https://example.com/"},
     "prometheus.get": {"path": "/api/v1/status/buildinfo"},
     "proxmox.api.get_secret": {"path": "cluster/acme/plugins"},
+    "proxmox.task.status": {
+        "upid": "UPID:pve:0001A2B3:0C4D5E6F:6750A1B2:qmstart:100:root@pam!example:",
+    },
     "tempo.get": {"path": "/api/echo"},
 }
 

@@ -43,7 +43,8 @@ and 3, then at the host itself.
 
 ## Give access
 
-Each change waits until a second person approves.
+Try each change with `preview_operation` first and show it to the user. Then
+send the call once. It waits until a second person approves.
 
 - **A rule for this access exists:** read its group with `freeipa.group.show`,
   then add the user with `freeipa.group.member.add`. The user gets every right
@@ -63,8 +64,10 @@ Then call `freeipa.hbac.test` again.
   group that needs access. This connector cannot enable a rule again.
 - A failed add can be half done: the error names who was not added, the
   others were. Read the rule or group before you try again.
-- `truncated: true` means that more rows exist. Narrow with `text` or raise
-  `limit`.
+- A long list comes as a link to the stored result: read all of it with
+  `result_query`. `truncated: true` means that even this is not every row.
+  Narrow with `text` or raise `limit`.
+- No answer to a change: the state is unknown. Read the rule or group first.
 - To use sudo, the user needs a rule in `freeipa.sudorule.list` and an access
   rule for the service `sudo`. SSH access alone is not enough.
 - This connector sets no password and cannot enable a disabled user. A person

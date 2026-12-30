@@ -55,6 +55,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
 from meho_backplane.connectors.adapters import HttpConnector
+from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
@@ -464,6 +465,105 @@ def test_operations_ui_search_unknown_connector_renders_hint_not_empty_200() -> 
     assert response.status_code == 200
     body = response.text
     assert 'data-ops-error="unknown_connector"' in body
+
+
+def test_operations_ui_search_connector_without_operations_names_the_import_wizard() -> None:
+    """A connector with no operations sends the person to the wizard, not to a command."""
+
+    class _NoOperationsConnector(Connector):
+        product = "ghost"
+        version = "9.0"
+        impl_id = "ghost-rest"
+
+        async def fingerprint(self, target: Any, operator: Any = None) -> Any:
+            raise NotImplementedError
+
+        async def probe(self, target: Any) -> Any:
+            raise NotImplementedError
+
+        async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> Any:
+            raise NotImplementedError
+
+    register_connector_v2(
+        product="ghost", version="9.0", impl_id="ghost-rest", cls=_NoOperationsConnector
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        response = client.get(
+            "/ui/operations/search", params={"connector_id": "ghost-rest-9.0", "q": "x"}
+        )
+    assert response.status_code == 200
+    body = response.text
+    assert 'data-ops-error="connector_not_ingested"' in body
+    assert "data-import-hint" in body
+    assert 'href="/ui/connectors/registry"' in body
+    assert "meho connector ingest" not in body
+
+
+def test_operations_ui_search_shows_an_unconfirmed_import_as_waiting() -> None:
+    """An imported GET stored as ``safe`` waits until a person confirms it, and says so."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_ingested_op(
+        tenant_id=None,
+        op_id="GET:/items",
+        method="GET",
+        path="/items",
+        safety_level="safe",
+        confirmed=False,
+    )
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    with mock:
+        response = client.get(
+            "/ui/operations/search", params={"connector_id": "gh-rest-3", "q": "issue"}
+        )
+    body = response.text
+    assert "GET:/items" in body
+    assert "dangerous" in body
+    assert "approval" in body
+
+
+@pytest.mark.parametrize(
+    ("level", "variant", "title"),
+    [
+        ("safe", "badge-ghost", "Safe"),
+        ("caution", "badge-warning", "Caution"),
+        ("dangerous", "badge-error", "Dangerous"),
+        ("destructive", "badge-error", "Destructive"),
+        # A level MEHO does not know, or none, is never shown as safe.
+        ("SAFE", "badge-error", "Unknown level"),
+        ("made-up", "badge-error", "Unknown level"),
+        ("", "badge-error", "Unknown level"),
+        (None, "badge-error", "Unknown level"),
+    ],
+)
+def test_risk_level_badge_is_quiet_only_for_safe(
+    level: str | None, variant: str, title: str
+) -> None:
+    from meho_backplane.ui.templating import get_templates
+
+    macros = get_templates().env.get_template("operations/_safety_badge.html").module
+    html = str(macros.safety_badge(level))
+    assert variant in html
+    assert f'title="{title}' in html
+    assert f">{level or 'unknown'}<" in html
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["operations/_results.html", "operations/_drawer.html", "connectors/_ops_matrix.html"],
+)
+def test_operation_lists_use_the_one_risk_level_badge(template: str) -> None:
+    from meho_backplane.ui.templating import get_templates
+
+    env = get_templates().env
+    source, _, _ = env.loader.get_source(env, template)
+    assert "safety_badge(" in source
+    assert "Safe — read" not in source
 
 
 # ---------------------------------------------------------------------------

@@ -75,6 +75,7 @@ from meho_backplane.operations.meta_tools import (
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import VENDOR_TEXT_RULE
+from tests._import_hint import assert_console_only_import_hint
 
 # ---------------------------------------------------------------------------
 # Settings + isolation fixtures
@@ -321,8 +322,8 @@ async def test_list_operation_groups_registered_not_ingested_raises_typed() -> N
     """#1482: a v2-registered, 0-row connector raises ConnectorNotIngestedError.
 
     Distinct from UnknownConnectorError: the connector exists (its class is
-    registered) but has nothing to dispatch yet. The error carries the
-    ``meho connector ingest …`` next_step hint so the caller self-corrects.
+    registered) but has nothing to dispatch yet. The error says that a
+    person imports the operations in the web console.
     """
     _register_ghost_class()
     operator = _make_operator()
@@ -333,11 +334,8 @@ async def test_list_operation_groups_registered_not_ingested_raises_typed() -> N
     exc = excinfo.value
     assert exc.connector_id == "ghost-rest-9.0"
     assert "registered but not yet ingested" in str(exc)
-    # The hint points at the ingest verb (manual-mode for an off-catalog
-    # connector). Catalog-driven hints are exercised by the listing tests;
-    # here we assert the meta-tool surfaces *a* runnable ingest verb.
-    assert exc.next_step is not None
-    assert "ingest" in exc.next_step["verb"]
+    # Catalog-driven hints are exercised by the listing tests.
+    assert_console_only_import_hint(exc.next_step, str(exc))
     data = exc.as_error_data()
     assert data["reason"] == "connector_not_ingested"
     assert data["connector_id"] == "ghost-rest-9.0"

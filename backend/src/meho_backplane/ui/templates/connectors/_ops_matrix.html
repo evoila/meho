@@ -25,6 +25,7 @@
 -#}
 
 {% from "_components.html" import badge %}
+{% from "operations/_safety_badge.html" import safety_badge %}
 <article
   id="ops-matrix-card"
   class="card bg-base-100 border-base-300 border shadow-sm"
@@ -60,29 +61,14 @@
                   <ul class="divide-y divide-base-300" role="list">
                     {% for op in group.operations %}
                       <li class="flex items-start gap-2 py-1.5">
-                        <span class="font-mono shrink-0">{{ op.op_id }}</span>
-                        {% if op.summary %}
-                          <span class="text-muted truncate">{{ op.summary }}</span>
-                        {% endif %}
-                        <span class="ml-auto flex items-center gap-1 shrink-0">
-                          {#- ``safety_level`` is the closed enum the DB-layer
-                              CHECK constraint pins: ``safe`` / ``caution`` /
-                              ``dangerous`` (see ``EndpointDescriptor`` model
-                              docstring). The badge palette colours by level
-                              so an operator scanning the matrix sees the
-                              policy gate visually before reading the label.
-                          -#}
-                          {%- set safety = op.safety_level -%}
-                          {% if safety == "dangerous" %}
-                            <span
-                              class="badge badge-error badge-xs"
-                              title="Dangerous — irreversible or high-impact"
-                            >{{ safety }}</span>
-                          {% elif safety == "caution" %}
-                            {{ badge(safety, variant="warning", size="xs", title="Caution — state-changing") }}
-                          {% else %}
-                            {{ badge(safety, variant="quiet", size="xs", title="Safe — read or non-impacting") }}
+                        <div class="min-w-0 flex-1">
+                          <p class="font-mono wrap-anywhere">{{ op.op_id }}</p>
+                          {% if op.summary %}
+                            <p class="text-muted truncate">{{ op.summary }}</p>
                           {% endif %}
+                        </div>
+                        <span class="ml-auto flex items-center gap-1 shrink-0">
+                          {{ safety_badge(op.safety_level, size="xs") }}
                           {% if op.requires_approval %}
                             {{ badge("approval", variant="outline", size="xs", title="Requires approval") }}
                           {% endif %}

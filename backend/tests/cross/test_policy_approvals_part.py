@@ -445,6 +445,8 @@ def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
     roles page shows who approves (``may_approve``); they decide no call.
     The plan of a policy file asks the model which standing grants start to
     cover calls (``loosening``); it decides no call either.
+    The lists of operations show the level of an imported operation
+    (``shown_level``); the decision of a call does not read what they show.
     """
     users = sorted(
         str(path.relative_to(_SRC))
@@ -461,6 +463,7 @@ def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
         "operations/deciding_person.py",
         "operations/run_approvals.py",
         "operations/service_grants.py",
+        "operations/shown_level.py",
         "policy/loosening.py",
         "ui/routes/policy/page.py",
         "ui/routes/roles.py",

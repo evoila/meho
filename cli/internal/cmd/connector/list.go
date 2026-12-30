@@ -88,8 +88,8 @@ type listEntry struct {
 
 // nextStep mirrors the backend NextStep Pydantic model (same module):
 // the self-describing hint shipped on `state="registered"` rows —
-// the `meho connector ingest ...` verb that closes the workflow plus
-// the rationale for why that verb applies. The listEntry field is
+// `verb` says what a person does in the web console to import the
+// operations, and `rationale` says why. The listEntry field is
 // pointer-typed because the backend ships JSON `null` on every
 // `state="ingested"` row (nothing left for the operator to do), and
 // `null` must decode to nil — same null-vs-absent discipline as

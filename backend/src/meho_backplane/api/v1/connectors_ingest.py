@@ -308,6 +308,7 @@ from meho_backplane.operations.ingest.import_guard import (
     refuse_tenant_import_of_builtin_connector,
 )
 from meho_backplane.operations.ingest.list_connectors import (
+    how_to_import,
     next_step_for_registered_connector,
 )
 from meho_backplane.operations.ingest.person_only import CONNECTOR_SETUP_PERSON_ONLY
@@ -1530,12 +1531,10 @@ def _not_ingested_404_if_registered(connector_id: str) -> HTTPException | None:
     next_step = next_step_for_registered_connector(
         product=product, version=version, impl_id=impl_id
     )
-    verb = next_step.verb if next_step is not None else "meho connector ingest …"
     return connector_not_ingested_404(
         ConnectorNotIngestedError(
             f"connector {connector_id!r} is registered but not yet ingested "
-            f"(no operations to review). Run `{verb}` to populate its "
-            f"operations, then retry.",
+            f"(no operations to review). {how_to_import(next_step)} Then try again.",
             connector_id=connector_id,
             next_step=next_step.model_dump(mode="json") if next_step is not None else None,
         )

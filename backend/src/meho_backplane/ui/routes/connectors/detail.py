@@ -95,6 +95,7 @@ from meho_backplane.operations._lookup import (
     group_visible_for_tenant_clause,
 )
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
+from meho_backplane.operations.shown_level import shown_policy
 from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT, never_answered_ids
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
@@ -291,12 +292,13 @@ async def _load_ops_matrix(
     for descriptor in descriptors:
         if descriptor.group_id is None:
             continue
+        policy = shown_policy(descriptor, policies[OpKey.of(descriptor)])
         by_group.setdefault(descriptor.group_id, []).append(
             _OpsMatrixOp(
                 op_id=descriptor.op_id,
                 summary=descriptor.summary,
-                safety_level=policies[OpKey.of(descriptor)].safety_level,
-                requires_approval=policies[OpKey.of(descriptor)].requires_approval,
+                safety_level=policy.safety_level,
+                requires_approval=policy.requires_approval,
             ),
         )
 

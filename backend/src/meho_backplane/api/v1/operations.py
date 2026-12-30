@@ -235,9 +235,9 @@ async def get_groups(
     that a mis-shaped id looked identical to an empty connector. A
     *registered-but-not-ingested* connector (v2-registered class, zero
     DB rows) is also a ``404`` but with a structured ``detail``
-    carrying ``reason="connector_not_ingested"`` and the ``meho
-    connector ingest …`` ``next_step`` hint, distinct from the
-    unknown-connector ``404`` (#1482). A *known* connector with zero
+    carrying ``reason="connector_not_ingested"`` and a ``next_step``
+    that says how a person imports the operations in the web console,
+    distinct from the unknown-connector ``404`` (#1482). A *known* connector with zero
     enabled groups still returns ``{"groups": [], "next_cursor": null}``
     (that empty is operationally meaningful).
 

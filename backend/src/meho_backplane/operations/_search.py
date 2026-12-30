@@ -73,6 +73,7 @@ from meho_backplane.operations.capability_labels import (
     stored_capability_labels,
 )
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
+from meho_backplane.operations.shown_level import shown_policy
 from meho_backplane.operations.switch_params import visible_parameter_schema
 from meho_backplane.retrieval.embedding import get_embedding_service, query_text
 from meho_backplane.retrieval.retriever import CANDIDATE_LIMIT, RRF_K
@@ -668,7 +669,8 @@ async def _hydrate_hits(
     """Bulk-fetch full descriptor rows + group_key for the fused top-N entries.
 
     Each hit shows the risk level and approval that apply to *tenant_id*,
-    with the operator overrides (#4711) — the same values a call uses —
+    with the operator overrides (#4711) and, for an imported operation, the
+    level its facts give (:func:`~meho_backplane.operations.shown_level.shown_policy`),
     the category and labels of the classification, and the call hints
     (``required_params``, ``target_required``, #4331).
     """
@@ -698,7 +700,7 @@ async def _hydrate_hits(
             # rather than fail; the caller's hit list shortens by one.
             continue
         descriptor, group_key = pair
-        policy = policies[OpKey.of(descriptor)]
+        policy = shown_policy(descriptor, policies[OpKey.of(descriptor)])
         hits.append(
             OperationSearchHit(
                 op_id=descriptor.op_id,

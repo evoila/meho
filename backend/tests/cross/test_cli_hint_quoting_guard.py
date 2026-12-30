@@ -107,9 +107,6 @@ _ALLOWED_MEHO_COMMAND_SITES: dict[tuple[str, str], str] = {
     ("operations/requester_run_text.py", "approved_step"): (
         "interpolates server-minted approval UUID"
     ),
-    ("operations/ingest/list_connectors.py", "_next_step_for_registered"): (
-        "interpolates built-in catalog/registry product and version"
-    ),
     ("ui/routes/audit/stored_session.py", "stored_session_context"): (
         "interpolates stored session id for UI drawer copy box"
     ),

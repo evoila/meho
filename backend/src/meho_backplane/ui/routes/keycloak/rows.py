@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["ListRead", "read_rows"]
+__all__ = ["ListRead", "read_rows", "realm_role_names"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,3 +68,26 @@ def read_rows(envelope: Mapping[str, Any]) -> ListRead:
     if not isinstance(result, Mapping) or not isinstance(rows := result.get("rows"), list):
         return ListRead()
     return _of_mappings(rows, len(rows) if complete else None)
+
+
+def realm_role_names(mappings: Mapping[str, Any] | None) -> tuple[list[str], str | None]:
+    """The names of a user's realm roles, and why they are not known (else ``None``).
+
+    One bad row makes the whole list unknown: a person who grants a role must
+    not see a part of the roles as if it were all of them.
+    """
+    if mappings is None:
+        return [], "the answer has no list of roles"
+    if "realmMappings" not in mappings:
+        # Keycloak leaves the key out for a user without a realm role.
+        return [], None
+    rows = mappings["realmMappings"]
+    if not isinstance(rows, list):
+        return [], "the answer has no list of roles"
+    names: list[str] = []
+    for row in rows:
+        name = row.get("name") if isinstance(row, Mapping) else None
+        if not isinstance(name, str) or not name.strip():
+            return [], "the answer has a malformed role entry"
+        names.append(name)
+    return names, None

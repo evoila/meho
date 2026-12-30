@@ -22,7 +22,6 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.routes.settings_general import GENERAL_PATH, build_date
 from tests.test_ui_principal_blocks import (  # noqa: F401 -- the fixture applies by import
     _OP_A,
-    _TENANT_A,
     _blocks_bff_env,
     _build_app,
     _signed_in,

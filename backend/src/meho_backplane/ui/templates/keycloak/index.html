@@ -150,7 +150,7 @@
                         hx-get="/ui/keycloak/clients/{{ client.get('id') | urlencode }}?target={{ active_target | urlencode }}"
                         hx-target="#keycloak-drawer-container"
                         hx-swap="innerHTML"
-                        aria-label="Show client {{ client.get("clientId") | display_value }}"
+                        aria-label="Show client {{ client.get('clientId') | display_value }}"
                         data-client-detail-link
                       >Details</button>
                     {% endif %}

@@ -196,7 +196,11 @@ def test_a_client_answer_of_another_shape_is_no_client(
     [
         ({"role_mappings": {}}, True),
         ({"role_mappings": {"realmMappings": []}}, True),
-        ({"role_mappings": {"realmMappings": 7}}, False),
+        ({"role_mappings": {"clientMappings": {}}}, True),
+        *(
+            ({"role_mappings": {"realmMappings": wrong}}, False)
+            for wrong in (None, False, 0, 7, "", "admin", {}, {"name": "ok"})
+        ),
         ({"role_mappings": None}, False),
         ({"summary": "many"}, False),
         (["x"], False),
@@ -214,6 +218,35 @@ def test_the_roles_window_says_none_only_when_it_knows(
     )
     assert ("Could not read current roles" in html) is not known
     assert ("data-keycloak-current-roles" in html) is known
+
+
+def _roles_window(monkeypatch: pytest.MonkeyPatch, rows: object) -> str:
+    _seed_realm()
+    answer = _ok("keycloak.role_mapping.get", {"role_mappings": {"realmMappings": rows}})
+    _patch_call_operation(monkeypatch, {"keycloak.role_mapping.get": answer})
+    return _get(
+        f"/ui/keycloak/users/{_ID}/roles/assign?target={_TARGET_NAME}", TenantRole.TENANT_ADMIN
+    )
+
+
+def test_the_roles_window_names_every_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    html = _roles_window(monkeypatch, [{"name": "role-one"}, {"name": "role-two"}])
+    assert "role-one" in html and "role-two" in html
+    assert "Could not read current roles" not in html
+
+
+@pytest.mark.parametrize(
+    "bad", ["bad", None, 7, [], {}, {"name": None}, {"name": 7}, {"name": ""}, {"name": "  "}]
+)
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_one_bad_role_row_makes_the_whole_list_unknown(
+    monkeypatch: pytest.MonkeyPatch, bad: object, bad_first: bool
+) -> None:
+    good = {"name": "role-one"}
+    html = _roles_window(monkeypatch, [bad, good] if bad_first else [good, bad])
+    assert "the answer has a malformed role entry" in html
+    assert "role-one" not in html
+    assert "data-keycloak-current-roles" not in html
 
 
 def test_an_empty_realm_says_so(monkeypatch: pytest.MonkeyPatch) -> None:

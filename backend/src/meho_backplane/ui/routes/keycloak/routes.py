@@ -128,7 +128,7 @@ from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
 )
-from meho_backplane.ui.routes.keycloak.rows import ListRead, read_rows
+from meho_backplane.ui.routes.keycloak.rows import ListRead, read_rows, realm_role_names
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["KEYCLOAK_CONNECTOR_ID", "KEYCLOAK_PRODUCT", "build_keycloak_router"]
@@ -999,15 +999,8 @@ async def _render_role_assign_modal(
             params={"id": user_uuid},
         )
         error = _dispatch_failed(env)
-        # Keycloak leaves ``realmMappings`` out for a user without a realm role.
-        mappings = _named_part(env, "role_mappings")
-        realm_mappings = None if mappings is None else mappings.get("realmMappings") or []
-        if error is None and not isinstance(realm_mappings, list):
-            error = "the answer has no list of roles"
-        elif isinstance(realm_mappings, list):
-            current_roles = [
-                str(r.get("name")) for r in realm_mappings if isinstance(r, dict) and r.get("name")
-            ]
+        if error is None:
+            current_roles, error = realm_role_names(_named_part(env, "role_mappings"))
 
     csrf_token = mint_csrf_token(str(session.session_id))
     context: dict[str, Any] = {

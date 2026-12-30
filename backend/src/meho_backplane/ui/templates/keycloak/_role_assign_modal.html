@@ -74,9 +74,9 @@
       </div>
     {% else %}
       <div class="mt-3" data-keycloak-current-roles>
-        <span class="text-xs text-subtle">Currently assigned realm roles:</span>
+        <span class="text-xs text-subtle">Currently assigned realm roles{% if current_roles %} ({{ current_roles | length }}){% endif %}:</span>
         {% if current_roles %}
-          <div class="mt-1 flex flex-wrap gap-1">
+          <div class="mt-1 flex max-h-40 flex-wrap gap-1 overflow-y-auto rounded-field border border-base-300 p-2" tabindex="0" role="region" aria-label="Currently assigned realm roles">
             {% for role in current_roles %}
               {{ badge(role, variant="quiet", class="font-mono") }}
             {% endfor %}

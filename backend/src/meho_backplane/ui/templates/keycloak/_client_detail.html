@@ -20,8 +20,8 @@
   canonical kill switch stays on ``/ui/agents/principals`` (#1831/#1866);
   this surface only links there.
 
-  The drawer open/close is Alpine-driven (``x-data``); dismiss on close or
-  Escape.
+  Close and Escape empty the container instead of hiding the drawer: the
+  page keeps a column for it as long as ``#keycloak-client`` is there.
 
   Context keys: ``client_uuid``, ``target``, ``client``, ``error``,
   ``is_tenant_admin`` (see ``keycloak/routes.py``).
@@ -35,12 +35,11 @@
   class="lg:w-96"
   data-keycloak-client-detail
   data-client-uuid="{{ client_uuid }}"
-  x-data="{ open: true }"
-  x-show="open"
-  @keydown.escape.window="open = false"
+  x-data
+  @keydown.escape.window="$root.parentElement?.replaceChildren()"
 >
   {% set actions %}
-    <button type="button" class="btn btn-sm" aria-label="Close client detail" @click="open = false">Close</button>
+    <button type="button" class="btn btn-sm" aria-label="Close client detail" @click="$root.parentElement?.replaceChildren()">Close</button>
   {% endset %}
   {% call drawer("keycloak-client", "Client detail", actions) %}
   <div class="space-y-4">

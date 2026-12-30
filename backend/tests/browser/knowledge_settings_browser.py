@@ -356,8 +356,20 @@ def test_keycloak_opens_a_client_beside_the_list_and_closes_it(
         assert box["x"] >= table["x"] + table["width"], "the drawer is not beside the list"
         assert box["x"] + box["width"] <= window["width"], "the drawer is cut off"
         expect(drawer).to_contain_text("oidc-usermodel-attribute-mapper")
-        page.keyboard.press("Escape")
-        expect(drawer).to_be_hidden()
+        full = page.locator("[data-keycloak-clients]").bounding_box()
+        assert full is not None
+        for close in (
+            lambda: page.keyboard.press("Escape"),
+            lambda: page.get_by_role("button", name="Close client detail").click(),
+        ):
+            close()
+            # Gone, not only hidden: the list gets the whole width back.
+            expect(drawer).to_have_count(0)
+            expect(page.locator("#keycloak-drawer-container")).to_be_empty()
+            wide = page.locator("[data-keycloak-clients] table").bounding_box()
+            assert wide is not None and wide["width"] >= full["width"] - 4, "a gap is left"
+            page.locator("[data-client-detail-link]").nth(2).click()
+            expect(drawer).to_be_visible()
         page.locator("nav.meho-views").get_by_role("link", name="Users").click()
         expect(page.locator("[data-keycloak-users]")).to_contain_text("(40 of 412)")
 

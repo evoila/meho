@@ -31,7 +31,7 @@ from urllib.parse import quote
 import pytest
 import respx
 from cryptography.fernet import Fernet
-from playwright.sync_api import Browser, expect, sync_playwright
+from playwright.sync_api import Browser, Page, expect, sync_playwright
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -1437,7 +1437,7 @@ def test_knowledge_windows_visual_hygiene(
 
             _open_at_viewport(console, "/ui/kb/upload", width, height)
             page.locator("#kb-file-input").set_input_files(
-                {"name": f"{'a-long-name-' * 12}.md", "mimeType": "text/markdown", "buffer": b"# A"}
+                {"name": f"{'alongname' * 25}.md", "mimeType": "text/markdown", "buffer": b"# A"}
             )
             expect(page.locator("#kb-single-upload-form")).to_be_visible()
             capture_snapshot(page, f"knowledge_upload_chosen_{theme}_{vp_name}")
@@ -1489,4 +1489,65 @@ def test_settings_windows_visual_hygiene(
             expect(page.locator("[data-vault-version-row]")).to_have_count(11)
             capture_snapshot(page, f"settings_vault_answers_{theme}_{vp_name}", full_page=True)
             assert_layout_clean(page, surface=f"vault answers ({theme}, {vp_name})")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_settings_rights_and_move_windows_visual_hygiene(
+    knowledge_settings_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """The windows that change rights or move a secret, with long names in each field."""
+    base_url, session_id = console_env
+    long_name = "operator-for-backup-and-storage-of-the-northern-region"
+    reference = f"vault:secret/teams/northern-region/{long_name}/database/production#password"
+
+    def assign_roles(page: Page) -> None:
+        page.get_by_role("button", name="Assign roles").first.click()
+        for number in range(4):
+            if number:
+                page.get_by_role("button", name="Add another role").click()
+            page.get_by_label("Realm role name to grant").nth(number).fill(f"{long_name}-{number}")
+
+    def add_mapper(page: Page) -> None:
+        page.locator("[data-client-detail-link]").nth(1).click()
+        page.get_by_role("button", name="Add protocol mapper").click()
+        page.get_by_label("Protocol mapper name").fill(long_name)
+        page.get_by_label("Protocol mapper type").fill("oidc-usermodel-attribute-mapper")
+        page.get_by_label("Advanced ProtocolMapperRepresentation JSON").fill(
+            '{"config": {"claim.name": "tenant_id", "user.attribute": "tenant_id"}}\n' * 6
+        )
+
+    def move_secret(page: Page) -> None:
+        page.get_by_role("button", name="Move secret").click()
+        page.get_by_label("Source reference").fill(reference)
+        page.get_by_label("Destination reference").fill(reference)
+        page.get_by_label("Reason", exact=True).fill("The old store closes. " * 9)
+
+    windows = (
+        ("assign_roles", "/ui/keycloak/users", assign_roles, "submit"),
+        ("add_mapper", "/ui/keycloak", add_mapper, "create"),
+        ("move_secret", "/ui/vault", move_secret, "vault-move"),
+    )
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            for surface, path, fill, action in windows:
+                _open_at_viewport(console, path, width, height)
+                fill(page)
+                dialog = page.locator("dialog[open]")
+                expect(dialog).to_be_visible()
+                page.wait_for_load_state("networkidle")
+                # A window higher than the page scrolls: look at both ends.
+                for end in ("top", "end"):
+                    dialog.locator(".modal-box").evaluate(
+                        "(e, end) => { e.scrollTop = end === 'top' ? 0 : e.scrollHeight }", end
+                    )
+                    capture_snapshot(page, f"settings_{surface}_{end}_{theme}_{vp_name}")
+                    assert_layout_clean(
+                        page, surface=f"{surface} {end} ({theme}, {vp_name})", root="dialog[open]"
+                    )
+                expect(dialog.locator(f"button[data-action='{action}']")).to_be_in_viewport(ratio=1)
         console.assert_clean()

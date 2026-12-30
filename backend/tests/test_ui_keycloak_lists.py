@@ -13,6 +13,7 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.ui.routes.keycloak.rows import ListRead, read_rows
 from tests.test_ui_keycloak import (  # noqa: F401 -- the fixtures apply by import
     _OP_OPERATOR,
+    _TARGET_NAME,
     _TENANT_A,
     _TENANT_B,
     _bff_env,
@@ -25,12 +26,18 @@ from tests.test_ui_keycloak import (  # noqa: F401 -- the fixtures apply by impo
     _seed_user_target_and_envs,
 )
 
+_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 _FAILED = {"status": "error", "error": "connector_error: 503", "result": None, "extras": {}}
 
 
-def _handle(op_id: str, total: int | None, rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _handle(op_id: str, total: object, rows: object) -> dict[str, Any]:
     envelope = _ok(op_id, {"summary": "many"})
     envelope["handle"] = {"handle_id": "h-1", "total_rows": total, "sample_rows": rows}
+    return envelope
+
+
+def _with_complete(envelope: dict[str, Any], complete: object) -> dict[str, Any]:
+    envelope["result"]["complete"] = complete
     return envelope
 
 
@@ -53,6 +60,29 @@ def _handle(op_id: str, total: int | None, rows: list[dict[str, Any]]) -> dict[s
         ({"status": "ok", "result": {"rows": ["x", {"id": 1}]}}, ListRead([{"id": 1}], None, True)),
         (_handle("x", 300, [{"id": 1}]), ListRead([{"id": 1}], 300, True)),
         (_handle("x", None, []), ListRead([], None, True)),
+        (_handle("x", 300, None), ListRead([], 300, True)),
+        # "complete" is a bool or it is no answer, for a short and for a long list.
+        *(
+            (_with_complete(answer, wrong), ListRead())
+            for wrong in (None, "false", "true", 0, 1)
+            for answer in (
+                {"status": "ok", "result": {"rows": [{"id": 1}]}},
+                _handle("x", 300, [{"id": 1}]),
+            )
+        ),
+        (_with_complete(_handle("x", 300, [{"id": 1}]), True), ListRead([{"id": 1}], 300, True)),
+        # The connector stopped early: 300 counts only what it read.
+        (_with_complete(_handle("x", 300, [{"id": 1}]), False), ListRead([{"id": 1}], None, True)),
+        (_with_complete(_handle("x", 1, [{"id": 1}]), False), ListRead([{"id": 1}], None, True)),
+        # A sample that is no list.
+        *((_handle("x", 300, wrong), ListRead()) for wrong in (7, 0, "", "rows", {}, {"id": 1})),
+        (_handle("x", 2, ["x", {"id": 1}]), ListRead([{"id": 1}], None, True)),
+        # A total that cannot be one.
+        *(
+            (_handle("x", wrong, [{"id": 1}]), ListRead([{"id": 1}], None, True))
+            for wrong in (-1, 0, True, "300", 1.0)
+        ),
+        (_handle("x", -1, []), ListRead([], None, True)),
     ],
 )
 def test_the_rows_of_an_answer(envelope: dict[str, Any], expected: ListRead) -> None:
@@ -113,6 +143,77 @@ def test_a_long_user_list_without_a_sample_is_not_empty(monkeypatch: pytest.Monk
     html = _get("/ui/keycloak/users")
     assert "(0 of 90)" in html
     assert "No users in this realm" not in html
+
+
+@pytest.mark.parametrize("complete", [None, "false"])
+def test_a_client_list_that_does_not_say_if_it_is_whole_is_not_known(
+    monkeypatch: pytest.MonkeyPatch, complete: object
+) -> None:
+    _seed_realm()
+    envelopes = _index_envelopes()
+    envelopes["keycloak.client.list"] = _with_complete(
+        _ok("keycloak.client.list", {"rows": []}), complete
+    )
+    _patch_call_operation(monkeypatch, envelopes)
+    html = _get("/ui/keycloak")
+    assert "could not read the clients" in html
+    assert "No clients in this realm" not in html
+
+
+@pytest.mark.parametrize("result", [None, [], "text", 7, {}, {"realm": None}, {"realm": ["x"]}])
+def test_a_realm_answer_of_another_shape_is_not_known(
+    monkeypatch: pytest.MonkeyPatch, result: object
+) -> None:
+    _seed_realm()
+    envelopes = _index_envelopes()
+    envelopes["keycloak.realm.get"]["result"] = result
+    _patch_call_operation(monkeypatch, envelopes)
+    assert "MEHO could not read the realm settings." in _get("/ui/keycloak")
+
+
+def test_a_failed_realm_read_shows_nothing_of_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_realm()
+    envelopes = _index_envelopes()
+    envelopes["keycloak.realm.get"] = {**_FAILED, "result": {"realm": {"realm": "stale-realm"}}}
+    _patch_call_operation(monkeypatch, envelopes)
+    html = _get("/ui/keycloak")
+    assert "MEHO could not read the realm settings." in html
+    assert "stale-realm" not in html
+
+
+@pytest.mark.parametrize("result", [None, ["x"], {"client": ["x"]}])
+def test_a_client_answer_of_another_shape_is_no_client(
+    monkeypatch: pytest.MonkeyPatch, result: object
+) -> None:
+    _seed_realm()
+    envelope = _ok("keycloak.client.get", {}) | {"result": result}
+    _patch_call_operation(monkeypatch, {"keycloak.client.get": envelope})
+    assert "Client not found." in _get(f"/ui/keycloak/clients/{_ID}?target={_TARGET_NAME}")
+
+
+@pytest.mark.parametrize(
+    ("result", "known"),
+    [
+        ({"role_mappings": {}}, True),
+        ({"role_mappings": {"realmMappings": []}}, True),
+        ({"role_mappings": {"realmMappings": 7}}, False),
+        ({"role_mappings": None}, False),
+        ({"summary": "many"}, False),
+        (["x"], False),
+        (None, False),
+    ],
+)
+def test_the_roles_window_says_none_only_when_it_knows(
+    monkeypatch: pytest.MonkeyPatch, result: object, known: bool
+) -> None:
+    _seed_realm()
+    envelope = _ok("keycloak.role_mapping.get", {}) | {"result": result}
+    _patch_call_operation(monkeypatch, {"keycloak.role_mapping.get": envelope})
+    html = _get(
+        f"/ui/keycloak/users/{_ID}/roles/assign?target={_TARGET_NAME}", TenantRole.TENANT_ADMIN
+    )
+    assert ("Could not read current roles" in html) is not known
+    assert ("data-keycloak-current-roles" in html) is known
 
 
 def test_an_empty_realm_says_so(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -34,21 +34,37 @@ class ListRead:
 
 
 def _whole_number(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    """*value* when it can be a count of rows, else ``None``."""
+    return value if type(value) is int and value >= 0 else None
+
+
+def _of_mappings(rows: list[Any], total: int | None) -> ListRead:
+    """*rows* without the ones of an unknown shape. *total*: how many there are, if known."""
+    kept = [dict(row) for row in rows if isinstance(row, Mapping)]
+    # A left-out row, or a total below what is here: the total is not known.
+    if len(kept) != len(rows) or (total is not None and total < len(rows)):
+        total = None
+    return ListRead(kept, total, known=True)
 
 
 def read_rows(envelope: Mapping[str, Any]) -> ListRead:
     """The rows of an answer of ``call_operation`` with a list in ``rows``."""
     if envelope.get("status") != "ok":
         return ListRead()
+    result = envelope.get("result")
+    # ``complete`` is false when the connector stopped before the last page. Then
+    # a total counts only what was read. Anything but a bool is not an answer.
+    complete = result.get("complete", True) if isinstance(result, Mapping) else True
+    if type(complete) is not bool:
+        return ListRead()
     handle = envelope.get("handle")
     if isinstance(handle, Mapping):
-        sample = [dict(row) for row in handle.get("sample_rows") or [] if isinstance(row, Mapping)]
-        return ListRead(sample, _whole_number(handle.get("total_rows")), known=True)
-    result = envelope.get("result")
+        sample = handle.get("sample_rows")
+        if sample is None:
+            sample = []
+        if not isinstance(sample, list):
+            return ListRead()
+        return _of_mappings(sample, _whole_number(handle.get("total_rows")) if complete else None)
     if not isinstance(result, Mapping) or not isinstance(rows := result.get("rows"), list):
         return ListRead()
-    kept = [dict(row) for row in rows if isinstance(row, Mapping)]
-    # ``complete`` is false when the connector stopped before the last page.
-    whole = result.get("complete") is not False and len(kept) == len(rows)
-    return ListRead(kept, len(kept) if whole else None, known=True)
+    return _of_mappings(rows, len(rows) if complete else None)

@@ -29,7 +29,7 @@
 {% if error == "no_vault_connector" %}
   {{ vault_envelope_error("no_vault_connector", none) }}
 {% else %}
-<div class="grid gap-4 lg:grid-cols-3" data-vault-status>
+<div class="grid items-start gap-4 lg:grid-cols-3" data-vault-status>
 
   {#- ---- Seal status card (vault.sys.seal_status) ---------------------- -#}
   <div class="rounded-box border border-base-300 bg-base-100 p-4" data-vault-status-card="seal">

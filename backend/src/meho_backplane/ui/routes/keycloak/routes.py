@@ -105,6 +105,7 @@ documents). The router is registered ahead of the stubs aggregate in
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any, Final
 
 import structlog
@@ -239,6 +240,15 @@ def _dispatch_failed(envelope: dict[str, Any]) -> str | None:
     if envelope.get("status") == "ok":
         return None
     return envelope.get("error") or envelope.get("status") or "dispatch_failed"
+
+
+def _named_part(envelope: dict[str, Any], name: str) -> dict[str, Any] | None:
+    """The object *name* in the result of a clean ``ok`` answer, else ``None``."""
+    result = envelope.get("result")
+    if envelope.get("status") != "ok" or not isinstance(result, Mapping):
+        return None
+    part = result.get(name)
+    return dict(part) if isinstance(part, Mapping) else None
 
 
 async def _dispatch_read(
@@ -658,7 +668,7 @@ async def _render_index(
         )
         # The connector guarantees secrets are scrubbed inside ``result``;
         # we read the named projections, never the raw envelope.
-        context["realm"] = (realm_env.get("result") or {}).get("realm")
+        context["realm"] = _named_part(realm_env, "realm")
         context["clients"] = read_rows(clients_env)
         context["client_scopes"] = read_rows(scopes_env)
 
@@ -697,7 +707,7 @@ async def _render_client_detail(
         params={"id": client_uuid},
     )
     error = _dispatch_failed(envelope)
-    client = (envelope.get("result") or {}).get("client") if error is None else None
+    client = _named_part(envelope, "client")
 
     context: dict[str, Any] = {
         "client_uuid": client_uuid,
@@ -989,9 +999,12 @@ async def _render_role_assign_modal(
             params={"id": user_uuid},
         )
         error = _dispatch_failed(env)
-        if error is None:
-            mappings = (env.get("result") or {}).get("role_mappings") or {}
-            realm_mappings = mappings.get("realmMappings") or []
+        # Keycloak leaves ``realmMappings`` out for a user without a realm role.
+        mappings = _named_part(env, "role_mappings")
+        realm_mappings = None if mappings is None else mappings.get("realmMappings") or []
+        if error is None and not isinstance(realm_mappings, list):
+            error = "the answer has no list of roles"
+        elif isinstance(realm_mappings, list):
             current_roles = [
                 str(r.get("name")) for r in realm_mappings if isinstance(r, dict) and r.get("name")
             ]

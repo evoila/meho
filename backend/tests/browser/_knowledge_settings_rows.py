@@ -259,6 +259,17 @@ _ANSWERS: dict[str, dict[str, Any]] = {
         {"summary": "many users"},
         handle={"handle_id": "h", "total_rows": 412, "sample_rows": [_user(n) for n in range(40)]},
     ),
+    "keycloak.role_mapping.get": _ok(
+        {
+            "role_mappings": {
+                "realmMappings": [
+                    {"name": f"{word}-of-the-northern-region-{n}"}
+                    for n in range(9)
+                    for word in ("viewer", "operator-for-backup-and-storage")
+                ]
+            }
+        }
+    ),
     "vault.kv.list": _ok(
         {"keys": ["backup/", "network/"] + [f"system-{n}-service-login" for n in range(14)]}
     ),
@@ -320,9 +331,13 @@ def fake_operations(
     async def connector(_operator: object) -> str:
         return "vault-1.x"
 
+    async def secret_connector(_operator: object) -> str:
+        return "secret-broker-1.x"
+
     pages = "meho_backplane.ui.routes"
     for module in ("vault.routes", "vault.status", "vault.writes", "keycloak.routes"):
         monkeypatch.setattr(f"{pages}.{module}.call_operation", answer)
     for module in ("vault.routes", "vault.status", "vault.writes"):
         monkeypatch.setattr(f"{pages}.{module}._vault_connector_id", connector)
+    monkeypatch.setattr(f"{pages}.vault.writes._secret_broker_connector_id", secret_connector)
     return asked

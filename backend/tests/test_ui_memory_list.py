@@ -360,6 +360,8 @@ def test_list_full_page_renders_with_empty_inventory() -> None:
     assert "<title>Memory" in body
     assert 'id="memory-cards"' in body
     assert "No memories match the current scope" in body
+    # Nothing to select, so no toolbar that acts on a selection.
+    assert "memory-bulk-form" not in body
     # Scope tabs are rendered for every scope plus All.
     for label in ("User", "Tenant", "Target", "All visible"):
         assert label in body

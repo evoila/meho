@@ -61,8 +61,10 @@
   {#
     The form lives outside the cards <ul> so the cards can keep their
     semantic <li> shape. Checkboxes inside the cards use the ``form=``
-    attribute to participate in this form.
+    attribute to participate in this form. Without a card there is
+    nothing to select, so the toolbar is left out.
   #}
+  {% if entries or expired_entries %}
   <form
     id="memory-bulk-form"
     class="card bg-base-100 border-base-300 border shadow-sm"
@@ -72,7 +74,7 @@
     hx-include="this"
     aria-label="Bulk actions on selected memories"
   >
-    <div class="card-body p-3 flex flex-wrap items-center gap-3">
+    <div class="card-body p-3 flex flex-row flex-wrap items-center justify-between gap-3">
       <input type="hidden" name="scope" value="{{ active_scope }}" />
       {% if active_tag %}
         <input type="hidden" name="tag" value="{{ active_tag }}" />
@@ -114,6 +116,7 @@
       </div>
     </div>
   </form>
+  {% endif %}
 
   {# ----------- Active cards ----------- #}
   {% if not entries %}

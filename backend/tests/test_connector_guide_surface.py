@@ -51,6 +51,7 @@ from meho_backplane.operations.meta_tools import UnknownConnectorError, list_ope
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
 from tests._capability_label_helpers import embedding_service
+from tests._robot_vswitch_fixtures import ingest_shipped_spec, make_embedding_service
 from tests.connector_guide_helpers import (
     guide,
     operator,
@@ -574,6 +575,7 @@ def test_a_failed_read_of_the_guides_is_tried_again(monkeypatch: pytest.MonkeyPa
 @pytest.mark.asyncio
 async def test_shipped_guides_fit_whole_and_name_real_operations() -> None:
     await run_typed_op_registrars(embedding_service=embedding_service())
+    await ingest_shipped_spec(make_embedding_service())
     async with get_sessionmaker()() as session:
         op_ids = set((await session.execute(select(EndpointDescriptor.op_id))).scalars())
     guides = surface.shipped_guides()
@@ -630,6 +632,31 @@ async def test_the_vault_guide_stays_hidden_from_a_caller_without_vault() -> Non
     ):
         await _read("vault-1.x")
     assert refused.value.data == {"reason": "connector_not_allowed"}
+
+
+@pytest.mark.asyncio
+async def test_observability_and_host_guides_fit_each_tenants_own_targets() -> None:
+    """The guide is there with no version, and another tenant changes nothing."""
+    expected = {
+        "linux-ssh-1.x": ("linux", "24.04", "linux.service.repair"),
+        "loki-api-3.x": ("loki", "3.5.7", "loki.logs.find-lines"),
+        "prometheus-api-2.x": ("prometheus", "3.1.0", "prometheus.alert.find-cause"),
+        "rke2-ssh-1.x": ("rke2", "v1.34.2+rke2r1", "rke2.node.safe-change"),
+        "tempo-api-2.x": ("tempo", "2.6.1", "tempo.trace.find-slow-request"),
+    }
+    await run_typed_op_registrars(embedding_service=embedding_service())
+    for connector_id, (product, version, guide_id) in expected.items():
+        assert await _ids(connector_id) == [guide_id]
+        await seed_target(_TENANT_A, None, product=product)
+        await seed_target(_TENANT_B, version, product=product)
+        for tenant_id in (_TENANT_A, _TENANT_B):
+            assert await _ids(connector_id, tenant_id) == [guide_id]
+        with (
+            connector_limit(frozenset({"k8s-1.x"})),
+            pytest.raises(McpInvalidParamsError) as refused,
+        ):
+            await _read(connector_id)
+        assert refused.value.data == {"reason": "connector_not_allowed"}
 
 
 def test_the_kubernetes_guide_names_real_status_fields() -> None:

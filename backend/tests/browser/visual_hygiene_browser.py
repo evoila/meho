@@ -88,6 +88,14 @@ from tests.browser._layout_audit import (
     audit_page_layout,
     capture_snapshot,
 )
+from tests.browser._operation_rows import (
+    TARGET,
+    WITH_OPERATIONS,
+    WITHOUT_OPERATIONS,
+    groups_and_target,
+    operations,
+    register_connectors,
+)
 
 _TENANT = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _THEMES = ("dark", "light")
@@ -1550,4 +1558,76 @@ def test_settings_rights_and_move_windows_visual_hygiene(
                         page, surface=f"{surface} {end} ({theme}, {vp_name})", root="dialog[open]"
                     )
                 expect(dialog.locator(f"button[data-action='{action}']")).to_be_in_viewport(ratio=1)
+        console.assert_clean()
+
+
+@pytest.fixture
+def operation_rows(console_env: tuple[str, uuid.UUID]) -> None:
+    """Imported operations at each risk level, and a connector with no operations."""
+    del console_env
+    register_connectors()
+
+    async def seed() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            first = groups_and_target(_TENANT)
+            session.add_all(first)
+            await session.flush()
+            session.add_all(operations(first))
+
+    asyncio.run(seed())
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_operation_lists_visual_hygiene(
+    operation_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """Search hits, the import hint and the target's operations, with long ids and all levels."""
+    base_url, session_id = console_env
+    levels = {"safe", "caution", "dangerous", "destructive"}
+
+    def check_badges(page: Page, scope: str) -> None:
+        badges = page.locator(f"{scope} .badge[title]:visible")
+        assert levels <= set(badges.all_inner_texts())
+        cut = badges.evaluate_all(
+            """els => els.filter(e => {
+              const row = e.closest("li"), b = e.getBoundingClientRect();
+              return row && b.right > row.getBoundingClientRect().right;
+            }).length"""
+        )
+        assert cut == 0
+        for level in ("dangerous", "destructive"):
+            shown = page.locator(f"{scope} .badge", has_text=level).first
+            expect(shown).to_have_class(re.compile("badge-error"))
+
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            for surface, connector_id in (
+                ("search_hits", WITH_OPERATIONS),
+                ("import_hint", WITHOUT_OPERATIONS),
+            ):
+                _open_at_viewport(console, "/ui/operations", width, height)
+                page.evaluate(
+                    """id => htmx.ajax(
+                      "GET", "/ui/operations/search?q=items&connector_id=" + id,
+                      {target: "#operations-results", swap: "innerHTML"})""",
+                    connector_id,
+                )
+                if surface == "search_hits":
+                    expect(page.locator("#operations-results li").first).to_be_visible()
+                    check_badges(page, "#operations-results")
+                else:
+                    expect(page.locator("[data-import-hint]")).to_be_visible()
+                capture_snapshot(page, f"operations_{surface}_{theme}_{vp_name}")
+                assert_layout_clean(page, surface=f"{surface} ({theme}, {vp_name})")
+            _open_at_viewport(console, f"/ui/connectors/target/{TARGET}", width, height)
+            matrix = page.locator("#ops-matrix-card")
+            matrix.locator("details").evaluate_all("els => els.forEach(e => { e.open = true })")
+            matrix.evaluate("e => e.scrollIntoView()")
+            check_badges(page, "#ops-matrix-card")
+            capture_snapshot(page, f"operations_target_list_{theme}_{vp_name}")
+            assert_layout_clean(page, surface=f"target operations ({theme}, {vp_name})")
         console.assert_clean()

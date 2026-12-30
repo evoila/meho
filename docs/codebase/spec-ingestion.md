@@ -3102,9 +3102,9 @@ branches on the catalog entry's declarative
 * **Catalog hit, `catalog_ingest="spec-only"`** — the person fills in the
   catalog's own product, version and impl id, and the `https://` address of
   the API file. The rationale says that the catalog has no file MEHO can
-  download (an HTML portal, or an address on the appliance). In this
-  repository the meho-automation add-on row (`mehoauto/0.1.0`) is such a
-  row. Rows that a connector package brings can be one too.
+  download (an HTML portal, or an address on the appliance). The catalog
+  row of an add-on, or one that a connector package brings, can be such a
+  row.
 * **Catalog miss** — the same fields, with the product, version and impl id
   the connector class is **registered** under. The import checks what the
   person fills in against that class
@@ -3116,10 +3116,9 @@ branches on the catalog entry's declarative
   identity at the ingest boundary" below.
 
 The **catalog lookup** uses the **registry's** `(product, version)`.
-That equals the parser-derived product for every connector, so
-`--catalog <product>/<version>` resolves cleanly and the operator's
-ingest matches the registered class and dispatches without any
-reconciliation.
+That equals the parser-derived product for every connector, so the
+catalog entry the person picks matches the registered class, and MEHO can
+run the imported operations with no further step.
 
 #### Product identity at the ingest boundary
 

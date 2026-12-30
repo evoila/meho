@@ -24,21 +24,7 @@
 -#}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
-
-{%- macro safety_badge(safety) -%}
-  {#- ``safety_level`` is the closed enum the DB CHECK constraint pins
-      (``safe`` / ``caution`` / ``dangerous``); the palette colours by
-      level so an operator scanning results sees the policy gate visually
-      before reading the label -- same palette as the connectors ops
-      matrix. -#}
-  {% if safety == "dangerous" %}
-    {{ badge(safety, variant="error", size="xs", title="Dangerous — irreversible or high-impact") }}
-  {% elif safety == "caution" %}
-    {{ badge(safety, variant="warning", size="xs", title="Caution — state-changing") }}
-  {% else %}
-    {{ badge(safety, variant="quiet", size="xs", title="Safe — read or non-impacting") }}
-  {% endif %}
-{%- endmacro -%}
+{% from "operations/_safety_badge.html" import safety_badge %}
 
 {% if not connector_id %}
   <div class="rounded-box border border-base-300 bg-base-100 px-4 py-8 text-center text-sm text-subtle">
@@ -56,8 +42,8 @@
     </div>
   </div>
 {% elif error == "connector_not_ingested" %}
-  <div role="alert" class="alert alert-info" data-ops-error="connector_not_ingested">
-    <div>
+  <div role="alert" class="alert alert-info alert-soft border border-info/40 text-base-content" data-ops-error="connector_not_ingested">
+    <div class="min-w-0 wrap-anywhere">
       <h3 class="text-sm font-semibold">Connector not ingested yet</h3>
       <p class="text-xs">
         <code>{{ connector_id }}</code> is registered but has no operations
@@ -114,9 +100,9 @@
             {% for hit in hits %}
               <li class="flex items-start gap-2 px-3 py-2.5" data-op-id="{{ hit.op_id }}">
                 <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <span class="font-mono text-sm">{{ hit.op_id }}</span>
-                    {{ safety_badge(hit.safety_level) }}
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span class="min-w-0 font-mono text-sm wrap-anywhere">{{ hit.op_id }}</span>
+                    {{ safety_badge(hit.safety_level, size="xs") }}
                     {% if hit.requires_approval %}
                       {{ badge("approval", variant="outline", size="xs", title="Requires approval") }}
                     {% endif %}

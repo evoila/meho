@@ -527,6 +527,45 @@ def test_operations_ui_search_shows_an_unconfirmed_import_as_waiting() -> None:
     assert "approval" in body
 
 
+@pytest.mark.parametrize(
+    ("level", "variant", "title"),
+    [
+        ("safe", "badge-ghost", "Safe"),
+        ("caution", "badge-warning", "Caution"),
+        ("dangerous", "badge-error", "Dangerous"),
+        ("destructive", "badge-error", "Destructive"),
+        # A level MEHO does not know, or none, is never shown as safe.
+        ("SAFE", "badge-error", "Unknown level"),
+        ("made-up", "badge-error", "Unknown level"),
+        ("", "badge-error", "Unknown level"),
+        (None, "badge-error", "Unknown level"),
+    ],
+)
+def test_risk_level_badge_is_quiet_only_for_safe(
+    level: str | None, variant: str, title: str
+) -> None:
+    from meho_backplane.ui.templating import get_templates
+
+    macros = get_templates().env.get_template("operations/_safety_badge.html").module
+    html = str(macros.safety_badge(level))
+    assert variant in html
+    assert f'title="{title}' in html
+    assert f">{level or 'unknown'}<" in html
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["operations/_results.html", "operations/_drawer.html", "connectors/_ops_matrix.html"],
+)
+def test_operation_lists_use_the_one_risk_level_badge(template: str) -> None:
+    from meho_backplane.ui.templating import get_templates
+
+    env = get_templates().env
+    source, _, _ = env.loader.get_source(env, template)
+    assert "safety_badge(" in source
+    assert "Safe — read" not in source
+
+
 # ---------------------------------------------------------------------------
 # Drawer RBAC: the same-template-both-roles trap
 # ---------------------------------------------------------------------------

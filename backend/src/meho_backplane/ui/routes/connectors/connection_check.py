@@ -89,6 +89,7 @@ from meho_backplane.operations.connector_declaration_check import _empty_call_pr
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import EffectivePolicy, OpKey, effective_policy_map
 from meho_backplane.operations.role_floors import asks_for_change
+from meho_backplane.operations.shown_level import shown_policy
 from meho_backplane.targets.schemas import TargetUpdate
 from meho_backplane.ui.formatters import format_utc
 from meho_backplane.ui.routes.connectors.credential_plan import (
@@ -494,7 +495,8 @@ async def safe_reads_without_input(operator: Operator, connector_id: str) -> lis
     row that changes something (:func:`asks_for_change`, for example a write
     that its connector marks ``safe``) is left out. This check reads the
     tenant's own risk level and approval too, never a stored approval flag
-    that the tenant's policy turned off. The catalog is read in
+    that the tenant's policy turned off. An imported read whose facts nobody
+    confirmed is left out too: a call of it waits. The catalog is read in
     batches until the list is full or the catalog ends.
     """
     product, version, impl_id = parse_connector_id(connector_id)
@@ -510,7 +512,7 @@ async def safe_reads_without_input(operator: Operator, connector_id: str) -> lis
                 db_session, tenant_id=operator.tenant_id, rows=rows
             )
             for row in rows:
-                policy = policies[OpKey.of(row)]
+                policy = shown_policy(row, policies[OpKey.of(row)])
                 if not _runs_without_approval(policy):
                     continue
                 # The write check reads the tenant's own row, as the declared read does.
@@ -584,9 +586,11 @@ async def _declared_read(operator: Operator, cls: type[Connector], connector_id:
         op_id=op_id,
     )
     # lookup_descriptor gives the tenant's own risk level and approval.
-    if row is None or row.safety_level != "safe" or row.requires_approval:
+    if row is None or getattr(row, "policy_always_wait", False):
         return None
-    if getattr(row, "policy_always_wait", False):
+    if not _runs_without_approval(
+        shown_policy(row, EffectivePolicy(row.safety_level, row.requires_approval))
+    ):
         return None
     if await asks_for_change(operator.tenant_id, row, {}):
         return None

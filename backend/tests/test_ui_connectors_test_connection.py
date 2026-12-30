@@ -149,6 +149,7 @@ def _op_row(
     requires_approval: bool = False,
     is_enabled: bool = True,
     tenant_id: uuid.UUID | None = None,
+    confirmed: bool = True,
 ) -> EndpointDescriptor:
     return EndpointDescriptor(
         id=uuid.uuid4(),
@@ -167,7 +168,7 @@ def _op_row(
         requires_approval=requires_approval,
         is_enabled=is_enabled,
         # A person confirmed its facts, so the call does not wait for that.
-        **confirmed_facts("GET"),
+        **(confirmed_facts("GET") if confirmed else {}),
     )
 
 
@@ -1071,6 +1072,34 @@ def test_a_connector_without_a_test_read_offers_safe_reads_with_no_input() -> No
     assert f'value="{_LIST}"' in body
     for hidden in ("GET:/needs", "GET:/caution", "GET:/approval", "GET:/off"):
         assert hidden not in body
+
+
+def test_an_unconfirmed_import_is_not_offered_and_does_not_run() -> None:
+    """It is stored as ``safe``, but a call of it waits for a person."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithoutTestRead)
+    _seed_op(_LIST)
+    _seed_op("GET:/unconfirmed", confirmed=False)
+    _seed_target()
+    body = _post(data={"op_id": "GET:/unconfirmed"}).text
+    assert _states(body) == ["ok", "ok", "not_run"]
+    assert f'value="{_LIST}"' in body
+    assert 'value="GET:/unconfirmed"' not in body
+    assert "GET:/unconfirmed" not in _audit_op_ids()
+
+
+def test_an_unconfirmed_declared_test_read_does_not_run() -> None:
+    """The page offers the other reads. It starts no call that would wait for approval."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithTestRead)
+    _seed_op(_PING, confirmed=False)
+    _seed_op(_LIST)
+    _seed_target()
+    body = _post().text
+    assert _states(body) == ["ok", "ok", "not_run"]
+    assert f'value="{_LIST}"' in body
+    assert f'value="{_PING}"' not in body
+    assert _PING not in _audit_op_ids()
 
 
 def test_picking_a_listed_read_runs_it_and_an_unlisted_one_does_not() -> None:

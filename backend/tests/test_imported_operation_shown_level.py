@@ -301,6 +301,13 @@ def test_a_level_meho_does_not_know_shows_as_destructive(level: str) -> None:
     assert (shown.safety_level, shown.requires_approval) == ("destructive", True)
 
 
+@pytest.mark.parametrize("level", ["", "unknown", "SAFE"])
+def test_an_unknown_level_of_the_policy_shows_as_destructive(level: str) -> None:
+    """The stored row is a confirmed read. Only the level of the policy is unknown."""
+    shown = shown_policy(_row(_READ), EffectivePolicy(level, False))
+    assert (shown.safety_level, shown.requires_approval) == ("destructive", True)
+
+
 @pytest.mark.parametrize("source_kind", ["typed", "composite"])
 def test_an_operation_written_in_code_is_not_changed(source_kind: str) -> None:
     policy = EffectivePolicy("safe", False)

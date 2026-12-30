@@ -48,8 +48,9 @@ def shown_policy(row: EndpointDescriptor, policy: EffectivePolicy) -> EffectiveP
         high_risk=False,
         has_preview=has_blast_radius_preview(row.op_id),
     )
-    # The level in force is always one of the four levels, so it wins over an unknown one.
-    level = max(in_force.level, policy.safety_level, key=lambda name: SAFETY_RANK.get(name, -1))
+    # A level MEHO does not know counts as destructive, as in the policy gate.
+    known = policy.safety_level if policy.safety_level in SAFETY_RANK else "destructive"
+    level = max(in_force.level, known, key=SAFETY_RANK.__getitem__)
     return replace(
         policy,
         safety_level=level,

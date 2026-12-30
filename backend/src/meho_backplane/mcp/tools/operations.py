@@ -173,8 +173,8 @@ def _connector_error_to_invalid_params(
 
     * :class:`ConnectorNotIngestedError` →
       ``{"reason": "connector_not_ingested", "connector_id", "next_step"}``
-      — the connector exists but awaits ingest; ``next_step.verb`` is the
-      ``meho connector ingest …`` command to run.
+      — the connector exists but has no operations; ``next_step.verb`` says
+      what a person does in the web console to import them.
     * :class:`UnknownConnectorError` →
       ``{"reason": "unknown_connector", "connector_id", "did_you_mean"}``
       — no such connector on this deploy; ``did_you_mean`` lists up to 5
@@ -388,8 +388,8 @@ register_mcp_tool(
             "`-32602` with `data.reason=unknown_connector`); a "
             "REGISTERED-BUT-NOT-INGESTED connector is also an error but "
             "recoverable (`-32602` with `data.reason=connector_not_ingested` "
-            "and `data.next_step.verb` = the `meho connector ingest …` "
-            "command to run, then retry); a KNOWN connector with no "
+            "and `data.next_step.verb` = what a person does in the web "
+            "console to import the operations); a KNOWN connector with no "
             "enabled groups returns an empty list (operationally "
             "meaningful: it exists, nothing enabled yet). A group whose "
             "own review is still staged but that holds ≥1 per-op-enabled "

@@ -1585,7 +1585,9 @@ also in the web console". Next to it, `token_call_waits` says whether a
 call made with a token (CLI, REST, MCP, an agent, a service login) waits
 for approval by the default policy: such a call runs only `safe`
 operations at once, so every other level waits
-(`operations/caller_waits.py`, evoila/meho#8170). `meho connector review`
+(`operations/caller_waits.py`, evoila/meho#8170). For an operation imported
+from an API file it also counts the facts (`operations/shown_level.py`): it
+is true until a person has confirmed them. `meho connector review`
 shows it as the `tok` column. `meho policy explain` gives the answer of one
 call.
 
@@ -3077,10 +3079,13 @@ row and a class-side-only opless connector.
 
 #### `next_step` workflow-completion hint (G0.13-T3 / #1133, G0.18-T8 / #1361)
 
-`state="registered"` rows carry a `next_step: NextStep` object that
-points at the verb that finishes the workflow. Without it, a
-half-registered connector fails lookup with no hint about what to run
-next.
+`state="registered"` rows carry a `next_step: NextStep` object that says
+how the connector gets its operations. Only a person imports them, in the
+import wizard of the web console (Connectors, then Ingest), so the hint
+names that window. It names no command, no REST call and no MCP tool: an
+agent that reads it cannot import. The `connector_not_ingested` refusals of
+`list_operation_groups`, `search_operations` and the connector review use
+the same hint.
 `state="ingested"` rows set `next_step` to `null` because the
 dispatcher already resolves operations against them — there is no
 operator action remaining.
@@ -3092,49 +3097,28 @@ branches on the catalog entry's declarative
 `"supported"`; a row whose spec MEHO cannot fetch opts into
 `"spec-only"`). Three branches:
 
-* **Catalog hit, `catalog_ingest="supported"`** — verb points at
-  `meho connector ingest --catalog <product>/<version>`. Rationale
-  says the spec is available in the catalog. The CLI's
-  `meho connector ingest --catalog ...` form (G0.7-T5 / #405) drives
-  the rest of the workflow.
-* **Catalog hit, `catalog_ingest="spec-only"`** — verb points at the
-  explicit-quadruple manual-mode form `meho connector ingest
-  --product <p> --version <v> --impl <i> --spec <concrete-openapi-uri>`
-  using the catalog's native `(product, version, impl_id)` triple.
-  Rationale calls out that the catalog row exists but its upstream
-  is HTML-portal or fqdn-templated, so a `--catalog` POST would
-  422 on the route's `catalog_entry_upstream_not_spec` /
-  `catalog_entry_templated_upstream` branches — the operator must
-  fetch the raw OpenAPI spec from the appliance themselves. In this
-  repository the meho-automation add-on row (`mehoauto/0.1.0`) rides
-  this branch: MEHO ships no spec for it, so the operator gives the
-  spec file with `--spec`. Rows that a connector package brings can
-  use it too. The triple matches what
-  the operator would have used after a successful `--catalog`
-  resolve, so the verb still copies-and-runs once the operator
-  sources the spec URI.
-* **Catalog miss** — verb points at `meho connector ingest --product
-  <p> --version <v> --impl <i> --spec <upstream-openapi-uri>` where
-  `<p>` is the **registry** product (the spelling the connector class
-  registers under). Rationale calls out the missing catalog
-  entry so the operator knows they need to source the OpenAPI spec
-  themselves. Manual mode is the same path G0.7-T5 already supports for
-  one-off / not-yet-curated specs (see `ingest.go`'s mode dispatch). The
-  registry product is the right spelling because the ingest write path
-  keys two safety steps on the supplied `--product` —
-  `check_version_covered_by_registered_class` (the version-coverage
-  pre-flight) and `ensure_connector_class_registered` — so it must find
-  the registered connector class. The registry product *equals* the
-  parser-derived product, so the emitted `--product` round-trips its
-  connector_id and the ingest is dispatchable directly. A divergent
-  `--product` is refused with a `422`; see "Product identity at the
-  ingest boundary" below.
+* **Catalog hit, `catalog_ingest="supported"`** — the person picks the
+  catalog entry `<product>/<version>`.
+* **Catalog hit, `catalog_ingest="spec-only"`** — the person fills in the
+  catalog's own product, version and impl id, and the `https://` address of
+  the API file. The rationale says that the catalog has no file MEHO can
+  download (an HTML portal, or an address on the appliance). The catalog
+  row of an add-on, or one that a connector package brings, can be such a
+  row.
+* **Catalog miss** — the same fields, with the product, version and impl id
+  the connector class is **registered** under. The import checks what the
+  person fills in against that class
+  (`check_version_covered_by_registered_class`,
+  `ensure_connector_class_registered`), so the names must be the
+  registry's. The rationale says that the connector is not in the catalog,
+  and that a person can write a small OpenAPI file when the vendor has none.
+  A product that does not match is refused with a `422`; see "Product
+  identity at the ingest boundary" below.
 
 The **catalog lookup** uses the **registry's** `(product, version)`.
-That equals the parser-derived product for every connector, so
-`--catalog <product>/<version>` resolves cleanly and the operator's
-ingest matches the registered class and dispatches without any
-reconciliation.
+That equals the parser-derived product for every connector, so the
+catalog entry the person picks matches the registered class, and MEHO can
+run the imported operations with no further step.
 
 #### Product identity at the ingest boundary
 
@@ -3421,10 +3405,9 @@ consume so the wire contract is defined once:
   (unprefixed = total, `enabled_`-prefixed = subset), kept additive
   so existing `operation_count` consumers don't break.
 * `NextStep` (G0.13-T3 / #1133) — `{verb, rationale}` pair surfaced
-  on `state="registered"` rows. `verb` is a copy/pasteable
-  `meho connector ingest ...` invocation; `rationale` is one
-  sentence explaining why that verb is the right next step
-  (catalog-hit vs catalog-miss).
+  on `state="registered"` rows. `verb` says what a person does in the
+  import wizard; `rationale` says why, and who may import. On a row that
+  needs another repair, `verb` is a `meho` command.
 * `EditGroupBody` / `EditOpBody` — PATCH bodies for the per-group
   and per-op edit verbs. Pydantic enforces the bounded enum for
   `safety_level` and the empty-body rejection lands as a service-

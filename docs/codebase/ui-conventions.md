@@ -51,6 +51,10 @@ work:
 In a narrow box a time breaks between the day and the time of day. In a
 table cell give it `class="whitespace-nowrap"`, so it stays on one line.
 
+The risk level of an operation is `safety_badge(level, size)` from
+`operations/_safety_badge.html`. Only `safe` is quiet; a level MEHO does not
+know is red.
+
 Buttons, badges, dialogs and pagers come from meho-ui's
 `_components.html`; the kit does not repeat them. Without a macro, use the
 filters of `ui/formatters.py`: `format_utc`, `format_ago`, `short_id`,

@@ -55,6 +55,7 @@ from meho_backplane.operations._dispatch import call_checks
 from meho_backplane.operations._errors import result_connector_not_found
 from meho_backplane.operations.result_query import MAX_LIMIT
 from meho_backplane.settings import get_settings
+from tests._import_hint import assert_console_only_import_hint
 from tests._result_store_helpers import MemoryResultStore
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -314,8 +315,8 @@ def test_get_groups_registered_not_ingested_returns_typed_404(client: TestClient
     """#1482: a registered-but-0-row connector → 404 with a typed detail.
 
     The detail is a structured object carrying
-    ``reason="connector_not_ingested"`` and the ``meho connector ingest …``
-    next_step hint — distinct from the plain-string detail an *unknown*
+    ``reason="connector_not_ingested"`` and a next_step that names the
+    import wizard of the web console — distinct from the plain-string detail an *unknown*
     connector_id returns, so the two 404s stay distinguishable on REST.
     """
     register_connector_v2(
@@ -336,8 +337,7 @@ def test_get_groups_registered_not_ingested_returns_typed_404(client: TestClient
     assert isinstance(detail, dict)
     assert detail["reason"] == "connector_not_ingested"
     assert detail["connector_id"] == "ghost-rest-9.0"
-    assert detail["next_step"] is not None
-    assert "ingest" in detail["next_step"]["verb"]
+    assert_console_only_import_hint(detail["next_step"], str(detail))
 
 
 @pytest.mark.asyncio

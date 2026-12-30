@@ -978,7 +978,9 @@ Two cases are errors (`-32602` on MCP, `404` on REST), unchanged since
 
 - `data.reason="unknown_connector"` — no connector has this id.
 - `data.reason="connector_not_ingested"` — the connector exists, but its
-  operations are not loaded yet. `data.next_step.verb` says what to run.
+  operations are not loaded yet. Only a person can import them, in the
+  import wizard of the web console. `data.next_step.verb` says what the
+  person does there, and names no command and no MCP tool.
 
 Every other result has an `outcome` field:
 
@@ -1107,7 +1109,11 @@ Every other result has an `outcome` field:
     always waits, `safe` runs, `caution` runs at once only for a person
     in the web console, and `dangerous` / `destructive` always wait. A
     call made with a token (CLI, REST, MCP, an agent, a service login)
-    so sees `true` for every `caution` operation. An agent rule, a
+    so sees `true` for every `caution` operation. The level and the wait of
+    an operation imported from an API file also count its facts
+    (`operations/shown_level.py`): until a person has confirmed them, a hit
+    shows `dangerous` and `requires_approval: true`, also when the import
+    stored it as `safe`. An agent rule, a
     standing grant or a target can still change the answer of one call;
     `preview_operation` asks the policy gate for it.
   - Raw operations are never listed one by one (a big connector has

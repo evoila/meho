@@ -104,6 +104,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_op_texts_match_declared_attributes.py",
     # Every shipped connector guide, read against the registered operations.
     "tests/cross/test_connector_guides_catalog.py",
+    "tests/cross/test_connector_guides_windows_mail.py",
     # Every typed operation in the flight recorder.
     "tests/cross/test_flight_recorder_typed_spans.py",
     "tests/cross/test_flight_recorder_secret_field_guard.py",

@@ -98,6 +98,7 @@ from meho_backplane.operations.ingest import (
     ensure_connector_class_registered,
 )
 from meho_backplane.settings import get_settings
+from tests._import_hint import assert_console_only_import_hint
 from tests._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _ISSUER
 from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
@@ -1276,18 +1277,18 @@ async def test_list_registered_row_carries_catalog_next_step_hint(
     client: TestClient,
     _registered_class_only_connectors: None,
 ) -> None:
-    """Catalog-hit + ``catalog_ingest="supported"``: row carries the ``--catalog`` verb.
+    """Catalog-hit + ``catalog_ingest="supported"``: the hint names the catalog entry.
 
     G0.13-T3 (#1133) AC #1 + #3 (catalog-hit half):
     rows with ``state="registered"`` include a ``next_step`` field with
     ``verb`` + ``rationale``, and the hint correctly distinguishes "catalog
-    has it" — the verb points at ``meho connector ingest --catalog
-    <product>/<version>``.
+    has it" — the verb says which catalog entry a person picks in the
+    import wizard of the web console.
 
     Harbor exercises the catalog-supported branch: its row's
     ``catalog_ingest`` defaults to ``"supported"`` (the upstream is
     `raw.githubusercontent.com` JSON, directly fetchable), so the hint
-    points at the ``--catalog`` verb. The SDDC-as-catalog-hit case has
+    names the entry. The SDDC-as-catalog-hit case has
     moved to ``test_list_registered_row_spec_only_catalog_entry_points_at_spec``
     after G0.18-T8 (#1361) reclassified VCF-family rows as
     ``catalog_ingest: spec-only``.
@@ -1302,10 +1303,9 @@ async def test_list_registered_row_carries_catalog_next_step_hint(
 
     harbor = by_id["harbor-rest-2.x"]
     assert harbor["state"] == "registered"
-    assert harbor["next_step"] is not None
-    assert harbor["next_step"]["verb"] == "meho connector ingest --catalog harbor/2.x"
+    assert_console_only_import_hint(harbor["next_step"])
+    assert harbor["next_step"]["verb"].endswith("pick the catalog entry harbor/2.x")
     assert "catalog" in harbor["next_step"]["rationale"]
-    assert "ingest" in harbor["next_step"]["rationale"]
 
 
 @pytest.fixture
@@ -1338,15 +1338,13 @@ async def test_list_registered_row_spec_only_catalog_entry_points_at_spec(
     client: TestClient,
     _registered_addon_profiled_connector: None,
 ) -> None:
-    """Catalog-hit + ``catalog_ingest="spec-only"``: row carries the ``--spec`` verb.
+    """Catalog-hit + ``catalog_ingest="spec-only"``: the hint asks for the API file.
 
     G0.18-T8 (#1361), from a consumer report. The meho-automation add-on row ships
     with ``catalog_ingest: spec-only`` because no MEHO-authored spec ships
     for it (the OpenAPI is read from the live add-on at registration), so
-    it cannot drive ``meho connector ingest --catalog`` server-side. The
-    refined hint points at the explicit-quadruple ``--spec`` form using the
-    catalog's native triple so the verb still copies-and-runs once the
-    operator has the spec file in hand.
+    MEHO cannot import it from the catalog. The hint names the fields a
+    person fills in, with the catalog's own triple.
     """
     tenant_a = uuid.uuid4()
     key, token = _operator_token(tenant_id=tenant_a)
@@ -1358,21 +1356,15 @@ async def test_list_registered_row_spec_only_catalog_entry_points_at_spec(
 
     row = by_id["mehoauto-rest-0.1.0"]
     assert row["state"] == "registered"
-    assert row["next_step"] is not None
+    assert_console_only_import_hint(row["next_step"])
     verb = row["next_step"]["verb"]
-    # The refined hint must NOT promise the broken ``--catalog`` path.
-    assert "--catalog" not in verb
-    # And must direct the operator at ``--spec`` with the catalog's
-    # native triple (so the registered class resolves at ingest time).
-    assert "--product mehoauto" in verb
-    assert "--version 0.1.0" in verb
-    assert "--impl mehoauto-rest" in verb
-    assert "--spec" in verb
-    rationale = row["next_step"]["rationale"]
-    # Rationale names the reason so an operator (or LLM agent) knows
-    # the catalog row isn't broken, it's just upstream-shape-bound.
-    assert "HTML-portal" in rationale or "fqdn-templated" in rationale
-    assert "--spec" in rationale
+    # The hint must not send the person to a catalog entry MEHO cannot import.
+    assert "catalog entry" not in verb
+    # The catalog's own triple, so the import finds the registered class.
+    assert "product mehoauto, version 0.1.0, impl id mehoauto-rest" in verb
+    assert "OpenAPI file" in verb
+    # The rationale says why the person must bring the file.
+    assert "no API file that MEHO can download" in row["next_step"]["rationale"]
 
 
 @pytest.mark.asyncio
@@ -1380,11 +1372,11 @@ async def test_list_registered_row_without_catalog_entry_points_at_manual_mode(
     client: TestClient,
     _registered_class_only_with_uncatalogued_entry: None,
 ) -> None:
-    """Catalog-miss branch: not-in-catalog rows point at manual-mode ingest.
+    """Catalog-miss branch: the hint names the fields a person fills in.
 
     G0.13-T3 (#1133) AC #2 + #3 (catalog-miss half): when the catalog
-    doesn't carry the registered connector, the rationale says so and
-    points at manual-mode ``meho connector ingest`` with ``--spec``.
+    doesn't carry the registered connector, the rationale says so and the
+    verb asks for the API file.
 
     Uses a synthetic ``("customvendor", "1.0", "customvendor-rest")`` v2
     registration with no catalog entry. The triple is aligned
@@ -1394,17 +1386,13 @@ async def test_list_registered_row_without_catalog_entry_points_at_manual_mode(
     carry) can no longer be registered at all, so the registry product and
     the parser-derived listing token always agree. The hint must:
 
-    * point at ``meho connector ingest --product customvendor --version
-      1.0 --impl customvendor-rest --spec <upstream-openapi-uri>`` (the
-      manual-mode invocation), emitting the registry ``--product`` so the
-      operator's ingest finds the real class and runs a real
-      version-coverage pre-flight;
+    * name the registry's own product, version and impl id, so the import
+      finds the real class and checks the version against it;
     * carry a rationale that says the catalog has no entry so the
       operator knows they need to source the OpenAPI spec themselves;
     * name the hand-authored on-ramp (#1533 / ci-07) so a spec-less
       product whose vendor publishes no OpenAPI at all doesn't read as
-      a dead end — the operator can author a minimal OpenAPI 3.x and
-      pass it via ``--spec file://…``.
+      a dead end — a person can write a small OpenAPI 3 file.
     """
     tenant_a = uuid.uuid4()
     key, token = _operator_token(tenant_id=tenant_a)
@@ -1419,22 +1407,14 @@ async def test_list_registered_row_without_catalog_entry_points_at_manual_mode(
     # The listing row advertises the parser-derived product, which for an
     # aligned registration equals the registry product.
     assert custom["product"] == "customvendor"
-    assert custom["next_step"] is not None
+    assert_console_only_import_hint(custom["next_step"])
     verb = custom["next_step"]["verb"]
-    assert "--catalog" not in verb
-    # The verb emits the registry product so the operator's ingest finds
-    # the real class + runs a real version-coverage pre-flight.
-    assert "--product customvendor " in verb
-    assert "--version 1.0" in verb
-    assert "--impl customvendor-rest" in verb
-    assert "--spec" in verb
+    assert "catalog entry" not in verb
+    assert "product customvendor, version 1.0, impl id customvendor-rest" in verb
     rationale = custom["next_step"]["rationale"]
-    assert "not in catalog" in rationale
-    assert "--spec" in rationale
-    # The widened rationale (#1533) must name the hand-authored route so
-    # a spec-less product doesn't read as a dead end.
-    assert "author a minimal OpenAPI 3.x" in rationale
-    assert "file://" in rationale
+    assert "not in the catalog" in rationale
+    # A product with no vendor API file (#1533) is no dead end.
+    assert "write a small OpenAPI 3 file" in rationale
 
 
 @pytest.mark.asyncio
@@ -6137,8 +6117,7 @@ def test_get_review_registered_not_ingested_returns_typed_404(client: TestClient
     assert isinstance(detail, dict), detail
     assert detail["reason"] == "connector_not_ingested"
     assert detail["connector_id"] == "ghostreview-rest-9.0"
-    assert detail["next_step"] is not None
-    assert "ingest" in detail["next_step"]["verb"]
+    assert_console_only_import_hint(detail["next_step"], str(detail))
 
 
 def test_get_review_unknown_connector_keeps_plain_404(client: TestClient) -> None:

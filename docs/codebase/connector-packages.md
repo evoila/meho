@@ -1313,20 +1313,30 @@ These guides ship today:
 | `gcloud.bucket.give-access` | `gcloud/guides/give-bucket-access.md` |
 | `gh.branch.change-files` | `github/guides/change-files-on-a-branch.md` |
 | `hetzner.vswitch.change-servers` | `hetzner_robot/guides/change-vswitch-servers.md` |
-| `net.service.find-unreachable` | `net/guides/find-unreachable-service.md` |
-| `pfsense.firewall.change-rule` | `pfsense/guides/change-a-firewall-rule.md` |
+| `hyperv.vm.change-with-checkpoint` | `hyperv/guides/change-a-vm-with-checkpoint.md` |
 | `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
 | `linux.service.repair` | `linux/guides/repair-a-service.md` |
 | `loki.logs.find-lines` | `loki/guides/find-log-lines.md` |
+| `mail.message.send` | `mail/guides/send-a-mail.md` |
+| `msad.group.change-membership` | `msad/guides/change-group-membership.md` |
+| `mssql.database.back-up-and-restore` | `mssql/guides/back-up-and-restore.md` |
+| `net.service.find-unreachable` | `net/guides/find-unreachable-service.md` |
+| `pfsense.firewall.change-rule` | `pfsense/guides/change-a-firewall-rule.md` |
 | `prometheus.alert.find-cause` | `prometheus/guides/check-an-alert.md` |
 | `rke2.node.safe-change` | `rke2/guides/change-a-node.md` |
 | `tempo.trace.find-slow-request` | `tempo/guides/find-a-slow-request.md` |
 | `vault.kv.replace-password` | `vault/guides/replace-password.md` |
+| `windns.record.safe-change` | `windows_dns/guides/change-a-record.md` |
+| `winsrv.service.repair` | `winsrv/guides/repair-a-service.md` |
+| `wsfc.node.maintenance` | `wsfc/guides/take-a-node-out.md` |
 
 `backend/tests/cross/test_connector_guides_catalog.py` checks every guide of
 a built-in connector against the operations that MEHO registers at
 start-up. When you rename or remove an operation that a guide names, the
-test fails and says which guide to change. In `applies_to`, `connector` is
+test fails and says which guide to change.
+`backend/tests/cross/test_connector_guides_windows_mail.py` also checks the
+parameters, answer fields and approvals that the Microsoft and mail guides
+name. In `applies_to`, `connector` is
 the product name of the connector, such as `k8s`. The secret check also reads
 prose: write "the rules for it" and not "password" directly before a colon.
 

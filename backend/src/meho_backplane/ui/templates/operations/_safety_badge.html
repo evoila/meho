@@ -1,0 +1,23 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The badge of an operation's risk level, for every list and detail that
+  shows one. Only ``safe`` is quiet. A level MEHO does not know is red: the
+  policy gate counts it as ``destructive``.
+-#}
+{% from "_components.html" import badge %}
+
+{%- macro safety_badge(level, size="sm") -%}
+  {%- if level == "destructive" -%}
+    {{ badge(level, variant="error", size=size, title="Destructive — deletes something that cannot be undone") }}
+  {%- elif level == "dangerous" -%}
+    {{ badge(level, variant="error", size=size, title="Dangerous — irreversible or high-impact") }}
+  {%- elif level == "caution" -%}
+    {{ badge(level, variant="warning", size=size, title="Caution — state-changing") }}
+  {%- elif level == "safe" -%}
+    {{ badge(level, variant="quiet", size=size, title="Safe — read or non-impacting") }}
+  {%- else -%}
+    {{ badge(level or "unknown", variant="error", size=size, title="Unknown level — MEHO treats it as destructive") }}
+  {%- endif -%}
+{%- endmacro -%}

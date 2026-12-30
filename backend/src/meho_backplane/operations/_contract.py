@@ -59,8 +59,10 @@ from meho_backplane.operations._search import agent_description
 from meho_backplane.operations.capability_labels import stored_capability_labels
 from meho_backplane.operations.op_policy import (
     CLASSIFICATION_FIELDS,
+    EffectivePolicy,
     apply_effective_policy,
 )
+from meho_backplane.operations.shown_level import shown_policy
 from meho_backplane.untrusted_text import VENDOR_TEXT_RULE
 
 __all__ = [
@@ -298,6 +300,16 @@ async def _find_descriptor(
         descriptor, group_key = row
         # #4711: the contract shows the risk level and approval that apply.
         policy_row = await apply_effective_policy(session, tenant_id=tenant_id, row=descriptor)
+        shown = shown_policy(
+            policy_row,
+            EffectivePolicy(
+                safety_level=policy_row.safety_level,
+                requires_approval=policy_row.requires_approval,
+            ),
+        )
+        # The row is detached from the session, so nothing is written back.
+        policy_row.safety_level = shown.safety_level
+        policy_row.requires_approval = shown.requires_approval
         return policy_row, group_key
 
 

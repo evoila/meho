@@ -70,10 +70,10 @@ clauses (PG-only) so the same query runs against SQLite in tests.
 next_step hint (G0.13-T3 / #1133)
 ---------------------------------
 
-``state="registered"`` rows carry a :class:`NextStep` object pointing
-at the verb that closes the workflow gap surfaced by the v0.6.0 RDC
-dogfood (consumer's signal 11: half-registered connectors fail
-lookup with no in-product hint). ``state="ingested"`` rows omit it
+``state="registered"`` rows carry a :class:`NextStep` object that says
+how a person imports the operations in the import wizard of the web
+console. It names no command, no REST call and no MCP tool: an agent that
+reads it cannot import, only a person can. ``state="ingested"`` rows omit it
 (``next_step=None``) because the dispatcher already resolves them.
 
 The catalog lookup uses the v2-registry's ``(product, version)``,
@@ -123,26 +123,26 @@ from meho_backplane.operations.ingest.catalog import (
 )
 from meho_backplane.operations.ingest.connector_registration import resolve_authoring_kind
 
-__all__ = ["list_ingested_connectors", "next_step_for_registered_connector"]
+__all__ = ["how_to_import", "list_ingested_connectors", "next_step_for_registered_connector"]
 
 _log = structlog.get_logger(__name__)
 
-#: Tenant-scope guidance appended to every registered-row ``next_step``
-#: rationale. The suggested ``meho connector ingest`` verb drives
-#: ``POST /api/v1/connectors/ingest``, which resolves an omitted / null
-#: body ``tenant_id`` to the built-in / global scope (#2085, matching
-#: the MCP tool ``meho_connector_ingest``'s omit-equals-global
-#: semantics; tenant_admin only). A tenant-scoped ingest requires the
-#: operator's own tenant UUID in the body's ``tenant_id``. Naming the
-#: split in the hint keeps an operator from populating one namespace and
-#: then re-ingesting into the other — the dedup lookup is scope-aware,
-#: so the second pass re-inserts every op as a shadow copy instead of
-#: skipping.
-_TENANT_SCOPE_GUIDANCE: Final[str] = (
-    "An omitted tenant_id means built-in / global scope on the CLI / "
-    "REST / MCP ingest surfaces alike (tenant_admin only); pass your "
-    "own tenant UUID as tenant_id for a tenant-scoped ingest."
+#: Where the import wizard is: the "Ingest" window of the Connectors page.
+_WIZARD: Final[str] = "In the web console, open Connectors (/ui/connectors/registry), choose Ingest"
+
+#: Who may import. "Write scope" is the field of the wizard. The two scopes
+#: are separate copies, so a second import into the other scope adds a copy.
+_WHO_IMPORTS: Final[str] = (
+    "Only a person imports a connector, in the import wizard of the web console. "
+    "Write scope 'This tenant only' needs an Admin of the tenant; 'Global' also "
+    "needs a platform admin, because every tenant shares it."
 )
+
+
+def how_to_import(next_step: NextStep | None) -> str:
+    """The sentences of a "no operations" refusal that say who imports them, and where."""
+    step = next_step.verb if next_step is not None else _WIZARD
+    return f"Only a person can import them, in the import wizard. {step}."
 
 
 def next_step_for_registered_connector(
@@ -210,69 +210,48 @@ def _next_step_for_registered(
     lookup hits cleanly (e.g. ``("sddc", "9.0")`` now matches the
     realigned SDDC catalog row).
 
-    The **catalog-miss** verb emits ``registry_product`` — the spelling
-    the connector class registers under. Two halves of the ingest write
-    path are keyed on the **supplied** ``--product``:
-    ``check_version_covered_by_registered_class`` (the version-coverage
-    pre-flight) and ``ensure_connector_class_registered``. Handing the
-    operator the registry product is what lets both find the real
-    connector class and run a real coverage pre-flight. With the family
-    realigned the registry product is already the short, dispatch-
-    canonical token, so the verb round-trips to a dispatchable connector
-    directly. (Historically — before #1814 — the registry product was a
-    long token like ``vcf-automation`` while ingest reconciled rows down
-    to the short ``vcfa`` before persisting; #1814 realigned the family
-    and #1817 retired the reconciliation, so the registry product is now
-    the only spelling in play.) The catalog-hit branches keep
-    ``entry.product``.
+    The product, version and impl id in the hint are the registry's own
+    spelling: the import checks what the person fills in against the
+    registered class.
 
-    Three branches: **supported** catalog hit → ``--catalog`` verb;
-    **spec-only** catalog hit → manual ``--spec`` verb on the catalog's
-    native triple (upstream is HTML-portal / fqdn-templated, #789 N8 /
-    #1361); **catalog miss** → manual ``--spec`` verb on
-    *registry_product* + the hand-authored-spec on-ramp for spec-less
-    vendors (#1533 / ci-07, see ``connector-ingestion.md``).
+    Three branches: a catalog entry MEHO can import (the person picks it);
+    a catalog entry that only names the API file (HTML portal or an address
+    on the appliance, #789 N8 / #1361); and no catalog entry. In the last two
+    the person fills in the address of the API file.
 
     *catalog* ``None`` (load failed — only in tests / mid-reload, a
-    malformed catalog would have crashed the lifespan) degrades to the
-    manual-mode rationale rather than raising.
+    malformed catalog would have crashed the lifespan) gives the hint of a
+    connector with no catalog entry rather than raising.
     """
     entry = catalog.get(registry_product, registry_version) if catalog is not None else None
     if entry is not None and entry.catalog_ingest == "supported":
         return NextStep(
-            verb=f"meho connector ingest --catalog {entry.product}/{entry.version}",
-            rationale=(
-                "spec available in catalog; run ingest to populate "
-                "operations. " + _TENANT_SCOPE_GUIDANCE
-            ),
+            verb=f"{_WIZARD}, and pick the catalog entry {entry.product}/{entry.version}",
+            rationale=f"The catalog knows the API file of this connector. {_WHO_IMPORTS}",
         )
     if entry is not None and entry.catalog_ingest == "spec-only":
         return NextStep(
-            verb=(
-                f"meho connector ingest --product {entry.product} "
-                f"--version {entry.version} --impl {entry.impl_id} "
-                f"--spec <concrete-openapi-uri>"
-            ),
+            verb=_wizard_with_api_file(entry.product, entry.version, entry.impl_id),
             rationale=(
-                "catalog upstream is HTML-portal or fqdn-templated and "
-                "cannot drive --catalog ingest server-side; fetch the "
-                "raw OpenAPI spec from the appliance and pass via "
-                "--spec. " + _TENANT_SCOPE_GUIDANCE
+                "The catalog has no API file that MEHO can download for this connector. Get "
+                f"it from the vendor or the appliance. {_WHO_IMPORTS}"
             ),
         )
     return NextStep(
-        verb=(
-            f"meho connector ingest --product {registry_product} "
-            f"--version {registry_version} --impl {registry_impl_id} "
-            f"--spec <upstream-openapi-uri>"
-        ),
+        verb=_wizard_with_api_file(registry_product, registry_version, registry_impl_id),
         rationale=(
-            "not in catalog; run manual ingest with --spec pointing at the "
-            "vendor OpenAPI spec (file:// / https:// / docs:<...>). If the "
-            "product publishes no OpenAPI spec at all, author a minimal "
-            "OpenAPI 3.x covering just the ops you need and pass it via "
-            "--spec file://… (see connector-ingestion.md). " + _TENANT_SCOPE_GUIDANCE
+            "This connector is not in the catalog. Use the vendor's OpenAPI file. When there "
+            "is none, write a small OpenAPI 3 file with the operations you need "
+            f"(see connector-ingestion.md). {_WHO_IMPORTS}"
         ),
+    )
+
+
+def _wizard_with_api_file(product: str, version: str, impl_id: str) -> str:
+    """What a person does in the import wizard when no catalog entry brings the API file."""
+    return (
+        f"{_WIZARD}, then Explicit quadruple, and fill in product {product}, version "
+        f"{version}, impl id {impl_id} and the https:// address of the OpenAPI file"
     )
 
 

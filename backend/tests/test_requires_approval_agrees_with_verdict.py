@@ -380,7 +380,8 @@ async def test_group_lines_follow_one_tenants_override_only() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _row(level: str, *, setting: bool = False) -> EndpointDescriptor:
+def _row(level: str, *, setting: bool = False, effect: str = "change") -> EndpointDescriptor:
+    """An imported operation whose facts a person confirmed."""
     return EndpointDescriptor(
         id=uuid.uuid4(),
         tenant_id=None,
@@ -396,6 +397,13 @@ def _row(level: str, *, setting: bool = False) -> EndpointDescriptor:
         requires_approval=setting,
         is_enabled=True,
         needs_reingest=False,
+        effect=effect,
+        changes_rights=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        deletes=False,
         **_VAULT,
     )
 
@@ -407,7 +415,7 @@ def test_review_of_a_caution_operation_says_a_token_call_waits() -> None:
 
 
 def test_review_of_a_safe_operation_says_a_token_call_runs() -> None:
-    reviewed = _review_op(_row("safe"))
+    reviewed = _review_op(_row("safe", effect="read"))
     assert (reviewed.requires_approval, reviewed.token_call_waits) == (False, False)
 
 

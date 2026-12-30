@@ -1308,31 +1308,45 @@ These guides ship today:
 
 | Guide | File under `connectors/` |
 |---|---|
+| `argocd.app.fix-out-of-sync` | `argocd/guides/fix-out-of-sync.md` |
 | `azure.dns.change-record` | `azure/guides/change-a-dns-record.md` |
+| `bind9.record.safe-change` | `bind9/guides/change-a-record.md` |
 | `entra.app.find-expiring-secrets` | `entra/guides/find-expiring-app-secrets.md` |
+| `freeipa.access.find-login-refusal` | `freeipa/guides/find-login-refusal.md` |
 | `gcloud.bucket.give-access` | `gcloud/guides/give-bucket-access.md` |
 | `gh.branch.change-files` | `github/guides/change-files-on-a-branch.md` |
+| `harbor.artifact.check-and-copy` | `harbor/guides/check-and-copy-image.md` |
 | `hetzner.vswitch.change-servers` | `hetzner_robot/guides/change-vswitch-servers.md` |
-| `net.service.find-unreachable` | `net/guides/find-unreachable-service.md` |
-| `pfsense.firewall.change-rule` | `pfsense/guides/change-a-firewall-rule.md` |
+| `hyperv.vm.change-with-checkpoint` | `hyperv/guides/change-a-vm-with-checkpoint.md` |
 | `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
+| `keycloak.user.find-sign-in-problem` | `keycloak/guides/find-sign-in-problem.md` |
 | `linux.service.repair` | `linux/guides/repair-a-service.md` |
 | `loki.logs.find-lines` | `loki/guides/find-log-lines.md` |
+| `mail.message.send` | `mail/guides/send-a-mail.md` |
+| `mongodb.server.find-slowdown` | `mongodb/guides/find-slowdown.md` |
+| `msad.group.change-membership` | `msad/guides/change-group-membership.md` |
+| `mssql.database.back-up-and-restore` | `mssql/guides/back-up-and-restore.md` |
+| `net.service.find-unreachable` | `net/guides/find-unreachable-service.md` |
+| `pfsense.firewall.change-rule` | `pfsense/guides/change-a-firewall-rule.md` |
+| `phpipam.address.book` | `phpipam/guides/book-an-address.md` |
+| `postgres.server.find-slowdown` | `postgres/guides/find-slowdown.md` |
 | `prometheus.alert.find-cause` | `prometheus/guides/check-an-alert.md` |
+| `proxmox.vm.safe-change` | `proxmox/guides/change-a-vm.md` |
+| `rabbitmq.queue.find-backlog` | `rabbitmq/guides/find-backlog.md` |
 | `rke2.node.safe-change` | `rke2/guides/change-a-node.md` |
 | `tempo.trace.find-slow-request` | `tempo/guides/find-a-slow-request.md` |
 | `vault.kv.replace-password` | `vault/guides/replace-password.md` |
-| `postgres.server.find-slowdown` | `postgres/guides/find-slowdown.md` |
-| `mongodb.server.find-slowdown` | `mongodb/guides/find-slowdown.md` |
-| `rabbitmq.queue.find-backlog` | `rabbitmq/guides/find-backlog.md` |
-| `proxmox.vm.safe-change` | `proxmox/guides/change-a-vm.md` |
-| `bind9.record.safe-change` | `bind9/guides/change-a-record.md` |
-| `freeipa.access.find-login-refusal` | `freeipa/guides/find-login-refusal.md` |
+| `windns.record.safe-change` | `windows_dns/guides/change-a-record.md` |
+| `winsrv.service.repair` | `winsrv/guides/repair-a-service.md` |
+| `wsfc.node.maintenance` | `wsfc/guides/take-a-node-out.md` |
 
 `backend/tests/cross/test_connector_guides_catalog.py` checks every guide of
 a built-in connector against the operations that MEHO registers at
 start-up. When you rename or remove an operation that a guide names, the
-test fails and says which guide to change. In `applies_to`, `connector` is
+test fails and says which guide to change.
+`backend/tests/cross/test_connector_guides_windows_mail.py` also checks the
+parameters, answer fields and approvals that the Microsoft and mail guides
+name. In `applies_to`, `connector` is
 the product name of the connector, such as `k8s`. The secret check also reads
 prose: write "the rules for it" and not "password" directly before a colon.
 
@@ -1347,14 +1361,21 @@ only when they are not. A connector ID such as `vault-1.x` holds no version
 number, so a guide with a range stays hidden until a probe finds the version of
 a target. The Vault guide uses `"*"` for this reason: an agent gets it for a
 Vault or OpenBao target with no known version too. The Linux, Loki,
-Prometheus, RKE2, Tempo, RabbitMQ, Proxmox, BIND and FreeIPA guides do the
-same. When one step needs a newer version, say so in the text, as the Tempo
-guide does. The test also checks that the parameters these guides name are in
-the schema of the operation.
+Prometheus, RKE2, Tempo, Keycloak, ArgoCD, Harbor, phpIPAM, RabbitMQ, Proxmox,
+BIND and FreeIPA guides do the same. phpIPAM never reports a version, so a range
+would hide its guide for good. When one step needs a newer version, say so in
+the text, as the Tempo guide does. The test also checks that the parameters that
+the Linux, Loki, Prometheus, RKE2 and Tempo guides name are in the schema of the
+operation.
 
 The connector IDs `postgres-wire-16` and `mongodb-wire-7` hold a version
 number, so those two guides name the range that their connector supports. A
 test keeps the two ranges the same.
+
+For the guides in `NAMES_FROM_ELSEWHERE`, the same test file also checks every
+parameter and field name in backticks. A name must be in the contract of an
+operation that the guide lists. A name that only the product has goes on that
+list by hand, after you looked it up in the source or API of the product.
 
 ## Known limits
 

@@ -49,6 +49,7 @@
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 {% from "_picker.html" import picker %}
+{% from "operations/_safety_badge.html" import safety_badge %}
 <dialog id="operations-drawer" class="modal" aria-label="Operation detail">
   <div class="modal-box max-h-[calc(100dvh-4rem)] max-w-2xl">
     <div class="flex items-start justify-between gap-4">
@@ -88,16 +89,7 @@
     <div class="mt-4 space-y-4 text-sm">
       {#- Policy gates: safety_level + requires_approval. -#}
       <div class="flex flex-wrap items-center gap-2">
-        {% set safety = descriptor.safety_level %}
-        {% if safety == "destructive" %}
-          {{ badge(safety, variant="error", title="Destructive — deletes something that cannot be undone") }}
-        {% elif safety == "dangerous" %}
-          {{ badge(safety, variant="error", title="Dangerous — irreversible or high-impact") }}
-        {% elif safety == "caution" %}
-          {{ badge(safety, variant="warning", title="Caution — state-changing") }}
-        {% else %}
-          {{ badge(safety, variant="quiet", title="Safe — read or non-impacting") }}
-        {% endif %}
+        {{ safety_badge(descriptor.safety_level) }}
         {% if descriptor.requires_approval %}
           {{ badge("requires approval", variant="outline", title="Requires approval") }}
         {% endif %}

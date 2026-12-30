@@ -67,12 +67,14 @@ __all__ = [
     "READ_METHODS",
     "SECRET_READ_REFUSAL",
     "STATE_CHANGING_READS",
+    "UPID_PATTERN",
     "WRITE_METHODS",
     "ProxmoxMethodError",
     "ProxmoxOp",
     "ProxmoxPathError",
     "check_api_get_path",
     "check_api_get_secret_path",
+    "check_upid",
     "join_api_path",
     "secret_read_refusal",
     "state_changing_read",
@@ -101,12 +103,32 @@ _PATH_CHARS = r"A-Za-z0-9._@:/-"
 #: forbids newlines, so a multi-line injection cannot smuggle a second value.
 API_PATH_PATTERN = rf"\A(?!/)(?!.*\.\.)[{_PATH_CHARS}]+\Z"
 
-#: JSON-schema ``pattern`` for a value that fills one path part (a node name,
-#: a UPID): no ``/``, not ``.``, and no ``..``.
+#: JSON-schema ``pattern`` for a value that fills one path part (a node
+#: name): no ``/``, not ``.``, and no ``..``.
 PATH_PART_PATTERN = r"\A(?!\.\Z)(?!.*\.\.)[A-Za-z0-9._@:-]+\Z"
+
+#: JSON-schema ``pattern`` for a task UPID. The fields and their lengths are
+#: the ones Proxmox itself checks (``PVE::UPID::decode``):
+#: ``UPID:<node>:<pid>:<pstart>:<starttime>:<type>:<id>:<user>:``, where the
+#: numbers are hexadecimal and only ``<id>`` can be empty. ``<user>`` is
+#: ``name@realm``, or ``name@realm!tokenid`` for a task that an API token
+#: started. That one place is the only one that takes a ``!``. No ``/``, no
+#: ``..``, no whitespace, and no ``%``, so the value stays one path part.
+UPID_PATTERN = (
+    r"\A(?!.*\.\.)UPID"
+    r":[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"  # node
+    r":[0-9A-Fa-f]{8}:[0-9A-Fa-f]{8,9}:[0-9A-Fa-f]{8}"  # pid, pstart, starttime
+    r":[A-Za-z0-9._@-]+:[A-Za-z0-9._@-]*"  # type, id
+    r":[A-Za-z0-9._@-]+@[A-Za-z][A-Za-z0-9._-]+"  # user name and realm
+    r"(?:![A-Za-z][A-Za-z0-9._-]+)?"  # API token id
+    r":\Z"
+)
 
 #: Compiled handler-layer twin of :data:`API_PATH_PATTERN`.
 _API_PATH_RE: re.Pattern[str] = re.compile(API_PATH_PATTERN)
+
+#: Compiled handler-layer twin of :data:`UPID_PATTERN`.
+_UPID_RE: re.Pattern[str] = re.compile(UPID_PATTERN)
 
 #: Idempotent read verbs the ``proxmox.api.get`` passthrough admits.
 READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
@@ -166,6 +188,21 @@ def validate_api_path(path: str) -> str:
             f"digits, and '._@:/-'); got {path!r}"
         )
     return path
+
+
+def check_upid(upid: str) -> str:
+    """Return *upid* unchanged when it is a Proxmox task UPID, else raise.
+
+    The message does not repeat the value: a caller can paste a whole API
+    token, with its secret, by mistake.
+    """
+    if not _UPID_RE.match(upid):
+        raise ProxmoxPathError(
+            "proxmox upid must be a full task UPID in the form "
+            "'UPID:<node>:<pid>:<pstart>:<starttime>:<type>:<id>:<user>:', with "
+            "<user> as 'name@realm' or 'name@realm!tokenid'"
+        )
+    return upid
 
 
 def validate_method(method: str, allowed: frozenset[str]) -> str:
@@ -600,7 +637,7 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
                 "upid": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": PATH_PART_PATTERN,
+                    "pattern": UPID_PATTERN,
                     "description": "The task UPID (colon-delimited) from a write op's result.",
                 },
                 "wait": {

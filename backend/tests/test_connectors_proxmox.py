@@ -622,12 +622,13 @@ async def test_api_get_rejects_bad_path_at_validator(proxmox_dispatch: ProxmoxCo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("user", ["root@pam", _TOKEN_ID, "ci@pve!deploy-1"])
 async def test_task_status_polls_to_terminal(
-    proxmox_dispatch: ProxmoxConnector, monkeypatch: pytest.MonkeyPatch
+    proxmox_dispatch: ProxmoxConnector, monkeypatch: pytest.MonkeyPatch, user: str
 ) -> None:
     # Shrink the inter-poll sleep so the two-read poll returns near-instantly.
     monkeypatch.setattr("meho_backplane.connectors.proxmox.connector._TASK_POLL_INTERVAL", 0.01)
-    upid = "UPID:pve:0001:qmstop:100:root@pam:"
+    upid = f"UPID:pve:0001A2B3:0C4D5E6F:6750A1B2:qmstop:100:{user}:"
     path = f"/api2/json/nodes/pve/tasks/{upid}/status"
     with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
         mock.get(path).mock(
@@ -647,6 +648,60 @@ async def test_task_status_polls_to_terminal(
     assert result["result"]["status"] == "stopped"
     assert result["result"]["exitstatus"] == "OK"
     assert result["result"]["timed_out"] is False
+
+
+@pytest.mark.asyncio
+async def test_task_status_of_a_token_task_stays_in_the_tenant_of_the_caller(
+    proxmox_dispatch: ProxmoxConnector,
+) -> None:
+    # Two tenants have a target with the same name, and ask for the same UPID.
+    other_tenant = uuid.UUID("00000000-0000-0000-0000-0000000000cc")
+    other_host = "proxmox-other.test.invalid"
+    async with get_sessionmaker()() as session:
+        session.add(
+            TargetORM(
+                tenant_id=other_tenant,
+                name=_TARGET_NAME,
+                aliases=[],
+                product="proxmox",
+                host=other_host,
+                port=_PVE_PORT,
+                secret_ref="site/proxmox/token",
+                auth_model="shared_service_account",
+                vpn_required=False,
+                extras={},
+                fingerprint={"version": "8.x"},
+                preferred_impl_id="proxmox-api",
+            )
+        )
+        await session.commit()
+        with bound_target_view(WHOLE_TENANT):
+            other_target = await resolve_target(session, other_tenant, _TARGET_NAME)
+
+    upid = f"UPID:pve:0001A2B3:0C4D5E6F:6750A1B2:qmstop:100:{_TOKEN_ID}:"
+    path = f"/api2/json/nodes/pve/tasks/{upid}/status"
+    params = {"node": "pve", "upid": upid}
+    with respx.mock(assert_all_called=False) as mock:
+        own = mock.get(f"{_PVE_BASE_URL}{path}").respond(
+            200, json={"data": {"upid": upid, "status": "stopped", "exitstatus": "OK"}}
+        )
+        other = mock.get(f"https://{other_host}:{_PVE_PORT}{path}").respond(
+            200, json={"data": {"upid": upid, "status": "running"}}
+        )
+        first = await _dispatch("proxmox.task.status", params)
+        assert (own.call_count, other.call_count) == (1, 0)
+        second = await dispatch(
+            operator=_OPERATOR.model_copy(update={"tenant_id": other_tenant}),
+            connector_id=_CONNECTOR_ID,
+            op_id="proxmox.task.status",
+            target=other_target,
+            params=params,
+        )
+        assert (own.call_count, other.call_count) == (1, 1)
+    assert first["status"] == "ok", first
+    assert first["result"]["status"] == "stopped"
+    assert second.status == "ok", second
+    assert second.result["status"] == "running"
 
 
 @pytest.fixture

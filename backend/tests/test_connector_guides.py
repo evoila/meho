@@ -145,6 +145,11 @@ def test_unknown_key_is_refused() -> None:
         ("  - vmware.vm.migrate", "  - vmware.host.list", "op ID twice"),
         ("  - vmware.vm.migrate", "  - 42", "not an op ID"),
         ("  - vmware.vm.migrate", "  - NotAnOp", "not an op ID"),
+        ("  - vmware.vm.migrate", "  - GET:server", "not an op ID"),
+        ("  - vmware.vm.migrate", "  - get:/server", "not an op ID"),
+        ("  - vmware.vm.migrate", "  - GET /server", "not an op ID"),
+        ("  - vmware.vm.migrate", "  - FETCH:/server", "not an op ID"),
+        ("  - vmware.vm.migrate", "  - GET:/server list", "not an op ID"),
     ],
 )
 def test_wrong_value_types_are_refused(old: str, new: str, reason: str) -> None:
@@ -560,6 +565,28 @@ def test_body_code_spans_that_are_not_op_ids_are_ignored() -> None:
     body = "Edit `config.yaml`, run `kubectl get pods`, see `vmware`, or `os.path`."
     guide = parse_guide(_guide_text(body=body), "g.md")
     assert validate_guide_operations([guide], _CATALOG) == []
+
+
+def test_op_ids_from_an_api_spec_are_read_and_checked() -> None:
+    text = _guide_text(
+        body="Call `GET:/box/{box-id}`, then `DELETE:/box/{box-id}`. The path is `/box`."
+    ).replace("  - vmware.vm.migrate", "  - GET:/box/{box-id}")
+    guide = parse_guide(text, "g.md")
+    assert guide.operations == ("vmware.host.list", "GET:/box/{box-id}")
+    known = {"vmware.host.list", "GET:/box/{box-id}"}
+    # The guide does not list the delete, but its text names it.
+    assert validate_guide_operations([guide], known) == [
+        GuideOpError(guide.id, "g.md", "DELETE:/box/{box-id}", "body")
+    ]
+    assert validate_guide_operations([guide], known | {"DELETE:/box/{box-id}"}) == []
+    # The same path with another method is another operation.
+    errors = validate_guide_operations(
+        [guide], {"vmware.host.list", "POST:/box/{box-id}", "DELETE:/box/{box-id}"}
+    )
+    assert {(e.op_id, e.where) for e in errors} == {
+        ("GET:/box/{box-id}", "operations"),
+        ("GET:/box/{box-id}", "body"),
+    }
 
 
 def test_empty_catalog_reports_every_op_id() -> None:

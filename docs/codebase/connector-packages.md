@@ -1228,6 +1228,8 @@ Run `vmware.host.list` first.
 
 - All five keys are required, and no other key is allowed.
 - `id` is a dotted lowercase name and is unique across all guides.
+- `operations` takes op IDs as MEHO stores them: `k8s.pod.list`, or
+  `GET:/server` for an operation from an imported API spec.
 - `versions` is a PEP 440 version range, or `"*"` for any version. Quote
   the `*`: bare, YAML reads it as an alias and the file is refused.
 - A file that holds what looks like a secret is refused (the same check as
@@ -1254,7 +1256,8 @@ resolver reads it, so `v1.33.5-gke.1080000` counts as `1.33.5`.
 
 `validate_guide_operations` returns each op ID in `operations`, or in a
 body code span that starts with a connector or op prefix the guide names,
-that is missing from the operation catalog.
+that is missing from the operation catalog. A code span such as `GET:/server`
+always counts as an op ID.
 `tests/test_connector_guide_surface.py` runs it over the built-in guides.
 
 ### How an agent gets a guide
@@ -1305,7 +1308,19 @@ These guides ship today:
 
 | Guide | File under `connectors/` |
 |---|---|
+| `azure.dns.change-record` | `azure/guides/change-a-dns-record.md` |
+| `entra.app.find-expiring-secrets` | `entra/guides/find-expiring-app-secrets.md` |
+| `gcloud.bucket.give-access` | `gcloud/guides/give-bucket-access.md` |
+| `gh.branch.change-files` | `github/guides/change-files-on-a-branch.md` |
+| `hetzner.vswitch.change-servers` | `hetzner_robot/guides/change-vswitch-servers.md` |
+| `net.service.find-unreachable` | `net/guides/find-unreachable-service.md` |
+| `pfsense.firewall.change-rule` | `pfsense/guides/change-a-firewall-rule.md` |
 | `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
+| `linux.service.repair` | `linux/guides/repair-a-service.md` |
+| `loki.logs.find-lines` | `loki/guides/find-log-lines.md` |
+| `prometheus.alert.find-cause` | `prometheus/guides/check-an-alert.md` |
+| `rke2.node.safe-change` | `rke2/guides/change-a-node.md` |
+| `tempo.trace.find-slow-request` | `tempo/guides/find-a-slow-request.md` |
 | `vault.kv.replace-password` | `vault/guides/replace-password.md` |
 | `keycloak.user.find-sign-in-problem` | `keycloak/guides/find-sign-in-problem.md` |
 | `argocd.app.fix-out-of-sync` | `argocd/guides/fix-out-of-sync.md` |
@@ -1319,13 +1334,22 @@ test fails and says which guide to change. In `applies_to`, `connector` is
 the product name of the connector, such as `k8s`. The secret check also reads
 prose: write "the rules for it" and not "password" directly before a colon.
 
+Hetzner Robot has no operation in code. The test reads its operations from the
+API spec that MEHO ships (`operations/ingest/specs/hetzner_robot_minimal.yaml`).
+`backend/tests/test_public_connector_guides.py` checks the field names and the
+approvals in the guides for Azure, Entra ID, Google Cloud, GitHub, Hetzner Robot,
+net and pfSense.
+
 Use `versions: "*"` when the steps are the same on every version. Give a range
 only when they are not. A connector ID such as `vault-1.x` holds no version
 number, so a guide with a range stays hidden until a probe finds the version of
 a target. The Vault guide uses `"*"` for this reason: an agent gets it for a
-Vault or OpenBao target with no known version too. The Keycloak, ArgoCD, Harbor
-and phpIPAM guides use `"*"` as well. phpIPAM never reports a version, so a range
-would hide its guide for good.
+Vault or OpenBao target with no known version too. The Linux, Loki,
+Prometheus, RKE2, Tempo, Keycloak, ArgoCD, Harbor and phpIPAM guides do the
+same. phpIPAM never reports a version, so a range would hide its guide for good.
+When one step needs a newer version, say so in the text, as the Tempo guide
+does. The test also checks that the parameters that the Linux, Loki,
+Prometheus, RKE2 and Tempo guides name are in the schema of the operation.
 
 For the guides in `NAMES_FROM_ELSEWHERE`, the same test file also checks every
 parameter and field name in backticks. A name must be in the contract of an

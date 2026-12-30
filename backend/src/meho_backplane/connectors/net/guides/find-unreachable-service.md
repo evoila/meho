@@ -35,7 +35,8 @@ Go in this order and stop at the first step that fails.
 2. **Port.** Call `net.tcp_check` with `host` and `port`.
 3. **Certificate.** Call `net.tls_inspect`. When `host` is an IP address, give
    the real name as `server_name`. Check `days_to_expiry`, `hostname_match`
-   and the `issuer`. `chain_complete: false` is normal: it only says that the
+   and who signed the certificate: `leaf.issuer`, the same as
+   `chain[0].issuer`. `chain_complete: false` is normal: it only says that the
    server did not send the root certificate.
 4. **Web.** Call `net.http_probe` with the full `url`. It gives the `status`
    and the `redirect_chain`, never the page. For a name that is not in DNS

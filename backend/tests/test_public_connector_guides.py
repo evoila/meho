@@ -6,7 +6,8 @@
 ``tests/cross/test_connector_guides_catalog.py`` checks the operations that
 every shipped guide names. This file checks what these seven guides say about
 them: the parameters and answer fields, and which calls wait for approval. It
-also checks that each tenant gets the guide with and without a known version.
+also checks that each tenant gets the guide with and without a known version,
+and that the delete of a pfSense rule goes as its guide says.
 """
 
 from __future__ import annotations
@@ -15,20 +16,28 @@ import json
 import re
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sqlalchemy import select, update
 
 from meho_backplane.connectors.guides import Guide
 from meho_backplane.connectors.hetzner_robot import ROBOT_CONNECTOR_ID, ROBOT_CORE_OPS
+from meho_backplane.connectors.pfsense import PfSenseConnector
+from meho_backplane.connectors.registry import all_connectors_v2, register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, OperationGroup, Target
 from meho_backplane.mcp.handlers import handle_resources_read
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.operations import _connector_guides as surface
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._target_connector_limit import connector_limit
-from meho_backplane.operations.meta_tools import list_operation_groups
+from meho_backplane.operations.meta_tools import (
+    call_operation,
+    list_operation_groups,
+    preview_operation,
+)
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
 from tests._capability_label_helpers import embedding_service
@@ -74,7 +83,10 @@ WAITS_FOR_APPROVAL: dict[str, set[str]] = {
 
 #: MEHO's own tools, and fields and values in their answers.
 _MEHO_TOOLS = {
+    "blast_radius",
+    "blast_radius_required",
     "denied",
+    "plan_shown",
     "preview_hash",
     "preview_operation",
     "redacted_body",
@@ -187,3 +199,122 @@ async def test_each_tenant_gets_the_guides_with_and_without_a_known_version() ->
             with pytest.raises(McpInvalidParamsError) as refused:
                 await _ids(connector_id, _TENANT_A)
             assert refused.value.data == {"reason": "connector_not_allowed"}
+
+
+_RULE_ID = "123456789"
+_RULE = (
+    f"<rule><tracker>{_RULE_ID}</tracker><type>block</type><interface>lan</interface>"
+    "<ipprotocol>inet</ipprotocol><source><any></any></source>"
+    "<destination><address>192.0.2.10</address></destination><descr>made-up rule</descr></rule>"
+)
+
+
+async def _pfsense_target(tenant_id: uuid.UUID) -> str:
+    target_id = await seed_target(tenant_id, "2.7.2-RELEASE", product="pfsense")
+    async with get_sessionmaker()() as session:
+        target = await session.get(Target, target_id)
+        assert target is not None
+        return target.name
+
+
+async def _requests() -> list[ApprovalRequest]:
+    async with get_sessionmaker()() as session:
+        return list((await session.execute(select(ApprovalRequest))).scalars().all())
+
+
+@pytest.fixture
+def pfsense(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """A made-up pfSense: the rules it has, and the commands that MEHO sent to it."""
+    box = SimpleNamespace(rules=_RULE, exit_status=0, commands=[])
+
+    async def run(self: Any, target: Any, command: str, operator: Any = None) -> Any:
+        box.commands.append(command)
+        xml = f"<pfsense><filter>{box.rules}</filter></pfsense>"
+        return SimpleNamespace(
+            stdout="" if box.exit_status else xml, stderr="", exit_status=box.exit_status
+        )
+
+    monkeypatch.setattr(PfSenseConnector, "_run_command", run)
+    if ("pfsense", "2.7", "pfsense-ssh") not in all_connectors_v2():
+        register_connector_v2(
+            product="pfsense", version="2.7", impl_id="pfsense-ssh", cls=PfSenseConnector
+        )
+    return box
+
+
+def _delete_call(target: str, ridentifier: str = _RULE_ID) -> dict[str, Any]:
+    return {
+        "connector_id": "pfsense-ssh-2.7",
+        "op_id": "pfsense.filter.rule.delete",
+        "target": target,
+        "params": {"ridentifier": ridentifier},
+    }
+
+
+@pytest.mark.asyncio
+async def test_only_the_approval_request_names_the_pfsense_rule(pfsense: SimpleNamespace) -> None:
+    """The preview gives a hash and asks pfSense nothing. The request shows the rule."""
+    await PfSenseConnector.register_operations()
+    caller = operator(_TENANT_A)
+    call = _delete_call(await _pfsense_target(_TENANT_A))
+
+    preview = await preview_operation(caller, call)
+    assert preview["status"] == "ok", preview
+    assert preview["preview_hash"]
+    assert preview["plan_shown"] is False
+    assert "blast_radius" not in json.dumps(preview)
+    assert "192.0.2.10" not in json.dumps(preview)
+    assert pfsense.commands == []
+
+    # Tenant B has a pfSense of its own and cannot use the target of tenant A.
+    await _pfsense_target(_TENANT_B)
+    other = await call_operation(
+        operator(_TENANT_B), {**call, "preview_hash": preview["preview_hash"]}
+    )
+    assert other["status"] == "error", other
+    assert pfsense.commands == []
+    assert await _requests() == []
+
+    parked = await call_operation(caller, {**call, "preview_hash": preview["preview_hash"]})
+    assert parked["status"] == "awaiting_approval", parked
+    assert pfsense.commands == ["cat /cf/conf/config.xml"]
+    (request,) = await _requests()
+    assert request.tenant_id == _TENANT_A
+    rule = request.proposed_effect["blast_radius"]["object"]
+    assert (rule["ridentifier"], rule["type"]) == (_RULE_ID, "block")
+    assert (rule["destination"], rule["descr"]) == ("192.0.2.10", "made-up rule")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rules", "exit_status"),
+    [("", 0), (_RULE * 2, 0), (_RULE, 1)],
+    ids=["no rule", "two rules with one ID", "pfSense cannot be read"],
+)
+async def test_no_approval_request_without_the_one_pfsense_rule(
+    pfsense: SimpleNamespace, rules: str, exit_status: int
+) -> None:
+    """The preview is fine in each case, so the guide must not trust it."""
+    pfsense.rules, pfsense.exit_status = rules, exit_status
+    await PfSenseConnector.register_operations()
+    caller = operator(_TENANT_A)
+    call = _delete_call(await _pfsense_target(_TENANT_A))
+    preview = await preview_operation(caller, call)
+    assert preview["status"] == "ok", preview
+    refused = await call_operation(caller, {**call, "preview_hash": preview["preview_hash"]})
+    assert refused["status"] == "denied", refused
+    assert refused["extras"]["error_code"] == "blast_radius_required"
+    assert await _requests() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ridentifier", ["012345678", "12345678", "", None])
+async def test_the_preview_refuses_a_wrong_pfsense_rule_id(
+    pfsense: SimpleNamespace, ridentifier: Any
+) -> None:
+    await PfSenseConnector.register_operations()
+    call = _delete_call(await _pfsense_target(_TENANT_A), ridentifier)
+    preview = await preview_operation(operator(_TENANT_A), call)
+    assert preview["status"] == "error", preview
+    assert not preview.get("preview_hash")
+    assert pfsense.commands == []

@@ -21,8 +21,9 @@ One wrong rule can cut off a whole network. Steps 1 to 3 only read.
 - `pfsense.interface.list` shows system names such as `igb0`. A rule takes
   the pfSense name: `lan`, `wan`, `opt1`. Ask the user which one it is, or
   call `pfsense.config.show` with `section: interfaces`. It waits for approval.
-- `ridentifier` is the ID of a rule: 9 digits that you choose. Write it down.
-  You need it to remove the rule.
+- `ridentifier` is the ID of a rule. You choose it: 9 digits, and the first is
+  not 0 (`100000000` to `999999999`). Write it down. You need it to remove the
+  rule.
 
 ## Add a rule
 
@@ -34,10 +35,10 @@ One wrong rule can cut off a whole network. Steps 1 to 3 only read.
 3. **Is there a port forward?** Call `pfsense.nat.rules`. pfSense changes the
    destination first. The rule must then name the inside address.
 4. **Preview it.** Call `preview_operation` for `pfsense.filter.rule.add` with
-   `type`, `interface`, `source`, `destination`, `protocol`,
-   `destination_port` and a `descr` that says why. Show it to the user. Leave
-   nothing at `any` that you can name. `position` is `top` unless you say
-   `bottom`.
+   your `ridentifier`, `type`, `interface`, `source`, `destination`,
+   `protocol` and a `descr` that says why. Give `destination_port` only when
+   `protocol` is `tcp`, `udp` or `tcp/udp`. Show it to the user. Leave nothing
+   at `any` that you can name. `position` is `top` unless you say `bottom`.
 5. **Add it** with the same values. It waits for approval.
 6. **Check it.** `verified` must be true. Then read
    `pfsense.firewall.rules` again and test the traffic.
@@ -47,10 +48,19 @@ them with `pfsense.firewall.state`.
 
 ## Remove a rule
 
-Call `preview_operation` for `pfsense.filter.rule.delete` with the
-`ridentifier`. Check that it names your rule. Then call the delete with the
-`preview_hash` from that answer. It waits for approval and has no undo.
-`not_found` means that the rule is already gone.
+1. **Check the rule first.** Call `pfsense.firewall.rules` and find the line
+   with your `ridentifier`. Is it the rule that must go? A disabled rule is not
+   in this list. Then call `pfsense.config.show` with `section: filter`, where
+   the ID is the `tracker` of the rule. That call waits for approval.
+2. **Get the hash.** Call `preview_operation` for `pfsense.filter.rule.delete`
+   with the `ridentifier`. It checks the form of the ID and gives the
+   `preview_hash`. It does not contact pfSense, so it does not show the rule
+   or say whether it exists: `plan_shown` is false.
+3. **Delete it** with the same `ridentifier` and the `preview_hash`. Now MEHO
+   reads pfSense and puts the rule on the approval request, under
+   `blast_radius.object`. Ask the approver to check it there. There is no undo.
+4. **Check it.** `status` must be `deleted` and `verified` must be true.
+   `not_found` means that the rule went away after the request was made.
 
 ## When it fails
 
@@ -60,6 +70,7 @@ Call `preview_operation` for `pfsense.filter.rule.delete` with the
 | `conflict` | Another rule has this ID. Choose a new one. |
 | `unknown_interface` | Wrong name. See "Names". |
 | `mgmt_path`, `mgmt_path_unknown` | The rule could cut off MEHO. Make it narrower. Do not work around it. |
+| `blast_radius_required` | No approval request was made. No rule or more than one has this ID, or MEHO could not read pfSense. Do step 1 of "Remove a rule" again. |
 | `nat_associated` | The rule belongs to a port forward. Leave it. |
 | No answer, or a timeout | The state is unknown. Read the rules before you try again. |
 

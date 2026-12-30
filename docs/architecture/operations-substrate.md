@@ -469,11 +469,13 @@ Returns the operation groups for a connector that are visible to the agent. Tena
 
 The agent uses this **first** when it doesn't know which group to search within.
 
-### `search_operations(connector_id, query, group=None, limit=10)`
+### `search_operations(connector_id, query=None, group=None, limit=10)`
 
 Hybrid BM25 + cosine + RRF retrieval over `endpoint_descriptor` rows scoped to a connector and (optionally) a group. Same RRF algorithm `meho_backplane.retrieval.retriever` ships for the `documents` table. Per-signal scores + ranks are surfaced so the agent (and operators debugging) can see whether a hit came from lexical match, semantic match, or both.
 
 `limit` is clamped to `SEARCH_LIMIT_MAX = 50` — matches the per-signal candidate-pull; more than that returns a strict subset of the same fused list with no extra signal.
+
+With a `group` and no `query`, nothing is ranked: the answer lists the operations of that group in `op_id` order with `outcome: listed`, and `operations_more` counts the ones that did not fit under `limit`.
 
 ### `call_operation(connector_id, op_id, target=None, params={})`
 

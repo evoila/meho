@@ -960,13 +960,33 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
 
 The `outputSchema` is a top-level `oneOf` of the ranked shape (hits plus
 the `outcome` fields described in the next section) and the exact-op
-shape. The `inputSchema` needs `query` or `op_id` through a
+shape. The `inputSchema` needs `query`, `op_id` or `group` through a
 top-level `anyOf`; that combinator is removed from the wire copy (see
 `_wire_safe_input_schema`) and still checked on the server. The REST
 twin is `GET /api/v1/operations/search?op_id=...` (and
 `include_scores=true`); the CLI twin is
 `meho operation search <connector_id> --op-id <op_id>` (and `--scores`).
 Code: `operations/_contract.py`, `operations/meta_tools.py`.
+
+**A group without a query.** Small models often send only `connector_id`
+and `group`. That call lists the operations of the group in `op_id` order,
+with the same fields as a ranked hit (never the scores). The outcome is
+`listed`: nothing is ranked, so the first entry is not a pick. The list
+holds at most `limit` operations (default 10, at most 50);
+`operations_more` counts the ones left out and is absent when the list is
+complete. Raw operations stay hidden as in a search, and `raw_operations`
+counts them. An empty or `null` `group` counts as not given. The REST twin
+is `GET /api/v1/operations/search?group=...` without `q`; the CLI twin is
+`meho operation search <connector_id> --group <key>`. Code:
+`operations/_search_group_list.py`. Tests:
+`backend/tests/test_search_group_list.py`.
+
+**When an input is missing.** A call with none of the three is refused
+with `-32602`, and the text names what to add: `required property missing,
+add at least one of: "query", "op_id", "group"`. The same wording comes
+back for every tool and operation whose schema has an `anyOf` of `required`
+lists (`_any_of` in `operations/_param_errors.py`). It holds names from the
+schema only, never a value or a key the caller sent.
 
 ### Why a search found nothing, or nothing good (#3670)
 
@@ -988,6 +1008,7 @@ Every other result has an `outcome` field:
 |---|---|---|
 | `matched` | The top hit matched the query's words and is clearly ahead. | Check `safety_level` and `requires_approval`, then call it. |
 | `ambiguous` | Hits came back, but the top hit matched no query word (it is only close in meaning), or the top two are nearly tied. | Do not call any hit. Narrow the search first. |
+| `listed` | No `query` was given: the hits are the operations of the `group`, not ranked. | Choose one by its `summary`, then read its contract with `op_id`. |
 | `no_match` | The connector has enabled operations, but none matched. | Do not call anything. Search again with other words. |
 | `unknown_group` | The `group` filter names no visible group. | Retry with a group key from `narrowing`. |
 | `zero_enabled_operations` | The connector is loaded, but no operation is enabled for this caller. | Do not call it. An operator must enable operations. |

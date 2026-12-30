@@ -1118,9 +1118,9 @@ The 422 is the load-bearing replacement for the silent-ignore foot-gun:
 the operator learns at the boundary that the two disagree, instead of
 having one quietly win.
 
-`operations/search`'s `q` is *required-via-either-name* — the search has
-nothing to match without one — so the handler raises
-`422 missing_query` when neither `q` nor `query` is supplied (the prior
+`operations/search`'s `q` is *required-via-either-name* unless `op_id` or
+`group` is set (`group` alone lists that group), so the handler raises
+`422 missing_query` when none of them is supplied (the prior
 shape made `query` a framework-required param; the typed 422 preserves
 that contract while letting either name satisfy it). The kb / memory
 list surfaces treat a missing filter as "no filter" (full page).

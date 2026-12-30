@@ -2024,7 +2024,9 @@ narrow-waist contract.
   (optionally narrowed to one `group_key`) and renders the top hits
   with their `safety_level`. `--limit` is clamped by the API at 50.
   `--scores` shows the ranking score; the backplane sends it only to a
-  `tenant_admin` (#3668). With `--op-id <op_id>` (no query needed) it
+  `tenant_admin` (#3668). With `--group` and no query it lists the
+  operations of that group in `op_id` order and says how many `--limit`
+  left out. With `--op-id <op_id>` (no query needed) it
   prints that one operation's call contract instead: parameter
   schema, examples, target rule, result shape and retry rules.
 - `meho operation call <connector_id> <op_id> --target <slug> [--params ...] [--work-ref <ticket>] [--preview-hash <hash>] [--async]`

@@ -308,9 +308,10 @@ class OperationSearchRecord(Base):
     deletes rows older than that window. Migration ``0147`` makes the table.
 
     * ``transport`` -- ``mcp``, ``rest`` or ``agent`` (a hosted agent run).
-    * ``mode`` -- ``ranked`` (a query) or ``exact`` (one ``op_id``).
-    * ``op_ids`` -- the returned operation ids, in rank order.
-    * ``query_hash`` -- SHA-256 of the query text; ``NULL`` in exact mode.
+    * ``mode`` -- ``ranked`` (a query), ``group`` (a group without a query)
+      or ``exact`` (one ``op_id``).
+    * ``op_ids`` -- the returned operation ids, in the order of the answer.
+    * ``query_hash`` -- SHA-256 of the query text; ``NULL`` without a query.
     * ``query_text`` -- the query itself, only when
       ``KEEP_SEARCH_QUESTION_TEXT`` is on. Otherwise ``NULL``.
     """

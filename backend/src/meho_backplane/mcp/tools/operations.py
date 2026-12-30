@@ -563,6 +563,11 @@ _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
             "items": {"type": "string"},
             "maxItems": SEARCH_NARROWING_MAX,
         },
+        "operations_more": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Group listing: operations left out by `limit`.",
+        },
         **SEARCH_RAW_OUTPUT_PROPERTY,
     },
     "required": ["hits", "query_duration_ms", "outcome", "narrowing"],
@@ -702,14 +707,16 @@ register_mcp_tool(
             "(narrow with `group` from `list_operation_groups` when broad). "
             "Check each hit's `safety_level` and `requires_approval` before "
             "`call_operation`. Args: `connector_id` (`<impl_id>-<version>`, not "
-            "product name), `query`, optional `group`, `limit` (default 10, max 50). "
+            "product name), `query`, `group` or both, `limit` (default 10, max 50). "
+            "`group` without `query` lists the group. "
             "EXACT-OP MODE: pass `op_id` instead of `query` BEFORE `call_operation` "
             "for one `operation` contract (`parameter_schema`, examples, whether "
             "`target` NAME is needed, `result_shape`/`result_query` handle, retry "
             "rules). Errors (`-32602`): `unknown_op`, `unknown_connector`, "
             "`connector_not_ingested` (run `data.next_step.verb`, then retry). "
             "`outcome`: `matched` (call top hit), `ambiguous` (narrow first; do not "
-            "call), `no_match` (do not call), `unknown_group` (see `narrowing`), "
+            "call), `listed` (unranked group: choose by `summary`), `no_match` (do not "
+            "call), `unknown_group` (see `narrowing`), "
             "`zero_enabled_operations`, `package_not_installed` (see `advisory`), "
             "`code_not_installed` (also in exact-op mode). `advisory` and "
             "`narrowing` explain non-`matched` outcomes." + INCLUDE_RAW_LINE
@@ -732,7 +739,7 @@ register_mcp_tool(
                 },
                 "group": {
                     "type": ["string", "null"],
-                    "description": "Optional `group_key` filter.",
+                    "description": "`group_key` filter; without `query`: list this group.",
                 },
                 "limit": {
                     "type": "integer",
@@ -757,14 +764,19 @@ register_mcp_tool(
                 **INCLUDE_RAW_INPUT_PROPERTY,
             },
             "required": ["connector_id"],
-            # Either `query` (ranked mode) or `op_id` (exact-op mode) is
-            # needed. `anyOf` is stripped from the wire schema (the
-            # Anthropic Messages API rejects top-level combinators), so
-            # the description carries the rule to agents; the server-side
-            # jsonschema check in mcp/handlers.py still enforces it.
+            # One of `query` (ranked mode), `op_id` (exact-op mode) or a
+            # `group` with a name in it (group listing) is needed. `anyOf` is
+            # stripped from the wire schema (the Anthropic Messages API rejects
+            # top-level combinators), so the description carries the rule to
+            # agents; the server-side jsonschema check in mcp/handlers.py
+            # still enforces it.
             "anyOf": [
                 {"required": ["query"]},
                 {"required": ["op_id"]},
+                {
+                    "required": ["group"],
+                    "not": {"properties": {"group": {"enum": [None, ""]}}},
+                },
             ],
             "additionalProperties": False,
         },

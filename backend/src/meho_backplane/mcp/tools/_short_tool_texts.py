@@ -252,7 +252,8 @@ READ_DOCS_SHORT: Final = ShortText(
 SEARCH_OPERATIONS_SHORT: Final = ShortText(
     description=(
         "Find a connector's operations by words. Narrow with a `group` from "
-        "`list_operation_groups` when the words are broad. Check each hit's "
+        "`list_operation_groups` when the words are broad; `group` without "
+        "`query` lists that group. Check each hit's "
         "`safety_level` and `requires_approval`.\n"
         "Before `call_operation`, call again with `op_id` instead of `query`: you "
         "get the exact `parameter_schema`, examples, whether a `target` is needed "
@@ -261,10 +262,10 @@ SEARCH_OPERATIONS_SHORT: Final = ShortText(
         "`unknown_op`, `unknown_connector`, `connector_not_ingested` (a "
         "person does `data.next_step.verb`).\n"
         "`outcome`: `matched` (call the top hit), `ambiguous` (do not call; "
-        "narrow first), `no_match` (never call an operation the search did not "
-        "return), `unknown_group` (see `narrowing`), `zero_enabled_operations`, "
-        "`package_not_installed`, `code_not_installed` (do not call). `advisory` "
-        "and `narrowing` say what to do next." + INCLUDE_RAW_LINE
+        "narrow first), `listed` (choose by `summary`), `no_match` (never call an "
+        "operation the search did not return), `unknown_group` (see `narrowing`), "
+        "`zero_enabled_operations`, `package_not_installed`, `code_not_installed` "
+        "(do not call). `advisory` and `narrowing` say what to do next." + INCLUDE_RAW_LINE
     ),
     inputs={
         "connector_id": "`<impl_id>-<version>`.",

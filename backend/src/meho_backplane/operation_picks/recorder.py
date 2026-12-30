@@ -138,6 +138,13 @@ def _search_result(
     return (outcome if isinstance(outcome, str) else "error"), _hit_ids(answer)
 
 
+def _mode(op_id: str | None, query: str | None, group_key: str | None) -> str:
+    """Return the stored mode of one search: ``exact``, ``group`` or ``ranked``."""
+    if op_id is not None:
+        return "exact"
+    return "group" if group_key and not (query or "").strip() else "ranked"
+
+
 def _search_row(
     operator: Operator,
     arguments: dict[str, Any],
@@ -155,6 +162,7 @@ def _search_row(
     outcome, op_ids = _search_result(answer, error, op_id)
     raw_query = arguments.get("query")
     query = raw_query if op_id is None and isinstance(raw_query, str) else None
+    group_key = _text(arguments.get("group")) if op_id is None else None
     store_text = query is not None and get_settings().keep_search_question_text
     return OperationSearchRecord(
         id=uuid.uuid4(),
@@ -165,8 +173,8 @@ def _search_row(
         request_id=current_request_id(),
         transport=transport,
         connector_id=connector_id,
-        mode="ranked" if op_id is None else "exact",
-        group_key=_text(arguments.get("group")) if op_id is None else None,
+        mode=_mode(op_id, query, group_key),
+        group_key=group_key,
         search_limit=_limit(arguments.get("limit", 10)) if op_id is None else None,
         outcome=outcome,
         hit_count=len(op_ids),

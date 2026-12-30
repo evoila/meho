@@ -47,7 +47,7 @@ ends; the link to the search does not change.
 
 ### The search record (`operation_search_record`)
 
-One row for each search, in ranked mode and in exact-operation mode.
+One row for each search: ranked, group listing or exact-operation mode.
 
 | Field | Meaning |
 |---|---|
@@ -57,10 +57,10 @@ One row for each search, in ranked mode and in exact-operation mode.
 | `request_id` | The request id, when there is one. |
 | `transport` | `mcp`, `rest` or `agent`. |
 | `connector_id`, `group_key`, `search_limit` | What was searched. `group_key` and `search_limit` are empty in exact mode. |
-| `mode` | `ranked` or `exact`. |
+| `mode` | `ranked` (a query), `group` (a group without a query) or `exact`. |
 | `outcome` | The search's `outcome` field (`matched`, `ambiguous`, `no_match`, ...). `exact_op` for a found operation in exact mode. For a refused search: `rate_limited`, `unknown_op`, `unknown_connector`, `connector_not_ingested` or `error`. |
 | `hit_count`, `op_ids` | The returned operation ids, in rank order. |
-| `query_hash` | SHA-256 of the query text. Empty in exact mode. |
+| `query_hash` | SHA-256 of the query text. Empty without a query. |
 | `query_text` | The query text, only when `KEEP_SEARCH_QUESTION_TEXT` is on (at most 2000 characters). |
 
 ### The call record (`operation_call_record`)

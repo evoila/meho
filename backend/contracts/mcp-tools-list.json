@@ -6015,10 +6015,15 @@
                 "maxItems": 20,
                 "type": "array"
               },
+              "operations_more": {
+                "minimum": 1,
+                "type": "integer"
+              },
               "outcome": {
                 "enum": [
                   "matched",
                   "ambiguous",
+                  "listed",
                   "no_match",
                   "unknown_group",
                   "zero_enabled_operations",

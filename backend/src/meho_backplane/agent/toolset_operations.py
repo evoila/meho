@@ -30,9 +30,9 @@ Two gates run before each handler, because ``pydantic_ai.Tool.from_schema``
 does not check the arguments against the schema:
 
 * the arguments are checked against the registered MCP ``inputSchema``
-  minus the left-out fields. That schema still has the rule "``query`` or
-  ``op_id``" that the wire schema leaves out, so ``search_operations``
-  without both goes back to the model as a retry instead of a crash;
+  minus the left-out fields. That schema still has the rule "``query``,
+  ``op_id`` or ``group``" that the wire schema leaves out, so
+  ``search_operations`` without any of them goes back to the model as a retry instead of a crash;
 * an unknown ``op_id`` in exact-op mode goes back to the model as a failed
   tool result with ``reason: unknown_op``, so the run goes on.
 

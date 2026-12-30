@@ -364,6 +364,16 @@ async def _seed_safe_row(key: tuple[str, str, str, str], *, source_kind: str) ->
     return descriptor_id
 
 
+#: The surfaces that show the level a call gets. Nobody confirmed the
+#: facts of the imported row here, so a call of it is ``dangerous`` and waits.
+_LISTS = ("call contract", "search", "console page", "operation read")
+
+
+def _pop_lists(seen: dict[str, tuple[str, bool]]) -> dict[str, tuple[str, bool]]:
+    """Take the answers of :data:`_LISTS` out of *seen*; the others show the row's own level."""
+    return {name: seen.pop(name) for name in _LISTS}
+
+
 async def _every_surface(
     key: tuple[str, str, str, str], descriptor_id: uuid.UUID, operator: Operator
 ) -> dict[str, tuple[str, bool]]:
@@ -434,8 +444,10 @@ async def test_unmarked_credential_read_is_caution_with_approval_on_every_surfac
 
     seen = await _every_surface(key, descriptor_id, _admin(uuid.uuid4()))
 
-    assert seen == dict.fromkeys(seen, ("caution", True))
     assert len(seen) == 7
+    if source_kind == "ingested":
+        assert _pop_lists(seen) == dict.fromkeys(_LISTS, ("dangerous", True))
+    assert seen == dict.fromkeys(seen, ("caution", True))
 
 
 @pytest.mark.asyncio
@@ -453,6 +465,8 @@ async def test_marked_credential_read_stays_safe_on_every_surface(
     seen = await _every_surface(key, descriptor_id, _admin(uuid.uuid4()))
 
     previewed = seen.pop("preview")
+    if source_kind == "ingested":
+        assert _pop_lists(seen) == dict.fromkeys(_LISTS, ("dangerous", True))
     assert seen == dict.fromkeys(seen, ("safe", False))
     # The preview says whether this call waits (#8170): an imported
     # operation with no preview waits on every call, a typed one runs.

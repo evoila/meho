@@ -213,7 +213,7 @@ def test_text_is_readable_in_every_theme(
             page.locator("[data-select-node]").first.click()
             expect(page.locator("#node-drawer")).to_contain_text("Node detail")
             texts = page_text(page)
-            # The side menu adds only ten links: nine workspaces and Settings.
+            # The side menu adds only nine links: eight workspaces and Settings.
             assert len(texts) > 75, "the check found almost no text"
             if found := too_low(texts):
                 low[view] = found

@@ -1,0 +1,45 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+
+  The parameters of an operation as a table, for the detail window. The
+  schema itself is one click away.
+
+  Context:
+    param_form -- ParamForm: the fields
+    descriptor -- OperationDescriptor: for the schema as JSON
+-#}
+{% if param_form.fields %}
+  <div class="max-h-72 overflow-y-auto rounded-box border border-base-300">
+    <table class="table table-sm table-fixed">
+      <thead class="sticky top-0 z-10 bg-base-200 text-xs text-muted">
+        <tr><th class="w-2/5">Name</th><th>What it is</th></tr>
+      </thead>
+      <tbody>
+        {% for field in param_form.flat %}
+          <tr class="align-top" data-param-row="{{ field.dotted }}">
+            <td>
+              <span class="font-mono text-xs wrap-anywhere">{{ field.dotted }}</span>
+              <span class="block text-xs text-subtle">{{ field.type_label }}{% if field.required %} &middot; required{% endif %}</span>
+            </td>
+            <td class="text-xs wrap-anywhere">
+              {{ field.description or "—" }}
+              {% if field.hint %}<span class="block text-subtle">{{ field.hint }}</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% elif param_form.drawable %}
+  <p class="text-xs text-subtle">No parameters.</p>
+{% else %}
+  <p class="text-xs text-subtle">The operation does not say which parameters it takes.</p>
+{% endif %}
+{% if descriptor.parameter_schema %}
+  <details class="mt-2">
+    <summary class="cursor-pointer text-xs text-muted">Schema as JSON</summary>
+    <pre class="mt-1 max-h-64 overflow-auto rounded bg-base-300/40 px-2 py-1 text-xs"><code>{{ descriptor.parameter_schema | tojson(indent=2) }}</code></pre>
+  </details>
+{% endif %}

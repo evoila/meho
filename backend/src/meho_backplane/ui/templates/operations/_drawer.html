@@ -50,10 +50,10 @@
 {% from "_icons.html" import icon %}
 {% from "_picker.html" import picker %}
 <dialog id="operations-drawer" class="modal" aria-label="Operation detail">
-  <div class="modal-box max-w-2xl">
+  <div class="modal-box max-h-[calc(100dvh-4rem)] max-w-2xl">
     <div class="flex items-start justify-between gap-4">
       <div class="min-w-0">
-        <h3 class="truncate font-mono text-lg font-semibold" id="operations-drawer-title">
+        <h3 class="font-mono text-base font-semibold wrap-anywhere" id="operations-drawer-title">
           {{ descriptor.op_id }}
         </h3>
         {% if descriptor.summary %}
@@ -118,20 +118,16 @@
         <div>
           <div class="meho-overline mb-1">Request</div>
           <p class="font-mono text-xs">
-            {% if descriptor.method %}<span class="font-semibold">{{ descriptor.method }}</span>{% endif %}
+            {% if descriptor.method %}<span class="font-semibold">{{ descriptor.method }}</span> {% endif -%}
             {% if descriptor.path %}<span>{{ descriptor.path }}</span>{% endif %}
           </p>
         </div>
       {% endif %}
 
-      {#- Parameter schema (operator-safe): rendered as pretty JSON. -#}
+      {#- The parameters (operator-safe), as a table; the schema below it. -#}
       <div>
         <div class="meho-overline mb-1">Parameters</div>
-        {% if descriptor.parameter_schema %}
-          <pre class="max-h-64 overflow-auto rounded bg-base-300/40 px-2 py-1 text-xs"><code>{{ descriptor.parameter_schema | tojson(indent=2) }}</code></pre>
-        {% else %}
-          <p class="text-xs text-subtle">No parameters.</p>
-        {% endif %}
+        {% include "operations/_param_list.html" %}
       </div>
 
       {#- Preview panel (Task #1880): the read-only would-be-request action.
@@ -159,29 +155,20 @@
           >
             <input type="hidden" name="connector_id" value="{{ connector_id }}" />
             <input type="hidden" name="op_id" value="{{ descriptor.op_id }}" />
-            <label>
-              <span class="mb-1 text-xs text-muted">Target <span class="text-subtle">(name; leave blank for a target-less op)</span></span>
+            <label class="flex flex-col gap-1" data-clears-preview>
+              <span class="text-sm font-medium">Target</span>
               <input
                 type="text"
                 name="target"
                 maxlength="256"
-                class="input input-sm w-full font-mono"
+                class="input input-sm w-full"
                 placeholder="e.g. prod-k8s"
                 aria-label="Target name"
                 {{ picker("targets") }}
               />
+              <span class="text-xs text-muted">The system to call. Leave it empty for an operation without a target.</span>
             </label>
-            <label>
-              <span class="mb-1 text-xs text-muted">Params <span class="text-subtle">(JSON object)</span></span>
-              <textarea
-                name="params"
-                rows="4"
-                maxlength="65536"
-                class="textarea textarea-sm w-full font-mono text-xs"
-                placeholder='{"path": "secret/data/app"}'
-                aria-label="Operation params as JSON"
-              ></textarea>
-            </label>
+            {% include "operations/_params.html" %}
             <button type="submit" class="btn btn-outline btn-sm gap-1" data-action="preview">
               {{ icon("search", class="size-4") }}
               Preview request

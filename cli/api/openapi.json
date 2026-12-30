@@ -30203,7 +30203,7 @@
           "ui-audit"
         ],
         "summary": "Ui Audit Results",
-        "description": "``GET /ui/audit/results`` -- the filter-submit + pager fragment.\n\n``partial=rows`` (the \"Load more\" append fetch) renders ONLY the\npage's rows plus an out-of-band pager re-render; any other value\nrenders the full ``audit/_results.html`` console block. A foreign\n``partial`` value is rejected (422) rather than silently coerced.\n\n``?agent_session_id=<id>`` is the T3 replay over-cap pivot's flat\nfilter: it has no form field but threads to ``query_audit`` so the\nfragment (and the \"Load more\" continuation) stays scoped to that one\nsession rather than the unfiltered tenant-wide list.",
+        "description": "``GET /ui/audit/results`` -- the filter-submit + pager fragment.\n\n``partial=rows`` (the \"Load more\" append fetch) renders ONLY the\npage's rows plus an out-of-band pager re-render; any other value\nrenders the full ``audit/_results.html`` console block. A foreign\n``partial`` value is rejected (422) rather than silently coerced.\n\n``after_day`` is the day of the last row the list already shows, so the\nappended rows do not repeat its heading. It changes nothing else.\n\n``?agent_session_id=<id>`` is the T3 replay over-cap pivot's flat\nfilter: it has no form field but threads to ``query_audit`` so the\nfragment (and the \"Load more\" continuation) stays scoped to that one\nsession rather than the unfiltered tenant-wide list.",
         "operationId": "ui_audit_results_ui_audit_results_get",
         "parameters": [
           {
@@ -30333,6 +30333,17 @@
               "type": "string",
               "default": "",
               "title": "Partial"
+            }
+          },
+          {
+            "name": "after_day",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "default": "",
+              "title": "After Day"
             }
           }
         ],

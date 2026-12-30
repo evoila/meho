@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
 import asyncssh
 import httpx
@@ -62,6 +63,7 @@ from meho_backplane.targets.ssrf_guard import (
     assert_public_destination,
 )
 from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
+from meho_backplane.ui.templating import get_templates
 from tests._confirmed_facts import confirmed_facts
 from tests._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from tests.test_ui_operations import (  # noqa: F401  (_bff_env is an autouse fixture)
@@ -305,10 +307,20 @@ def test_all_three_steps_pass_and_the_read_is_audited() -> None:
     assert "Detected tcprod 3.1." in body
     assert 'data-run-status="ok"' in body
     assert "sent" in body
+    assert f'href="/ui/audit?op_id={quote(_PING)}&since=1h"' in body
     assert _PING in _audit_op_ids()
     stored = _load_target().fingerprint
     assert stored is not None
     assert stored["version"] == "3.1"
+
+
+@pytest.mark.parametrize("known", [{}, {"op_id": None}, {"op_id": ""}])
+def test_a_result_without_an_operation_id_has_no_audit_link(known: dict[str, Any]) -> None:
+    template = get_templates().env.get_template("operations/_result.html")
+    envelope = {"status": "ok", "result": {"pong": True}}
+    body = template.render(envelope=envelope, error_message=None, chain=None, **known)
+    assert 'data-run-status="ok"' in body
+    assert "data-run-audit-link" not in body
 
 
 def test_step_one_sends_the_same_secret_ref_and_drops_kept_logins(

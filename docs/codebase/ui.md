@@ -1261,17 +1261,16 @@ Tests: `tests/test_ui_tenant_switch.py`.
 
 ### The side menu and the workspaces
 
-The side menu has nine workspaces and **Settings**, which stays at the
+The side menu has eight workspaces and **Settings**, which stays at the
 bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
 
 | Workspace | Tabs |
 | --- | --- |
 | Home | Overview, Get started |
-| Activity | Broadcast, Audit |
+| Activity | Audit timeline, Live broadcast, Run operation |
 | Approvals | Pending, Run approvals, History, Chat channels (Admin only) |
 | Access & Policy | Policy, Grants, Risk levels, Roles, Blocked people |
 | Infrastructure | Targets, Topology, Connectors, Runners, Pairing |
-| Operations | Operations |
 | Automation | Health & Sensors, Runbooks, Schedules & Triggers |
 | Agents | Agents, Runs, Principals, Agent grants (Admin only) |
 | Knowledge | Knowledge Base, Docs Corpus, Memory, Conventions, Retrieval |
@@ -1285,7 +1284,7 @@ bottom. `WORKSPACES` in `ui/navigation.py` is the one list of them:
   Schedules & Triggers has three: Schedules (`/ui/scheduler`), Event sources
   (`/ui/event-sources`) and Automation add-on (`/ui/automation`). Each of these
   pages shows `_page_views.html` under its header, a row of links to the others.
-- **One page, no tabs.** A workspace with one page (Operations, Agents) shows
+- **One page, no tabs.** A workspace with one page shows
   no tab row.
 - **Which tab is marked.** The route passes `active_surface`, the key of the
   page. `base.html` marks that tab, and its workspace in the menu. A page in
@@ -1394,6 +1393,10 @@ click and after a manual edit of the field. The form fetches the
 a shared link opens the same view with the toolbar. Each filter value
 stays as the person sent it, spaces too, so a reload shows the same rows. "Load more"
 (`partial=rows`) leaves the address as it is.
+
+The rows stand under the day they happened (UTC). Each row shows the clock
+time in UTC and how long ago it was. "Load more" sends the last day shown
+(`after_day`), so a day heading appears once.
 
 Each list row (`audit/_results_rows.html`) shows the result as a colour
 badge, the time, the duration and a one-line summary. The summary uses
@@ -1610,6 +1613,57 @@ cached (skipped where `node` is missing).
 
 Installing needs HTTPS (or `localhost`). Opening the app needs the same
 network access as the console, for example the VPN.
+
+## Run operation page: the form comes from the operation
+
+The Run dialog and the Preview form draw one field for each parameter of the
+operation, so nobody has to write or copy JSON.
+
+- `ui/routes/operations/param_form.py` turns the JSON schema of the operation
+  into fields (`param_form`) and the submitted fields back into parameters
+  (`params_from_form`). Both run on the server, against the operation as the
+  tenant of the session sees it now.
+- `ui/routes/operations/submitted_params.py` is the one reader of the submitted
+  form. The call, the preview and the role check before the call
+  (`require_ui_call_role`) all use it, so a Reader cannot ask for a change in
+  one view that the role check looks for in the other. A file in place of a
+  text, and values nested in more than 100 levels, refuse the call.
+- `operations/_params.html` draws the fields, `operations/_param_list.html`
+  the parameter table of the detail dialog. With more than four optional
+  parameters the optional ones are folded.
+- `params_mode` in the submitted form says which view is open: `form` reads
+  the fields (each is named `p:` and the JSON pointer of the parameter),
+  `json` reads the one JSON text in `params`. A submit without `params_mode`
+  is read as `json`.
+- An empty field is left out. A default is shown and never sent. A value
+  MEHO cannot read, a missing required parameter, an unknown field or a field
+  that comes twice refuses the call with 400, and MEHO calls nothing. The
+  answer names the parameters and never repeats a typed value.
+- A field cannot send an explicit `null` or an empty required list. The JSON
+  view can.
+- A parameter whose name or schema (`writeOnly`, `format: password`) says that
+  it is a secret is masked while it is typed. So is the free JSON of an
+  operation whose stored class says that its call carries a secret. The shown
+  preview hides its
+  value in the path, the query and the body
+  (`ui/routes/operations/preview_secrets.py`). The `preview_hash` is made
+  before that, so it still stands for the exact call.
+- When several parts of a schema (`allOf`, `$ref` and the words beside it)
+  describe the same parameter, the form and the preview join them. A secret
+  mark in any part counts, also when another part says `writeOnly: false`.
+  A mark can also stand in a list (`items`, `prefixItems`), on free keys
+  (`additionalProperties`), on names with a pattern (`patternProperties`), in
+  one shape of `anyOf` / `oneOf` (also at the top of the schema), or deeper
+  than the form draws fields. The form then hides the whole field that takes
+  the value; the preview hides only the marked part. A group is never hidden
+  as a whole, so the plain fields in it stay readable. Both read the schema
+  with `ui/routes/operations/param_schema.py`.
+- `static/src/app/operation-params.js` shows a refused preview, marks and
+  focuses the named fields, and clears a preview after an edit, so a Run
+  never carries the `preview_hash` of other parameters.
+- Tests: `backend/tests/test_ui_operation_param_form.py`,
+  `backend/tests/test_ui_operation_param_secrets.py` and
+  `backend/tests/browser/activity_hub_browser.py`.
 
 ## Operations page: Run answers at once (#5111)
 

@@ -1,0 +1,20 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+
+  What is wrong with the parameters, one line for each. Inside the error box
+  of a run or a preview. ``operation-params.js`` marks the named fields.
+
+  Context:
+    problems -- list[dict]: field (the form field, or ""), name, text
+-#}
+{% if problems is defined and problems %}
+  <ul class="mt-2 space-y-1 text-xs" data-param-problems>
+    {% for problem in problems %}
+      <li class="wrap-anywhere" data-param-problem="{{ problem.field }}">
+        {% if problem.name %}<span class="font-mono font-semibold">{{ problem.name }}</span>: {% endif %}{{ problem.text }}
+      </li>
+    {% endfor %}
+  </ul>
+{% endif %}

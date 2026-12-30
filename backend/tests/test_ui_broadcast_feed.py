@@ -267,7 +267,7 @@ def test_feed_page_renders_chrome_and_active_sidebar() -> None:
         response = client.get("/ui/broadcast")
     assert response.status_code == 200, response.text
     body = response.text
-    assert "<title>Broadcast" in body
+    assert "<title>Live broadcast" in body
     # Sidebar active-state on the Broadcast link.
     assert 'aria-current="page"' in body
     assert "menu-active" in body
@@ -501,7 +501,7 @@ def test_feed_fragment_puts_the_full_page_address_in_the_address_bar() -> None:
         bare = client.get("/ui/broadcast/feed")
 
     assert page.status_code == 200
-    assert "<title>Broadcast" in page.text
+    assert "<title>Live broadcast" in page.text
     assert 'value="agent-a"' in page.text
     assert head.status_code == 200
     assert head.content == b""

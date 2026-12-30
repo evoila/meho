@@ -115,13 +115,13 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
         PageRule("/ui/", "Overview", READER),
         PageRule("/ui/get-started", "Get started", OPERATOR),
         PageRule("/ui/first-start", "First-start checks", ADMIN),
-        PageRule("/ui/broadcast", "Broadcast", OPERATOR),
+        PageRule("/ui/broadcast", "Live broadcast", OPERATOR),
         PageRule("/ui/approvals", "Pending approvals", OPERATOR),
         PageRule("/ui/approvals/history", "Approval history", OPERATOR),
         PageRule("/ui/approvals/notifications", "Chat channels", ADMIN),
         PageRule("/ui/run-approvals", "Run approvals", OPERATOR),
-        PageRule("/ui/audit", "Audit", OPERATOR),
-        PageRule("/ui/operations", "Operations", OPERATOR),
+        PageRule("/ui/audit", "Audit timeline", OPERATOR),
+        PageRule("/ui/operations", "Run operation", OPERATOR),
         PageRule(
             "/ui/connectors",
             "Targets",
@@ -735,7 +735,7 @@ def test_every_role_reaches_its_pages_from_the_menu(
         switch = page.locator("nav.meho-nav").get_by_test_id("tenant-switch")
         assert switch.count() == (1 if role == PLATFORM_ADMIN else 0)
         links, reached = _hrefs(menu), set[str]()
-        assert len(links) == 10
+        assert len(links) == 9
         for number, href in enumerate(links):
             workspace = WORKSPACES[number]
             offered = [p.href for p in workspace.all_pages]

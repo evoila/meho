@@ -13,7 +13,7 @@
 {% from "_icons.html" import icon %}
 {% from "_tenant_label.html" import tenant_label %}
 
-{% block page_title %}Broadcast &middot; MEHO Operator Console{% endblock %}
+{% block page_title %}Live broadcast &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section
@@ -24,7 +24,7 @@
   <header class="flex flex-wrap items-start justify-between gap-4">
     <div class="min-w-0 flex-1 space-y-1">
       <h1 class="flex items-center gap-2 text-2xl font-semibold">
-        Broadcast{% include "_maturity_badge.html" %}
+        Live broadcast{% include "_maturity_badge.html" %}
       </h1>
       <p class="text-sm text-muted">
         Agent announcements in
@@ -52,12 +52,12 @@
     x-on:broadcast-show-overrides.window="tab = 'overrides'"
     class="space-y-4"
   >
-    <div role="tablist" class="tabs tabs-bordered">
+    <div role="tablist" class="tabs tabs-border">
       <button
         type="button"
         role="tab"
         class="tab"
-        :class="tab === 'live' ? 'tab-active' : ''"
+        :class="tab === 'live' ? 'tab-active' : 'text-muted!'"
         x-on:click="tab = 'live'"
         :aria-selected="(tab === 'live').toString()"
       >
@@ -67,7 +67,7 @@
         type="button"
         role="tab"
         class="tab"
-        :class="tab === 'history' ? 'tab-active' : ''"
+        :class="tab === 'history' ? 'tab-active' : 'text-muted!'"
         x-on:click="tab = 'history'"
         :aria-selected="(tab === 'history').toString()"
       >
@@ -77,7 +77,7 @@
         type="button"
         role="tab"
         class="tab"
-        :class="tab === 'overrides' ? 'tab-active' : ''"
+        :class="tab === 'overrides' ? 'tab-active' : 'text-muted!'"
         x-on:click="tab = 'overrides'"
         :aria-selected="(tab === 'overrides').toString()"
       >

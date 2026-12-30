@@ -40,7 +40,7 @@
     <button
       type="button"
       class="btn btn-sm btn-ghost"
-      hx-get="/ui/audit/results?cursor={{ next_cursor | urlencode }}&partial=rows"
+      hx-get="/ui/audit/results?cursor={{ next_cursor | urlencode }}&partial=rows{% if rows %}&after_day={{ rows[-1].day | urlencode }}{% endif %}"
       hx-target="#audit-results-rows"
       hx-swap="beforeend"
       hx-include="#audit-filter-form"

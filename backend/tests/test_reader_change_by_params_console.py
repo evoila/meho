@@ -9,20 +9,26 @@ call with the key ``secret`` in its params as a credential call, and a
 write at ``caution`` with no approval flag. The ``params`` field of the form
 is JSON text. Text that is not JSON, a value that is not a JSON object and
 JSON nested too deep for the parser are params the role check cannot read,
-so only what does not depend on the params decides. MEHO stores nothing
-and runs nothing for a Reader. An Operator keeps its answers.
+so only what does not depend on the params decides. The form also sends
+its fields (``params_mode=form``): the role check reads them the same way as
+the call. MEHO stores nothing and runs nothing for a Reader. An Operator
+keeps its answers.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select, update
 
 from meho_backplane import op_classes
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor, OperationRun
 from meho_backplane.op_classes import declare_credential_check
 from tests.test_reader_change_by_params import PARAMS_READ, PARAMS_WRITE, secret_in_params
 from tests.test_reader_change_refused_console import (
@@ -149,4 +155,82 @@ def test_an_operator_console_call_with_the_same_params_keeps_its_answer(
 
     answer = (response.status_code, "Cannot run" in response.text, len(received))
     assert answer == expected, response.text[:300]
+    assert _approval_requests() == 0
+
+
+#: The fields of the "form" view: a secret by its name, a marked secret
+#: reference, and a param that makes the call wait.
+_FIELDS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": {"type": "string"},
+        "secret": {"type": "string"},
+        "login_ref": {"type": "string", "x-meho-secret-ref": True},
+        "port": {"type": "integer"},
+    },
+}
+
+#: Case -> (op_id, the fields of the form) and the answer of a Reader, as in
+#: ``_READER_CASES``.
+_FIELD_CASES: dict[str, tuple[str, dict[str, str], tuple[int, bool, int] | None]] = {
+    "a credential call by its params": (PARAMS_READ, {"p:/secret": "made-up"}, None),
+    "a secret reference": (PARAMS_READ, {"p:/login_ref": "made/up"}, None),
+    "a param that waits": (PARAMS_READ, {"p:/port": "8443"}, None),
+    "a plain read": (PARAMS_READ, {"p:/path": "x"}, (200, False, 1)),
+    "a read with nothing filled in": (PARAMS_READ, {"p:/secret": ""}, (200, False, 1)),
+    "a read with a wrong field": (PARAMS_READ, {"p:/port": "many"}, (400, True, 0)),
+    "a read with an unknown field": (PARAMS_READ, {"p:/gone": "x"}, (400, True, 0)),
+    "a write with a wrong field": (PARAMS_WRITE, {"p:/port": "many"}, None),
+    "a write": (PARAMS_WRITE, {"p:/path": "x"}, None),
+}
+
+
+def _stored_runs() -> int:
+    async def _count() -> int:
+        async with get_sessionmaker()() as session:
+            query = select(func.count()).select_from(OperationRun)
+            return int((await session.execute(query)).scalar_one())
+
+    return asyncio.run(_count())
+
+
+@pytest.fixture
+def with_fields(stand_ins: None) -> Iterator[None]:
+    """The stand-in operations with inputs, one of which makes a call wait."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                update(EndpointDescriptor).values(parameter_schema=_FIELDS_SCHEMA)
+            )
+
+    asyncio.run(_do())
+    before = op_classes._WAIT_WHEN_SET.copy()
+    op_classes.declare_wait_when_set(PARAMS_READ, ["port"])
+    yield
+    op_classes._WAIT_WHEN_SET.clear()
+    op_classes._WAIT_WHEN_SET.update(before)
+
+
+@pytest.mark.parametrize("case", list(_FIELD_CASES))
+@pytest.mark.usefixtures("_wait_for_the_answer", "with_fields")
+def test_a_reader_cannot_ask_for_a_change_with_the_fields_of_the_form(
+    monkeypatch: pytest.MonkeyPatch,
+    reader: tuple[TestClient, str],  # noqa: F811
+    case: str,
+) -> None:
+    client, csrf = reader
+    received = _patch_call_operation(monkeypatch, {"status": "ok", "result": {}, "extras": {}})
+    op_id, fields, expected = _FIELD_CASES[case]
+    # The closed JSON view says something harmless: it must not count.
+    data = {**_form(op_id, "{}"), "params_mode": "form", **fields}
+
+    response = client.post("/ui/operations/call", headers=_csrf_headers(csrf), data=data)
+
+    if expected is None:
+        assert (response.status_code, response.json()) == (403, _BODY)
+        assert (received, _stored_runs()) == ([], 0)
+    else:
+        answer = (response.status_code, "Cannot run" in response.text, len(received))
+        assert answer == expected, response.text[:300]
     assert _approval_requests() == 0

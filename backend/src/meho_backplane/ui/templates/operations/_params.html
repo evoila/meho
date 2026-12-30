@@ -1,0 +1,134 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+
+  The parameters of one operation, inside a form that posts to
+  ``/ui/operations/call`` or ``/ui/operations/preview``. Used by the run
+  window and by the preview in the detail window.
+
+  Two views: Form has one field for each parameter; JSON takes the whole
+  object. ``params_mode`` says which one is open, and only that one is sent.
+  The switch is a pair of radio buttons, so it needs no script. The fields
+  carry no ``required`` or ``pattern``: a browser would stop the form on a
+  field that is not in view, or drop a number it cannot read. The server
+  checks every answer (``ui/routes/operations/param_form.py``).
+
+  ``data-clears-preview``: any change in here makes the shown preview stale
+  (``static/src/app/operation-params.js``).
+
+  Context:
+    param_form -- ParamForm: the fields, and a sample of the JSON
+-#}
+{% from "_icons.html" import icon %}
+
+{#- Dots for a secret, until the "Show" box of its field is ticked. -#}
+{%- set hides_text = "[-webkit-text-security:disc] group-has-[[data-show-secret]:checked]:[-webkit-text-security:none]" -%}
+
+{%- macro control(field) -%}
+  {%- set described = (field.uid ~ "-text") if field.description or field.hint else none -%}
+  {%- if field.kind in ("choice", "boolean") -%}
+    <select id="{{ field.uid }}" name="{{ field.wire }}" class="select select-sm w-full" {% if field.required %}aria-required="true"{% endif %} {% if described %}aria-describedby="{{ described }}"{% endif %}>
+      {% if not (field.required and field.options | length == 1) %}
+        <option value="">{{ "Choose…" if field.required else "Not set" }}</option>
+      {% endif %}
+      {% for wire, label in field.options %}
+        <option value="{{ wire }}">{{ label }}</option>
+      {% endfor %}
+    </select>
+  {%- elif field.kind == "choices" -%}
+    <div id="{{ field.uid }}" role="group" aria-labelledby="{{ field.uid }}-label" class="flex flex-wrap gap-x-4 gap-y-1" {% if described %}aria-describedby="{{ described }}"{% endif %}>
+      {% for wire, label in field.options %}
+        <label class="flex min-w-0 items-center gap-2 text-sm">
+          <input type="checkbox" name="{{ field.wire }}" value="{{ wire }}" class="checkbox checkbox-sm" />
+          <span class="min-w-0 wrap-anywhere">{{ label }}</span>
+        </label>
+      {% endfor %}
+    </div>
+  {%- elif field.kind in ("integer", "number") -%}
+    <input id="{{ field.uid }}" type="text" inputmode="{{ 'numeric' if field.kind == 'integer' else 'decimal' }}" name="{{ field.wire }}" class="input input-sm w-full{% if field.secret %} {{ hides_text }}{% endif %}" placeholder="{{ field.placeholder }}" autocomplete="off" {% if field.secret %}data-secret-param{% endif %} {% if field.required %}aria-required="true"{% endif %} {% if described %}aria-describedby="{{ described }}"{% endif %} />
+  {%- else -%}
+    {#- A text may have more lines (a key, a manifest), so it is never a
+        one-line input: that one drops the line breaks. -#}
+    <textarea id="{{ field.uid }}" name="{{ field.wire }}" rows="{{ 1 if field.kind in ('text', 'scalar') else 3 }}" class="textarea textarea-sm field-sizing-content max-h-60 w-full resize-y {{ 'min-h-8' if field.kind in ('text', 'scalar') else 'min-h-18 font-mono text-xs' }}{% if field.secret %} {{ hides_text }}{% endif %}" placeholder="{{ field.placeholder }}" autocomplete="off" autocapitalize="off" spellcheck="false" {% if field.secret %}data-secret-param{% endif %} {% if field.required %}aria-required="true"{% endif %} {% if described %}aria-describedby="{{ described }}"{% endif %}></textarea>
+  {%- endif -%}
+{%- endmacro -%}
+
+{%- macro heading(field) -%}
+  <span class="min-w-0 font-medium wrap-anywhere">{{ field.name }}</span>
+  <span class="text-xs font-normal text-subtle">
+    {{- field.type_label -}}
+    {%- if field.kind in ("lines", "integers") %}, one per line{% endif -%}
+    {%- if field.required %} &middot; <span class="font-medium text-base-content">required</span>{% endif -%}
+  </span>
+{%- endmacro -%}
+
+{%- macro param(field) -%}
+  {% if field.kind == "group" %}
+    <fieldset class="min-w-0 space-y-3 border-l-2 border-base-300 pl-3" data-param="{{ field.dotted }}">
+      <legend class="flex flex-wrap items-baseline gap-x-2 text-sm">{{ heading(field) }}</legend>
+      {% if field.description %}<p class="text-xs text-muted wrap-anywhere">{{ field.description }}</p>{% endif %}
+      {% for child in field.children %}{{ param(child) }}{% endfor %}
+    </fieldset>
+  {% else %}
+    <div class="group flex min-w-0 flex-col gap-1" data-param="{{ field.dotted }}">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+        {% if field.kind == "choices" %}
+          <span id="{{ field.uid }}-label" class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">{{ heading(field) }}</span>
+        {% else %}
+          <label for="{{ field.uid }}" class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">{{ heading(field) }}</label>
+        {% endif %}
+        {% if field.secret %}
+          <label class="flex shrink-0 items-center gap-1.5 text-xs text-muted">
+            <input type="checkbox" data-show-secret class="checkbox checkbox-xs" aria-label="Show {{ field.name }}" />Show
+          </label>
+        {% endif %}
+      </div>
+      {{ control(field) }}
+      {% if field.description or field.hint %}
+        <p id="{{ field.uid }}-text" class="text-xs text-muted wrap-anywhere">
+          {{- field.description -}}
+          {%- if field.hint %}{% if field.description %} {% endif %}<span class="text-subtle">({{ field.hint }})</span>{% endif -%}
+        </p>
+      {% endif %}
+    </div>
+  {% endif %}
+{%- endmacro -%}
+
+{%- macro json_view() -%}
+  <label class="flex flex-col gap-1">
+    <span class="text-xs text-muted">All parameters as one JSON object. A secret is in clear text here.</span>
+    <textarea name="params" rows="6" maxlength="65536" class="textarea textarea-sm field-sizing-content max-h-80 min-h-32 w-full resize-y font-mono text-xs" placeholder="{{ param_form.sample }}" aria-label="Operation params as JSON" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+  </label>
+{%- endmacro -%}
+
+<div class="min-w-0" data-clears-preview data-param-fields>
+  {% if not param_form.drawable %}
+    <input type="hidden" name="params_mode" value="json" />
+    {{ json_view() }}
+  {% elif not param_form.fields %}
+    <input type="hidden" name="params_mode" value="form" />
+    <p class="text-sm text-muted">This operation takes no parameters.</p>
+  {% else %}
+    <div class="tabs tabs-border" role="radiogroup" aria-label="How to enter the parameters">
+      <input type="radio" name="params_mode" value="form" class="tab not-checked:text-muted!" aria-label="Form" checked />
+      <div class="tab-content space-y-4 pt-3">
+        {% for field in param_form.first %}{{ param(field) }}{% endfor %}
+        {% if param_form.folded %}
+          <details class="rounded-box border border-base-300">
+            <summary class="cursor-pointer px-3 py-2 text-sm font-medium">Optional parameters ({{ param_form.folded | length }})</summary>
+            <div class="space-y-4 border-t border-base-300 p-3">
+              {% for field in param_form.folded %}{{ param(field) }}{% endfor %}
+            </div>
+          </details>
+        {% endif %}
+        <p class="text-xs text-subtle">An empty field is not sent.</p>
+      </div>
+      <input type="radio" name="params_mode" value="json" class="tab not-checked:text-muted!" aria-label="JSON" />
+      <div class="tab-content pt-3">
+        {{ json_view() }}
+        <p class="mt-1 text-xs text-subtle">Only this text is sent, not the fields of the form.</p>
+      </div>
+    </div>
+  {% endif %}
+</div>

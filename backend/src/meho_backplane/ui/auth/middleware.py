@@ -957,25 +957,25 @@ async def _reader_call_sentence(operator: Operator, request: Request) -> str | N
 
     Only a Reader's form is read; every other role gets ``None`` at once.
     FastAPI read the form before the dependencies run and the request keeps
-    it. ``params`` is the JSON text of the form; an empty field counts as no
-    params. Text that is not JSON, or JSON nested too deep for the parser,
-    is params this check cannot read: it passes ``None``, so only what does
-    not depend on the params decides
+    it. The params come from the same reader as those of the call
+    (:func:`~meho_backplane.ui.routes.operations.submitted_params.submitted_params`),
+    from the fields of the form or from its JSON text. A form it refuses (a
+    wrong field, text that is not JSON) has params this check cannot read: it
+    passes ``None``, so only what does not depend on the params decides
     (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`).
     Never a server error.
     """
-    import json
-
     from meho_backplane.auth.operator import TenantRole
     from meho_backplane.operations.reader_call import reader_call_refusal
+    from meho_backplane.ui.routes.operations.submitted_params import submitted_params
 
     if operator.effective_tenant_role is not TenantRole.READ_ONLY:
         return None
     form = await request.form()
-    params: object
+    params: dict[str, Any] | None
     try:
-        params = json.loads(str(form.get("params") or "{}"))
-    except (ValueError, RecursionError):
+        params = await submitted_params(form, operator)
+    except ValueError:
         params = None
     arguments = {
         "connector_id": form.get("connector_id"),

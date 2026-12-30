@@ -18,6 +18,7 @@
 -#}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
+{% from "_ui_kit.html" import timestamp as utc_time %}
 {% from "_references.html" import what_happened, principal_chip, operation_ref, target_ref, status_badge, timestamp, work_ref_ref, lineage %}
 <aside
   id="audit-drawer"
@@ -67,12 +68,13 @@
     </header>
 
     {# Tab bar #}
-    <div role="tablist" class="tabs tabs-bordered border-b border-base-300 bg-base-200/30 px-6">
+    <div role="tablist" class="tabs tabs-border border-b border-base-300 bg-base-200/30 px-6">
       <button
         type="button"
         role="tab"
         class="tab text-sm"
-        :class="tab === 'overview' ? 'tab-active font-medium' : ''"
+        :aria-selected="tab === 'overview'"
+        :class="tab === 'overview' ? 'tab-active font-medium' : 'text-muted!'"
         x-on:click="tab = 'overview'"
       >
         Overview &amp; Params
@@ -81,7 +83,8 @@
         type="button"
         role="tab"
         class="tab gap-1.5 text-sm"
-        :class="tab === 'trace' ? 'tab-active font-medium' : ''"
+        :aria-selected="tab === 'trace'"
+        :class="tab === 'trace' ? 'tab-active font-medium' : 'text-muted!'"
         x-on:click="tab = 'trace'"
       >
         Flight Recorder
@@ -93,7 +96,8 @@
         type="button"
         role="tab"
         class="tab text-sm"
-        :class="tab === 'raw' ? 'tab-active font-medium' : ''"
+        :aria-selected="tab === 'raw'"
+        :class="tab === 'raw' ? 'tab-active font-medium' : 'text-muted!'"
         x-on:click="tab = 'raw'"
       >
         Raw Payload
@@ -109,8 +113,8 @@
 
         {# Error callout: a failed or refused row only, never for an aggregate-gated row #}
         {% if error_callout %}
-          <div class="alert alert-error items-start text-sm" role="alert" data-audit-error-callout>
-            <div>
+          <div class="alert alert-soft alert-error items-start border border-error/40 text-sm text-base-content" role="alert" data-audit-error-callout>
+            <div class="min-w-0">
               <p class="font-semibold">Operation error</p>
               <p class="mt-0.5 text-xs [overflow-wrap:anywhere]">{{ error_callout }}</p>
             </div>
@@ -238,7 +242,7 @@
             </p>
           {% else %}
             {% if trace.redaction_uncertain %}
-              <p class="alert alert-warning py-2 text-xs" role="status">
+              <p class="alert alert-soft alert-warning border border-warning/40 py-2 text-xs text-base-content" role="status">
                 <span aria-hidden="true">&#x26A0;&#xFE0F;</span>
                 <span>
                   Redaction uncertain — this trace was withheld from agents and is
@@ -250,9 +254,9 @@
               <dt class="text-subtle">Spans</dt>
               <dd class="font-mono">{{ trace.span_count }}</dd>
               <dt class="text-subtle">Captured</dt>
-              <dd><time datetime="{{ trace.created_at }}">{{ trace.created_at }} UTC</time></dd>
+              <dd>{{ utc_time(trace.created_at) }}</dd>
               <dt class="text-subtle">Expires</dt>
-              <dd><time datetime="{{ trace.expires_at }}">{{ trace.expires_at }} UTC</time></dd>
+              <dd>{{ utc_time(trace.expires_at) }}</dd>
               <dt class="text-subtle">Trace ID</dt>
               <dd class="font-mono break-all">{{ trace.trace_id }}</dd>
             </dl>
@@ -298,7 +302,7 @@
                             <dd>{{ span.source_kind }}</dd>
                           {% endif %}
                           <dt class="text-subtle">Started</dt>
-                          <dd><time datetime="{{ span.started_at }}">{{ span.started_at }}</time></dd>
+                          <dd>{{ utc_time(span.started_at) }}</dd>
                         </dl>
 
                         {% if span.collapsed %}

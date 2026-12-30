@@ -77,6 +77,7 @@ def build_connection_router() -> APIRouter:
                 "target_name": target.name,
                 # The shared result fragment of the Operations page reads these.
                 "envelope": result.envelope,
+                "op_id": (result.envelope or {}).get("op_id"),
                 "error_message": None,
                 "chain": None,
             },

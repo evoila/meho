@@ -251,19 +251,17 @@ READ_DOCS_SHORT: Final = ShortText(
 
 SEARCH_OPERATIONS_SHORT: Final = ShortText(
     description=(
-        "Find a connector's operations by words. Narrow with a `group` from "
-        "`list_operation_groups` when the words are broad; `group` without "
-        "`query` lists that group. Check each hit's "
-        "`safety_level` and `requires_approval`.\n"
-        "Before `call_operation`, call again with `op_id` instead of `query`: you "
-        "get the exact `parameter_schema`, examples, whether a `target` is needed "
-        "(its NAME), the result shape and retry rules.\n"
-        "`connector_id` is `<impl_id>-<version>`. Errors (`-32602`): "
-        "`unknown_op`, `unknown_connector`, `connector_not_ingested` (a "
+        "Search a connector's operations by words. Narrow broad words with a "
+        "`group` from `list_operation_groups`; `group` without `query` lists that "
+        "group. Check each hit's `safety_level` and `requires_approval`.\n"
+        "Before `call_operation`, call again with `op_id` instead of `query` for "
+        "the exact `parameter_schema`, examples, whether a `target` is needed "
+        "(its NAME), result shape and retry rules.\n"
+        "Errors: `unknown_op`, `unknown_connector`, `connector_not_ingested` (a "
         "person does `data.next_step.verb`).\n"
         "`outcome`: `matched` (call the top hit), `ambiguous` (do not call; "
         "narrow first), `listed` (choose by `summary`), `no_match` (never call an "
-        "operation the search did not return), `unknown_group` (see `narrowing`), "
+        "operation that was not returned), `unknown_group` (see `narrowing`), "
         "`zero_enabled_operations`, `package_not_installed`, `code_not_installed` "
         "(do not call). `advisory` and `narrowing` say what to do next." + INCLUDE_RAW_LINE
     ),
@@ -272,7 +270,7 @@ SEARCH_OPERATIONS_SHORT: Final = ShortText(
         "query": "Words, or a label like `infra.vm.list`.",
         "group": "Group key.",
         "limit": None,
-        "op_id": "Exact-op mode: this operation's call contract; other inputs ignored.",
+        "op_id": "Get this operation's call contract; other inputs ignored.",
         "include_scores": "Tenant admins only: add ranking scores.",
     },
 )

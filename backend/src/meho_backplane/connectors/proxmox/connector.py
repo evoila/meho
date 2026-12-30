@@ -81,6 +81,7 @@ from meho_backplane.connectors.proxmox.ops import (
     PROXMOX_READ_OPS,
     READ_METHODS,
     ProxmoxPathError,
+    check_upid,
     join_api_path,
     secret_read_refusal,
     state_changing_read,
@@ -689,8 +690,8 @@ class ProxmoxConnector(HttpConnector):
         elapses, returning the last-observed status with ``timed_out=True`` on
         expiry.
         """
-        node = _one_path_part(str(params["node"]), "node")
-        upid = _one_path_part(str(params["upid"]), "upid")
+        node = _node_path_part(str(params["node"]))
+        upid = check_upid(str(params["upid"]))
         wire_path = join_api_path(f"nodes/{node}/tasks/{upid}/status")
         wait = bool(params.get("wait", False))
         timeout = int(params.get("poll_timeout_seconds") or _DEFAULT_TASK_POLL_TIMEOUT)
@@ -827,15 +828,14 @@ class ProxmoxAnswerError(ValueError):
     """A Proxmox answer is not in the shape the read expects; it is not used."""
 
 
-def _one_path_part(value: str, name: str) -> str:
-    """Return *value* when it is one safe URL path part, else raise.
+def _node_path_part(value: str) -> str:
+    """Return the node name *value* when it is one safe URL path part, else raise.
 
-    ``node`` and ``upid`` each fill one part of
-    ``nodes/{node}/tasks/{upid}/status``; a ``/`` in either would point the
-    read at another endpoint.
+    ``node`` fills one part of ``nodes/{node}/tasks/{upid}/status``; a ``/``
+    in it would point the read at another endpoint.
     """
     if "/" in value or value == ".":
-        raise ProxmoxPathError(f"proxmox {name} must be one path part with no '/'")
+        raise ProxmoxPathError("proxmox node must be one path part with no '/'")
     return validate_api_path(value)
 
 

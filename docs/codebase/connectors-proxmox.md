@@ -234,9 +234,14 @@ colon field as the node). The agent follows it with `proxmox.task.status`
 (`wait=true`), which polls `GET /nodes/{node}/tasks/{upid}/status` until
 `status == "stopped"` (terminal) or the bounded timeout
 (`poll_timeout_seconds`, default 300, at most 1800), returning the
-`exitstatus` (`OK` on success) and `timed_out`. `node` and `upid` must each
-be one path part (no `/`, not `.` or `..`); anything else is refused before a
-request is sent. An answer with no `status` raises `ProxmoxAnswerError`
+`exitstatus` (`OK` on success) and `timed_out`. `node` must be one path part
+(no `/`, not `.` or `..`). `upid` must be a full UPID, with the fields that
+Proxmox checks itself:
+`UPID:<node>:<pid>:<pstart>:<starttime>:<type>:<id>:<user>:`. The user is
+`name@realm`, or `name@realm!tokenid` for a task that an API token started.
+That is the only place where a `!` is taken; the paths of `proxmox.api.get`
+and `proxmox.api.write` refuse it. Anything else is refused before a request
+is sent. An answer with no `status` raises `ProxmoxAnswerError`
 instead of reading as a task that is still running.
 
 ### Fingerprint / probe

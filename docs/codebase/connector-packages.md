@@ -1308,13 +1308,16 @@ These guides ship today:
 
 | Guide | File under `connectors/` |
 |---|---|
+| `argocd.app.fix-out-of-sync` | `argocd/guides/fix-out-of-sync.md` |
 | `azure.dns.change-record` | `azure/guides/change-a-dns-record.md` |
 | `entra.app.find-expiring-secrets` | `entra/guides/find-expiring-app-secrets.md` |
 | `gcloud.bucket.give-access` | `gcloud/guides/give-bucket-access.md` |
 | `gh.branch.change-files` | `github/guides/change-files-on-a-branch.md` |
+| `harbor.artifact.check-and-copy` | `harbor/guides/check-and-copy-image.md` |
 | `hetzner.vswitch.change-servers` | `hetzner_robot/guides/change-vswitch-servers.md` |
 | `hyperv.vm.change-with-checkpoint` | `hyperv/guides/change-a-vm-with-checkpoint.md` |
 | `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
+| `keycloak.user.find-sign-in-problem` | `keycloak/guides/find-sign-in-problem.md` |
 | `linux.service.repair` | `linux/guides/repair-a-service.md` |
 | `loki.logs.find-lines` | `loki/guides/find-log-lines.md` |
 | `mail.message.send` | `mail/guides/send-a-mail.md` |
@@ -1322,6 +1325,7 @@ These guides ship today:
 | `mssql.database.back-up-and-restore` | `mssql/guides/back-up-and-restore.md` |
 | `net.service.find-unreachable` | `net/guides/find-unreachable-service.md` |
 | `pfsense.firewall.change-rule` | `pfsense/guides/change-a-firewall-rule.md` |
+| `phpipam.address.book` | `phpipam/guides/book-an-address.md` |
 | `prometheus.alert.find-cause` | `prometheus/guides/check-an-alert.md` |
 | `rke2.node.safe-change` | `rke2/guides/change-a-node.md` |
 | `tempo.trace.find-slow-request` | `tempo/guides/find-a-slow-request.md` |
@@ -1351,9 +1355,16 @@ only when they are not. A connector ID such as `vault-1.x` holds no version
 number, so a guide with a range stays hidden until a probe finds the version of
 a target. The Vault guide uses `"*"` for this reason: an agent gets it for a
 Vault or OpenBao target with no known version too. The Linux, Loki,
-Prometheus, RKE2 and Tempo guides do the same. When one step needs a newer
-version, say so in the text, as the Tempo guide does. The test also checks that
-the parameters these guides name are in the schema of the operation.
+Prometheus, RKE2, Tempo, Keycloak, ArgoCD, Harbor and phpIPAM guides do the
+same. phpIPAM never reports a version, so a range would hide its guide for good.
+When one step needs a newer version, say so in the text, as the Tempo guide
+does. The test also checks that the parameters that the Linux, Loki,
+Prometheus, RKE2 and Tempo guides name are in the schema of the operation.
+
+For the guides in `NAMES_FROM_ELSEWHERE`, the same test file also checks every
+parameter and field name in backticks. A name must be in the contract of an
+operation that the guide lists. A name that only the product has goes on that
+list by hand, after you looked it up in the source or API of the product.
 
 ## Known limits
 

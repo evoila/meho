@@ -311,6 +311,8 @@ async def test_change_waits_for_approval_then_runs_once_with_audit(
     assert resume.status == "ok", resume.error
     assert resume.result["status"] == status
     assert resume.result["verification"] == "verified"
+    if op_id == "phpipam.address.release":
+        assert resume.result["released_hostname"] == card["held_by"] == "gw.example.test"
     assert len(fake.calls_of("POST") + fake.calls_of("DELETE")) == 1
     async with get_sessionmaker()() as s:
         audit = [
@@ -319,6 +321,72 @@ async def test_change_waits_for_approval_then_runs_once_with_audit(
             if op_id in json.dumps(row.payload, default=str)
         ]
     assert audit, "the change has no audit row"
+
+
+@pytest.mark.parametrize(
+    ("ip", "phpipam_down", "address_free", "held_by"),
+    [
+        ("192.0.2.1", False, False, "gw.example.test"),
+        ("192.0.2.2", False, False, None),
+        ("192.0.2.9", False, True, None),
+        ("192.0.2.1", True, None, None),
+    ],
+    ids=["held", "entry-without-host-name", "not-reserved", "phpipam-down"],
+)
+async def test_only_the_approval_card_of_a_release_names_the_holder(
+    _stub_embedding: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    ip: str,
+    phpipam_down: bool,
+    address_free: bool | None,
+    held_by: str | None,
+) -> None:
+    """The guide ``phpipam.address.book`` tells agents where the holder is shown.
+
+    ``preview_operation`` sends nothing to phpIPAM, so its ``held_by`` is null
+    even for a reserved address. The call that waits for approval reads it.
+    """
+    await register_phpipam_typed_operations(embedding_service=_stub_embedding)
+    await _seed_target()
+    fake = _fake()
+    fake.add_address(7, "192.0.2.2", "")
+    _install_secret(monkeypatch, fake)
+    args = {
+        "connector_id": PHPIPAM_CONNECTOR_ID,
+        "op_id": "phpipam.address.release",
+        "target": _TARGET_NAME,
+        "params": {"subnet_id": 7, "ip": ip},
+    }
+    async with respx.mock(base_url=f"https://{HOST}", assert_all_called=False) as mock:
+        if phpipam_down:
+            mock.route().respond(500)
+        else:
+            mock.route().mock(side_effect=fake.handler)
+        preview = await preview_operation(_operator(), args)
+        assert mock.calls.call_count == 0
+        call = await call_operation(_operator(), args)
+        assert mock.calls.call_count > 0
+
+    assert preview["status"] == "ok", preview
+    assert preview["proposed_effect"]["preview"] == {
+        "subnet_id": 7,
+        "cidr": None,
+        "ip": ip,
+        "address_free": None,
+        "held_by": None,
+    }
+    assert call["status"] == "awaiting_approval", call
+    async with get_sessionmaker()() as s:
+        parked = await s.get(ApprovalRequest, UUID(call["extras"]["approval_request_id"]))
+        assert parked is not None
+        effect = dict(parked.proposed_effect)
+    if phpipam_down:
+        # Not read is not the same as "nobody holds it": the card says so.
+        assert effect["preview_unavailable"] is True
+        assert "preview" not in effect
+        return
+    assert effect["preview"]["address_free"] is address_free
+    assert effect["preview"]["held_by"] == held_by
 
 
 # ---------------------------------------------------------------------------

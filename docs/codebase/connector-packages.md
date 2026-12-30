@@ -1307,6 +1307,12 @@ These guides ship today:
 |---|---|
 | `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
 | `vault.kv.replace-password` | `vault/guides/replace-password.md` |
+| `postgres.server.find-slowdown` | `postgres/guides/find-slowdown.md` |
+| `mongodb.server.find-slowdown` | `mongodb/guides/find-slowdown.md` |
+| `rabbitmq.queue.find-backlog` | `rabbitmq/guides/find-backlog.md` |
+| `proxmox.vm.safe-change` | `proxmox/guides/change-a-vm.md` |
+| `bind9.record.safe-change` | `bind9/guides/change-a-record.md` |
+| `freeipa.access.find-login-refusal` | `freeipa/guides/find-login-refusal.md` |
 
 `backend/tests/cross/test_connector_guides_catalog.py` checks every guide of
 a built-in connector against the operations that MEHO registers at
@@ -1319,7 +1325,10 @@ Use `versions: "*"` when the steps are the same on every version. Give a range
 only when they are not. A connector ID such as `vault-1.x` holds no version
 number, so a guide with a range stays hidden until a probe finds the version of
 a target. The Vault guide uses `"*"` for this reason: an agent gets it for a
-Vault or OpenBao target with no known version too.
+Vault or OpenBao target with no known version too. So do the RabbitMQ, Proxmox,
+BIND and FreeIPA guides. The connector IDs `postgres-wire-16` and
+`mongodb-wire-7` hold a version number, so those two guides name the range that
+their connector supports. A test keeps the two ranges the same.
 
 ## Known limits
 

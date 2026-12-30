@@ -621,6 +621,27 @@ async def test_the_vault_guide_does_not_depend_on_a_second_tenant() -> None:
 
 
 @pytest.mark.asyncio
+async def test_each_connector_shows_its_guide_to_both_tenants() -> None:
+    """With no target, with an unknown version, and with a version only tenant B has."""
+    shipped = {
+        "postgres-wire-16": ("postgres.server.find-slowdown", "17.2"),
+        "mongodb-wire-7": ("mongodb.server.find-slowdown", "8.0.4"),
+        "rabbitmq-management-3.x": ("rabbitmq.queue.find-backlog", "4.1.0"),
+        "proxmox-api-8.x": ("proxmox.vm.safe-change", "8.4.1"),
+        "bind9-ssh-9.x": ("bind9.record.safe-change", "9.18.24"),
+        "freeipa-jsonrpc-4.x": ("freeipa.access.find-login-refusal", "4.12.2"),
+    }
+    await run_typed_op_registrars(embedding_service=embedding_service())
+    for connector_id, (guide_id, version) in shipped.items():
+        product = connector_id.split("-")[0]
+        assert await _ids(connector_id, _TENANT_A) == [guide_id]
+        await seed_target(_TENANT_A, None, product=product)
+        await seed_target(_TENANT_B, version, product=product)
+        assert await _ids(connector_id, _TENANT_A) == [guide_id]
+        assert await _ids(connector_id, _TENANT_B) == [guide_id]
+
+
+@pytest.mark.asyncio
 async def test_the_vault_guide_stays_hidden_from_a_caller_without_vault() -> None:
     await run_typed_op_registrars(embedding_service=embedding_service())
     await seed_target(_TENANT_A, None, product="vault")

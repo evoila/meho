@@ -25448,7 +25448,7 @@
           "ui-kb"
         ],
         "summary": "Kb Upload Single",
-        "description": "Single-file upload endpoint. Returns the ``_upload_progress.html`` partial.\n\nAccepts one ``.md`` file via ``multipart/form-data``. The ``slug``\nform field overrides the filename-derived slug when non-empty. The\nresponse fragment carries ``hx-swap-oob`` so HTMX inserts the new\nentry row into ``#kb-results`` on success.\n\nCSRF enforced by the chassis :class:`~meho_backplane.ui.csrf.CSRFMiddleware`\nvia the ``X-CSRF-Token`` header the Alpine component injects.",
+        "description": "Single-file upload endpoint. Returns the ``_upload_progress.html`` partial.\n\nAccepts one ``.md`` file via ``multipart/form-data``. The ``slug``\nform field overrides the filename-derived slug when non-empty. The\nresponse fragment links to the new entry on success.\n\nCSRF enforced by the chassis :class:`~meho_backplane.ui.csrf.CSRFMiddleware`\nvia the ``X-CSRF-Token`` header the Alpine component injects.",
         "operationId": "kb_upload_single_ui_kb_upload_post",
         "requestBody": {
           "content": {

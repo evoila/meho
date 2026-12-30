@@ -89,10 +89,6 @@ _NAME = {_TENANT: "First tenant", _OTHER: "Second tenant"}
 _SECRET = "made-up-secret-7f3a9c51"
 
 
-class PageFaultError(AssertionError):
-    """The page is there, but something went wrong on it."""
-
-
 @dataclass(frozen=True)
 class PageRule:
     """One page: its title, who opens it, and who sees each control on it."""
@@ -153,8 +149,12 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
             "/ui/roles/people", "", ADMIN, refusal_only="it reads the people from a login server"
         ),
         PageRule("/ui/runners", "Runners", OPERATOR),
+        PageRule("/ui/settings/general", "General & Deploy", READER),
+        PageRule("/ui/account", "Account", READER, {"Revoke others": READER}),
         PageRule("/ui/keycloak", "Keycloak", OPERATOR),
+        PageRule("/ui/keycloak/users", "Keycloak users", OPERATOR),
         PageRule("/ui/vault", "Vault", OPERATOR),
+        PageRule("/ui/vault/status", "Vault status", OPERATOR),
         PageRule("/ui/pairing", "Pairing", OPERATOR),
         PageRule("/ui/settings", "Settings file", ADMIN, {"Export": ADMIN, "Show preview": ADMIN}),
         PageRule(
@@ -264,15 +264,17 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
         PageRule("/ui/grants/create", "", ADMIN, refusal_only=_FRAGMENT),
     ),
     "knowledge": (
-        PageRule("/ui/memory", "Memory", READER, {"Create": READER}),
-        PageRule("/ui/kb", "Knowledge Base", OPERATOR, {"New entry": OPERATOR, "View": OPERATOR}),
+        PageRule("/ui/memory", "Memory", READER, {"New memory": READER}),
+        PageRule(
+            "/ui/kb", "Knowledge articles", OPERATOR, {"New entry": OPERATOR, "View": OPERATOR}
+        ),
         PageRule("/ui/kb/{word}-entry", "{word}-entry", OPERATOR, {"Show history": OPERATOR}),
         PageRule("/ui/kb/{word}-entry/edit", "Edit {word}-entry", ADMIN, {"Save": ADMIN}),
-        PageRule("/ui/kb/upload", "", ADMIN, refusal_only="see _FAULTY"),
+        PageRule("/ui/kb/upload", "Upload Knowledge Entries", ADMIN, {"Browse files": ADMIN}),
         PageRule("/ui/corpus", "Docs Corpus", OPERATOR),
         PageRule(
             "/ui/corpus/collections",
-            "Docs Corpus",
+            "Docs collections",
             OPERATOR,
             {"View": OPERATOR, "Register collection": ADMIN},
         ),
@@ -299,21 +301,6 @@ PAGES: dict[str, tuple[PageRule, ...]] = {
         PageRule("/ui/retrieval", "Retrieval", OPERATOR, {"Run": OPERATOR}),
     ),
 }
-
-#: Pages that open but have a script fault today: the page, its title, a
-#: control, the lowest role that opens it, the fault.
-_FAULTY = (
-    pytest.param(
-        PageRule("/ui/kb/upload", "Upload Knowledge Entries", ADMIN, {"Browse files": ADMIN}),
-        id="upload",
-        marks=pytest.mark.xfail(
-            strict=True,
-            raises=PageFaultError,
-            reason="an apostrophe in a comment ends the x-data attribute of the page, so its "
-            "script never starts; and a text reads files[0].name while no file is chosen",
-        ),
-    ),
-)
 
 #: Pages of one record: another tenant gets "Page not found".
 _RECORDS = (
@@ -581,8 +568,7 @@ class Person:
         html = self.console.page.content()
         for secret in (_SECRET, self.access_token):
             assert secret not in html, f"a secret is in {self.console.page.url}"
-        if self.console.problems:
-            raise PageFaultError("\n".join(self.console.problems))
+        self.console.assert_clean()
 
     def opens(self, path: str, title: str) -> None:
         self.reaches(path, title)
@@ -690,16 +676,6 @@ def test_each_page_opens_or_is_refused(
             elif not rule.refusal_only:
                 person.opens(path, _fill(rule.title, _TENANT))
                 _check_controls(person, rule, role)
-
-
-@pytest.mark.parametrize("rule", _FAULTY)
-def test_a_page_with_a_known_fault_opens_clean(
-    browser: Browser, base_url: str, people: People, rule: PageRule
-) -> None:
-    with _signed_in(browser, base_url, people, rule.lowest) as person:
-        person.reaches(rule.path, rule.title)
-        _check_controls(person, rule, rule.lowest)
-        person.assert_clean()
 
 
 _LOWEST = {rule.path: rule.lowest for rules in PAGES.values() for rule in rules}
@@ -817,7 +793,7 @@ def test_no_link_of_the_menu_or_the_tabs_is_cut_off(
             assert console.page.evaluate(_CUT_OFF) == [], path
         # The check can fail.
         console.page.add_style_tag(content=".meho-tabs a { width: 2rem; }")
-        assert "Keycloak" in console.page.evaluate(_CUT_OFF)
+        assert "Identity / Keycloak" in console.page.evaluate(_CUT_OFF)
 
 
 @pytest.mark.parametrize(
@@ -884,7 +860,7 @@ def test_only_a_platform_admin_changes_to_another_tenant(
         person.assert_form_refused(
             "/ui/tenant/switch", {"tenant": str(_TENANT)}, "You cannot work in this tenant."
         )
-        person.opens("/ui/kb", "Knowledge Base")
+        person.opens("/ui/kb", "Knowledge articles")
         assert _WORD[_OTHER] in page.content() and _WORD[_TENANT] not in page.content()
 
     with _signed_in(browser, base_url, people, PLATFORM_ADMIN) as person:
@@ -892,7 +868,7 @@ def test_only_a_platform_admin_changes_to_another_tenant(
         person.opens("/ui/tenant", "Choose a tenant")
         with page.expect_navigation():
             page.locator("form").filter(has_text=_NAME[_OTHER]).get_by_role("button").click()
-        person.opens("/ui/kb", "Knowledge Base")
+        person.opens("/ui/kb", "Knowledge articles")
         assert _WORD[_OTHER] in page.content() and _WORD[_TENANT] not in page.content()
 
 

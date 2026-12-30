@@ -95,8 +95,8 @@ _REST_UNTAGGED_INFRA_PATHS = frozenset({"/", "/metrics"})
 #: ``active_surface`` keys that are console chrome, not feature areas:
 #: the account page (``/ui/account``), the dashboard (``/ui/``) and the
 #: guide for a new person (``/ui/get-started``), which only links to other
-#: pages.
-_UI_CHROME_SURFACES = frozenset({"account", "dashboard", "get-started"})
+#: pages, and the General & Deploy page, which says which MEHO is running.
+_UI_CHROME_SURFACES = frozenset({"account", "dashboard", "general", "get-started"})
 
 _OPERATION_METHODS = frozenset(
     ("get", "put", "post", "delete", "options", "head", "patch", "trace"),

@@ -22,6 +22,7 @@ session end-to-end.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -421,7 +422,7 @@ def test_detail_shows_who_acknowledged_a_member_until_when_and_why() -> None:
     body = response.text
     assert "acknowledged" in body
     assert "by op-alice" in body
-    assert "until 2099-01-02 03:04 UTC" in body
+    assert "until 2099-01-02 03:04 UTC" in re.sub(r"<[^>]*>", "", body)
     assert "fix planned: Disk swap &lt;b&gt;Friday&lt;/b&gt;" in body
     assert "critical" in body  # the real state stays visible
 

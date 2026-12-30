@@ -19,7 +19,7 @@
     * Results are rendered server-side into the ``_results.html`` partial;
       the partial is also returned on full-page render to avoid
       duplicating markup.
-    * "New entry" button: ``onclick="document.getElementById('kb-editor-modal').showModal()"``
+    * "New entry" button: ``data-open-dialog="kb-editor-modal"``
       opens the inline ``<dialog>`` editor modal.
     * Save form (inside ``_editor_modal.html``): ``hx-post="/ui/kb/new"``
       → on success ``HX-Redirect`` navigates to the new entry; on failure
@@ -32,78 +32,51 @@
       initialises the editor when the modal opens.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
 
-{% block page_title %}Knowledge &middot; MEHO Operator Console{% endblock %}
+{% block page_title %}Knowledge articles &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section class="space-y-4" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Knowledge Base{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        Search and browse the tenant's indexed knowledge entries.
-      </p>
-    </div>
-    {# Action buttons. "New entry" (T3) opens the inline editor modal;
-       "Upload" (T2) links to the drag-and-drop upload page. Both are
-       always rendered; the server enforces tenant_admin on the actual
-       write endpoints (POST /ui/kb/new, GET/POST /ui/kb/upload), so a
-       non-admin operator sees a 403 there — the buttons are convenience
-       surfaces, not the privilege boundary. #}
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        class="btn btn-primary btn-sm gap-1"
-        aria-label="Open new entry editor"
-        onclick="document.getElementById('kb-editor-modal').showModal()"
-      >
-        <span aria-hidden="true">＋</span>
-        New entry
-      </button>
-      <a
-        href="/ui/kb/upload"
-        class="btn btn-outline btn-sm gap-1"
-        aria-label="Upload new knowledge entries"
-      >
-        <span aria-hidden="true">&#x2B06;</span>
-        Upload
-      </a>
-    </div>
-  </header>
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {# The write routes check the role again; the buttons are no gate. #}
+  {% call page_header("Knowledge articles", "Search and read what the team has written down. Agents read the same articles.", maturity) %}
+    <a href="/ui/kb/upload" class="btn btn-sm">Upload</a>
+    <button
+      type="button"
+      class="btn btn-primary btn-sm"
+      data-open-dialog="kb-editor-modal"
+    >
+      New entry
+    </button>
+  {% endcall %}
 
   {# ---------- Search bar ---------- #}
-  <div class="card bg-base-100 border-base-300 border shadow-sm">
-    <div class="card-body py-3">
-      <form
-        id="kb-search-form"
-        hx-post="/ui/kb/search"
-        hx-target="#kb-results"
-        hx-swap="outerHTML"
-        hx-push-url="/ui/kb?q={value}"
-        hx-trigger="keyup changed delay:300ms from:find input[name=q]"
-        hx-include="find input[name=q]"
-        onsubmit="return false;"
-        role="search"
-        aria-label="Search knowledge base"
-      >
-        <label class="form-control w-full">
-          <div class="label">
-            <span class="label-text sr-only">Search query</span>
-          </div>
-          <input
-            type="search"
-            name="q"
-            value="{{ query }}"
-            placeholder="Search entries&hellip;"
-            class="input input-bordered w-full"
-            autofocus
-            aria-label="Search knowledge base entries"
-            autocomplete="off"
-          />
-        </label>
-      </form>
-    </div>
-  </div>
+  <form
+    id="kb-search-form"
+    hx-post="/ui/kb/search"
+    hx-target="#kb-results"
+    hx-swap="outerHTML"
+    hx-push-url="/ui/kb?q={value}"
+    hx-trigger="keyup changed delay:300ms from:find input[name=q]"
+    hx-include="find input[name=q]"
+    onsubmit="return false;"
+    role="search"
+    aria-label="Search knowledge articles"
+  >
+    <label class="flex flex-col gap-1">
+      <span class="text-sm font-medium">Search</span>
+      <input
+        type="search"
+        name="q"
+        value="{{ query }}"
+        placeholder="A word, a product or a slug"
+        class="input input-sm w-full"
+        autofocus
+        autocomplete="off"
+      />
+    </label>
+  </form>
 
   {# ---------- Results / list area ---------- #}
   {% include "kb/_results.html" %}

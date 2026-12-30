@@ -7,12 +7,13 @@
   A tenant_admin also sees every subscription made in this tenant and may
   remove any of them.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 {%- macro sub_row(s, show_person) -%}
 <li class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm" data-push-row="{{ s.id }}">
   <span class="min-w-0">
     {% if show_person %}<span class="font-mono text-xs" data-field="push-person">{{ s.operator_sub }}</span> &middot; {% endif %}
     <span data-field="push-service">{{ s.service }}</span>
-    <span class="text-xs text-subtle" title="{{ s.created_at.isoformat() }}">since {{ s.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>
+    <span class="text-xs text-subtle">since {{ timestamp(s.created_at) }}</span>
   </span>
   <button
     type="button"

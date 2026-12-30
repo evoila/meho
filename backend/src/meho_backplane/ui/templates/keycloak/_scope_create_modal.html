@@ -48,7 +48,7 @@
     {#- UNMISSABLE safety gate: a dangerous / requires-approval WRITE. -#}
     <div
       role="alert"
-      class="alert alert-error mt-4 items-start"
+      class="alert alert-soft alert-error border border-error/40 text-base-content mt-4 items-start"
       data-write-gate="confirm"
       data-safety-level="dangerous"
     >
@@ -77,25 +77,25 @@
     >
       <input type="hidden" name="target" value="{{ target }}" />
 
-      <label class="form-control">
-        <span class="label-text mb-1 text-xs text-muted">Scope name</span>
+      <label class="flex flex-col gap-1">
+        <span class="text-sm font-medium">Scope name</span>
         <input
           type="text"
           name="name"
           required
           maxlength="512"
-          class="input input-bordered input-sm w-full font-mono"
+          class="input input-sm w-full font-mono"
           placeholder="e.g. meho-tenant"
           aria-label="Client scope name"
           autocomplete="off"
         />
       </label>
 
-      <label class="form-control">
-        <span class="label-text mb-1 text-xs text-muted">Protocol</span>
+      <label class="flex flex-col gap-1">
+        <span class="text-sm font-medium">Protocol</span>
         <select
           name="protocol"
-          class="select select-bordered select-sm w-full font-mono"
+          class="select select-sm w-full font-mono"
           aria-label="Protocol"
         >
           <option value="openid-connect" selected>openid-connect</option>
@@ -103,28 +103,28 @@
         </select>
       </label>
 
-      <label class="form-control">
-        <span class="label-text mb-1 text-xs text-muted">Description <span class="text-subtle">(optional)</span></span>
+      <label class="flex flex-col gap-1">
+        <span class="text-sm font-medium">Description <span class="text-subtle">(optional)</span></span>
         <input
           type="text"
           name="description"
           maxlength="512"
-          class="input input-bordered input-sm w-full"
+          class="input input-sm w-full"
           placeholder="What this scope is for"
           aria-label="Description"
           autocomplete="off"
         />
       </label>
 
-      <label class="form-control">
-        <span class="label-text mb-1 text-xs text-muted">
+      <label class="flex flex-col gap-1">
+        <span class="text-sm font-medium">
           Advanced <span class="text-subtle">(optional ClientScopeRepresentation JSON: attributes, embedded protocolMappers)</span>
         </span>
         <textarea
           name="representation"
           rows="4"
           maxlength="65536"
-          class="textarea textarea-bordered textarea-sm w-full font-mono text-xs"
+          class="textarea textarea-sm w-full font-mono text-xs"
           placeholder='{"attributes": {"include.in.token.scope": "true"}}'
           aria-label="Advanced ClientScopeRepresentation JSON"
         ></textarea>
@@ -134,7 +134,7 @@
         <button
           type="button"
           class="btn btn-ghost btn-sm"
-          onclick="document.getElementById('keycloak-write-modal').close()"
+          data-close-dialog
         >
           Cancel
         </button>

@@ -1280,4 +1280,4 @@ def test_the_memory_page_links_to_the_corpus() -> None:
     assert response.status_code == 200, response.text
     body = response.text
     assert 'href="/ui/corpus"' in body
-    assert "Docs Corpus" in body
+    assert "Docs &amp; Search" in body

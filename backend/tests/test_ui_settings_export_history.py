@@ -418,7 +418,7 @@ def test_the_preview_shows_the_rows_of_the_api_diff() -> None:
     rendered = _rendered_rows(response.text)
     # The table's columns: change, part, tenant, name, details.
     assert ["added", "Target", str(_TENANT), "alpha"] == rendered[0][:4]
-    assert ["not in file", "Target", str(_TENANT), "existing", ""] in rendered
+    assert ["not in file", "Target", str(_TENANT), "existing", "—"] in rendered
     assert _target_names() == {"existing"}
 
 

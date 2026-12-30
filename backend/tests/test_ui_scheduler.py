@@ -613,7 +613,7 @@ def test_detail_renders_full_row_for_operator() -> None:
     # bare `+00:00</` (isoformat immediately followed by a closing tag)
     # would betray.
     assert "<time datetime=" in body
-    assert "UTC</time>" in body
+    assert re.search(r"UTC(</span>)?</time>", body)
     assert "+00:00</" not in body
     # The never-fired fallback survives the humanisation.
     assert "(never)" in body
@@ -651,9 +651,11 @@ def test_detail_humanises_one_off_and_skip_timestamps() -> None:
         mock.stop()
     assert response.status_code == 200, response.text
     body = response.text
-    assert "2026-06-18 09:30 UTC</time>" in body  # fire_at
-    assert "2026-06-17 22:05 UTC</time>" in body  # last_fired_at
-    assert "2026-06-18 08:00 UTC</time>" in body  # last_skipped_at
+    # The clock part has a span of its own, so a line never breaks inside it.
+    times = re.sub(r"</?span[^>]*>", "", body)
+    assert "2026-06-18 09:30 UTC</time>" in times  # fire_at
+    assert "2026-06-17 22:05 UTC</time>" in times  # last_fired_at
+    assert "2026-06-18 08:00 UTC</time>" in times  # last_skipped_at
     # The ISO instant stays machine-readable in the attribute.
     assert f'datetime="{fire_at.isoformat()}"' in body
     # Microsecond precision never reaches the visible text. The check reads

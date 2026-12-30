@@ -54,7 +54,7 @@
 
 {%- macro error_for(field) -%}
   {%- if errors and field in errors -%}
-    <span class="label-text-alt text-error" role="alert" data-error-for="{{ field }}">
+    <span class="text-xs text-error" role="alert" data-error-for="{{ field }}">
       {{ errors[field] }}
     </span>
   {%- endif -%}
@@ -79,7 +79,7 @@
         type="button"
         class="btn btn-ghost btn-sm btn-circle"
         aria-label="Close register collection modal"
-        onclick="document.getElementById('corpus-register-modal').close()"
+        data-close-dialog
       >✕</button>
     </div>
 
@@ -104,10 +104,10 @@
         <div class="px-6 pt-4 pb-4 border-b border-base-300">
           <div class="text-xs font-medium text-subtle uppercase tracking-wide mb-3">Identity</div>
 
-          <label class="form-control">
-            <div class="label py-0">
-              <span class="label-text font-medium">Collection key</span>
-              <span class="label-text-alt text-subtle">required</span>
+          <label class="flex flex-col gap-1">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span class="text-sm font-medium">Collection key</span>
+              <span class="text-xs text-subtle">required</span>
             </div>
             <input
               type="text"
@@ -116,7 +116,7 @@
               minlength="1"
               maxlength="128"
               value="{{ field_value('collection_key') }}"
-              class="input input-bordered input-sm font-mono {{ error_class('collection_key', 'input-error') }}"
+              class="input input-sm w-full font-mono {{ error_class('collection_key', 'input-error') }}"
               aria-label="Collection key"
               placeholder="vmware"
             />
@@ -124,10 +124,10 @@
           </label>
 
           <div class="flex flex-wrap gap-4 mt-3">
-            <label class="form-control flex-1 min-w-48">
-              <div class="label py-0">
-                <span class="label-text font-medium">Vendor</span>
-                <span class="label-text-alt text-subtle">required</span>
+            <label class="flex min-w-48 flex-1 flex-col gap-1">
+              <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                <span class="text-sm font-medium">Vendor</span>
+                <span class="text-xs text-subtle">required</span>
               </div>
               <input
                 type="text"
@@ -136,24 +136,24 @@
                 minlength="1"
                 maxlength="256"
                 value="{{ field_value('vendor') }}"
-                class="input input-bordered input-sm {{ error_class('vendor', 'input-error') }}"
+                class="input input-sm w-full {{ error_class('vendor', 'input-error') }}"
                 aria-label="Vendor"
                 placeholder="VMware by Broadcom"
               />
               {{ error_for('vendor') }}
             </label>
 
-            <label class="form-control flex-1 min-w-48">
-              <div class="label py-0">
-                <span class="label-text font-medium">Products</span>
-                <span class="label-text-alt text-subtle">comma-separated, optional</span>
+            <label class="flex min-w-48 flex-1 flex-col gap-1">
+              <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                <span class="text-sm font-medium">Products</span>
+                <span class="text-xs text-subtle">comma-separated, optional</span>
               </div>
               <input
                 type="text"
                 name="products"
                 maxlength="2048"
                 value="{{ field_value('products') }}"
-                class="input input-bordered input-sm {{ error_class('products', 'input-error') }}"
+                class="input input-sm w-full {{ error_class('products', 'input-error') }}"
                 aria-label="Products"
                 placeholder="vsphere, nsx"
               />
@@ -167,30 +167,30 @@
           <div class="text-xs font-medium text-subtle uppercase tracking-wide mb-3">Metadata</div>
 
           <div class="flex flex-wrap gap-4">
-            <label class="form-control flex-1 min-w-48">
-              <div class="label py-0">
-                <span class="label-text font-medium">Description</span>
-                <span class="label-text-alt text-subtle">optional</span>
+            <label class="flex min-w-48 flex-1 flex-col gap-1">
+              <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                <span class="text-sm font-medium">Description</span>
+                <span class="text-xs text-subtle">optional</span>
               </div>
               <textarea
                 name="description"
                 maxlength="8192"
-                class="textarea textarea-bordered min-h-[4rem] text-sm {{ error_class('description', 'textarea-error') }}"
+                class="textarea w-full min-h-[4rem] text-sm {{ error_class('description', 'textarea-error') }}"
                 aria-label="Description"
                 placeholder="What this corpus covers."
               >{{ field_value('description') }}</textarea>
               {{ error_for('description') }}
             </label>
 
-            <label class="form-control flex-1 min-w-48">
-              <div class="label py-0">
-                <span class="label-text font-medium">When to use</span>
-                <span class="label-text-alt text-subtle">optional</span>
+            <label class="flex min-w-48 flex-1 flex-col gap-1">
+              <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+                <span class="text-sm font-medium">When to use</span>
+                <span class="text-xs text-subtle">optional</span>
               </div>
               <textarea
                 name="when_to_use"
                 maxlength="8192"
-                class="textarea textarea-bordered min-h-[4rem] text-sm {{ error_class('when_to_use', 'textarea-error') }}"
+                class="textarea w-full min-h-[4rem] text-sm {{ error_class('when_to_use', 'textarea-error') }}"
                 aria-label="When to use"
                 placeholder="Pick this collection for ... questions."
               >{{ field_value('when_to_use') }}</textarea>
@@ -203,10 +203,10 @@
         <div class="px-6 pt-4 pb-4">
           <div class="text-xs font-medium text-subtle uppercase tracking-wide mb-3">Backend</div>
 
-          <label class="form-control">
-            <div class="label py-0">
-              <span class="label-text font-medium">Backend type</span>
-              <span class="label-text-alt text-subtle">required</span>
+          <label class="flex flex-col gap-1">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span class="text-sm font-medium">Backend type</span>
+              <span class="text-xs text-subtle">required</span>
             </div>
             <input
               type="text"
@@ -215,7 +215,7 @@
               minlength="1"
               maxlength="128"
               value="{{ field_value('backend_type') }}"
-              class="input input-bordered input-sm font-mono {{ error_class('backend_type', 'input-error') }}"
+              class="input input-sm w-full font-mono {{ error_class('backend_type', 'input-error') }}"
               aria-label="Backend type"
               placeholder="corpus-http"
               aria-describedby="corpus-backend-type-hint"
@@ -227,15 +227,15 @@
             {{ error_for('backend_type') }}
           </label>
 
-          <label class="form-control mt-3">
-            <div class="label py-0">
-              <span class="label-text font-medium">Backend ref</span>
-              <span class="label-text-alt text-subtle">JSON, optional</span>
+          <label class="mt-3 flex flex-col gap-1">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span class="text-sm font-medium">Backend ref</span>
+              <span class="text-xs text-subtle">JSON, optional</span>
             </div>
             <textarea
               name="backend_ref"
               maxlength="16384"
-              class="textarea textarea-bordered min-h-[5rem] font-mono text-xs {{ error_class('backend_ref', 'textarea-error') }}"
+              class="textarea w-full min-h-[5rem] font-mono text-xs {{ error_class('backend_ref', 'textarea-error') }}"
               aria-label="Backend ref"
               placeholder='{"endpoint": "https://corpus/v1/search"}'
               aria-describedby="corpus-backend-ref-hint"
@@ -255,7 +255,7 @@
           type="button"
           class="btn btn-sm btn-ghost"
           data-action="cancel-register"
-          onclick="document.getElementById('corpus-register-modal').close()"
+          data-close-dialog
         >
           Cancel
         </button>

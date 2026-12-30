@@ -40,6 +40,7 @@
       (https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input#form).
 -#}
 
+{% from "_ui_kit.html" import timestamp, empty_state %}
 {% from "_components.html" import badge %}
 <section
   id="memory-cards"
@@ -51,7 +52,7 @@
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
   {% if flash %}
-    <div class="alert alert-info" role="status">
+    <div class="alert alert-soft alert-info border border-info/40 text-base-content" role="status">
       <span>{{ flash }}</span>
     </div>
   {% endif %}
@@ -60,8 +61,10 @@
   {#
     The form lives outside the cards <ul> so the cards can keep their
     semantic <li> shape. Checkboxes inside the cards use the ``form=``
-    attribute to participate in this form.
+    attribute to participate in this form. Without a card there is
+    nothing to select, so the toolbar is left out.
   #}
+  {% if entries or expired_entries %}
   <form
     id="memory-bulk-form"
     class="card bg-base-100 border-base-300 border shadow-sm"
@@ -71,7 +74,7 @@
     hx-include="this"
     aria-label="Bulk actions on selected memories"
   >
-    <div class="card-body p-3 flex flex-wrap items-center gap-3">
+    <div class="card-body p-3 flex flex-row flex-wrap items-center justify-between gap-3">
       <input type="hidden" name="scope" value="{{ active_scope }}" />
       {% if active_tag %}
         <input type="hidden" name="tag" value="{{ active_tag }}" />
@@ -113,13 +116,12 @@
       </div>
     </div>
   </form>
+  {% endif %}
 
   {# ----------- Active cards ----------- #}
   {% if not entries %}
-    <div class="card bg-base-100 border-base-300 border">
-      <div class="card-body text-sm text-muted">
-        No memories match the current scope / tag filter.
-      </div>
+    <div class="rounded-box border border-base-content/10 bg-base-100">
+      {{ empty_state("No memories match the current scope / tag filter.", "Choose another scope or clear the tag. An agent adds a memory while it works; you can add one with New memory.") }}
     </div>
   {% else %}
     <ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label="Active memories">
@@ -142,7 +144,7 @@
                     aria-label="Select memory {{ entry.scope }}/{{ entry.slug }}"
                   />
                 {% endif %}
-                <h2 class="card-title text-base font-mono break-all">
+                <h2 class="card-title text-base font-mono wrap-anywhere">
                   <a
                     href="/ui/memory/{{ entry.scope | urlencode }}/{{ entry.slug | urlencode }}"
                     class="link link-primary"
@@ -164,7 +166,7 @@
                 class="text-xs text-muted"
                 data-expires-at="{{ entry.expires_at.isoformat() }}"
               >
-                Expires {{ entry.expires_at.isoformat() }}
+                Expires {{ timestamp(entry.expires_at) }}
               </div>
             {% endif %}
             {% if entry.tags %}
@@ -176,9 +178,7 @@
                 {% endfor %}
               </ul>
             {% endif %}
-            <p class="text-sm text-muted whitespace-pre-wrap break-words">
-              {{ entry.preview }}
-            </p>
+            <p class="text-sm text-muted whitespace-pre-wrap wrap-anywhere">{{ entry.preview }}</p>
             <div class="card-actions justify-end">
               <a
                 class="btn btn-xs btn-ghost"
@@ -203,10 +203,10 @@
     >
       <header class="flex items-baseline justify-between gap-2">
         <h2 class="text-sm font-semibold text-muted">
-          Recently expired (cleanup pending)
+          Expired, waiting to be deleted
         </h2>
         <span class="text-xs text-subtle">
-          {{ expired_count }} expired, awaiting the next sweeper tick
+          {{ expired_count }} expired. MEHO deletes them at its next clean-up.
         </span>
       </header>
       <ul
@@ -233,7 +233,7 @@
                       aria-label="Select expired memory {{ entry.scope }}/{{ entry.slug }}"
                     />
                   {% endif %}
-                  <h3 class="card-title text-sm font-mono break-all">
+                  <h3 class="card-title text-sm font-mono wrap-anywhere">
                     <a
                       href="/ui/memory/{{ entry.scope | urlencode }}/{{ entry.slug | urlencode }}"
                       class="link link-primary"
@@ -246,7 +246,7 @@
                 class="text-xs"
                 data-expires-at="{{ entry.expires_at.isoformat() }}"
               >
-                Expired {{ entry.expires_at.isoformat() }}
+                Expired {{ timestamp(entry.expires_at) }}
               </div>
               {% if entry.tags %}
                 <ul class="flex flex-wrap gap-1" aria-label="Memory tags">
@@ -257,9 +257,7 @@
                   {% endfor %}
                 </ul>
               {% endif %}
-              <p class="text-xs whitespace-pre-wrap break-words">
-                {{ entry.preview }}
-              </p>
+              <p class="text-xs whitespace-pre-wrap wrap-anywhere">{{ entry.preview }}</p>
             </div>
           </li>
         {% endfor %}

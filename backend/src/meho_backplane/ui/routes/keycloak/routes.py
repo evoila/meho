@@ -105,6 +105,7 @@ documents). The router is registered ahead of the stubs aggregate in
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any, Final
 
 import structlog
@@ -127,6 +128,7 @@ from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
 )
+from meho_backplane.ui.routes.keycloak.rows import ListRead, read_rows, realm_role_names
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["KEYCLOAK_CONNECTOR_ID", "KEYCLOAK_PRODUCT", "build_keycloak_router"]
@@ -238,6 +240,15 @@ def _dispatch_failed(envelope: dict[str, Any]) -> str | None:
     if envelope.get("status") == "ok":
         return None
     return envelope.get("error") or envelope.get("status") or "dispatch_failed"
+
+
+def _named_part(envelope: dict[str, Any], name: str) -> dict[str, Any] | None:
+    """The object *name* in the result of a clean ``ok`` answer, else ``None``."""
+    result = envelope.get("result")
+    if envelope.get("status") != "ok" or not isinstance(result, Mapping):
+        return None
+    part = result.get(name)
+    return dict(part) if isinstance(part, Mapping) else None
 
 
 async def _dispatch_read(
@@ -635,8 +646,8 @@ async def _render_index(
         "active_target": active_target,
         "is_tenant_admin": role_probe.is_tenant_admin,
         "realm": None,
-        "clients": [],
-        "client_scopes": [],
+        "clients": ListRead(),
+        "client_scopes": ListRead(),
         "error": None,
     }
 
@@ -657,9 +668,9 @@ async def _render_index(
         )
         # The connector guarantees secrets are scrubbed inside ``result``;
         # we read the named projections, never the raw envelope.
-        context["realm"] = (realm_env.get("result") or {}).get("realm")
-        context["clients"] = (clients_env.get("result") or {}).get("rows", [])
-        context["client_scopes"] = (scopes_env.get("result") or {}).get("rows", [])
+        context["realm"] = _named_part(realm_env, "realm")
+        context["clients"] = read_rows(clients_env)
+        context["client_scopes"] = read_rows(scopes_env)
 
     return get_templates().TemplateResponse(request, "keycloak/index.html", context)
 
@@ -696,7 +707,7 @@ async def _render_client_detail(
         params={"id": client_uuid},
     )
     error = _dispatch_failed(envelope)
-    client = (envelope.get("result") or {}).get("client") if error is None else None
+    client = _named_part(envelope, "client")
 
     context: dict[str, Any] = {
         "client_uuid": client_uuid,
@@ -777,14 +788,14 @@ async def _render_user_list(
     username_filter = username.strip()
 
     context: dict[str, Any] = {
-        "active_surface": "keycloak",
+        "active_surface": "keycloak-users",
         "page_title": "Keycloak users",
         "connector_id": KEYCLOAK_CONNECTOR_ID,
         "targets": targets,
         "active_target": active_target,
         "username_filter": username_filter,
         "is_tenant_admin": role_probe.is_tenant_admin,
-        "users": [],
+        "users": ListRead(),
         "error": None,
     }
 
@@ -798,7 +809,7 @@ async def _render_user_list(
         context["error"] = _dispatch_failed(users_env)
         # The connector redacts credential material inside ``result``; read
         # the named ``rows`` projection, never the raw envelope.
-        context["users"] = (users_env.get("result") or {}).get("rows", [])
+        context["users"] = read_rows(users_env)
 
     return get_templates().TemplateResponse(request, "keycloak/users.html", context)
 
@@ -989,11 +1000,7 @@ async def _render_role_assign_modal(
         )
         error = _dispatch_failed(env)
         if error is None:
-            mappings = (env.get("result") or {}).get("role_mappings") or {}
-            realm_mappings = mappings.get("realmMappings") or []
-            current_roles = [
-                str(r.get("name")) for r in realm_mappings if isinstance(r, dict) and r.get("name")
-            ]
+            current_roles, error = realm_role_names(_named_part(env, "role_mappings"))
 
     csrf_token = mint_csrf_token(str(session.session_id))
     context: dict[str, Any] = {

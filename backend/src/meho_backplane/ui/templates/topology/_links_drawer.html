@@ -10,13 +10,14 @@
   addresses come from outside, so everything is escaped, and an address is a
   link only when topology/link_evidence.py let it through.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 {% from "_components.html" import badge %}
 {% macro end(node) -%}
   <a class="link font-mono [overflow-wrap:anywhere]" href="/ui/topology/estate?selected={{ node.id }}" data-select-node="{{ node.id }}">{{ node.name }}</a>
   <span class="text-xs text-muted">({{ node.kind }} in {{ node.group_label }})</span>
 {%- endmacro %}
 {% macro when(at) -%}
-  <time datetime="{{ at.isoformat() }}">{{ at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
+  {{ timestamp(at) }}
 {%- endmacro %}
 <aside
   id="node-drawer"

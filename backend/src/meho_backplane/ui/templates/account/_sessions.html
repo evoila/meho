@@ -25,6 +25,7 @@
   ``meho_csrf`` cookie + the header the swapping element already carries,
   so the double-submit gate passes on the next revoke from the swapped DOM.
 -#}
+{% from "_ui_kit.html" import timestamp %}
 {% from "_components.html" import button %}
 {% from "_icons.html" import icon %}
 
@@ -69,13 +70,13 @@
       >
         <div class="min-w-0 space-y-0.5">
           <div class="flex items-center gap-2">
-            {{ icon("monitor", class="size-4 opacity-60") }}
+            {{ icon("monitor", class="size-4 text-subtle") }}
             {% if s.is_current %}
               <span class="badge badge-primary badge-sm" data-badge="this-device">This device</span>
             {% endif %}
             <span class="text-xs text-muted">
               last active
-              <span title="{{ s.last_seen_at.isoformat() }}">{{ relative_time(s.last_seen_at) }}</span>
+              <span title="{{ s.last_seen_at | format_utc(seconds=true) }}">{{ relative_time(s.last_seen_at) }}</span>
             </span>
           </div>
           <div class="text-xs text-muted" data-field="session-tenant">
@@ -83,9 +84,9 @@
           </div>
           <div class="text-xs text-subtle">
             created
-            <span title="{{ s.created_at.isoformat() }}">{{ s.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>
+            {{ timestamp(s.created_at) }}
             &middot; expires
-            <span title="{{ s.expires_at.isoformat() }}">{{ expires_in(s.expires_at) }}</span>
+            <span title="{{ s.expires_at | format_utc(seconds=true) }}">{{ expires_in(s.expires_at) }}</span>
           </div>
         </div>
         <div>
@@ -94,7 +95,7 @@
             class="btn btn-xs {% if s.is_current %}btn-warning{% else %}btn-ghost text-error{% endif %}"
             data-action="open-revoke"
             aria-label="Revoke session {{ s.ref }}{% if s.is_current %} (this device){% endif %}"
-            onclick="document.getElementById('account-revoke-modal-{{ s.ref }}').showModal()"
+            data-open-dialog="account-revoke-modal-{{ s.ref }}"
           >
             {{ icon("ban", class="size-3.5") }}
             <span>Revoke</span>
@@ -129,7 +130,7 @@
                 hx-vals='{"session_ref": "{{ s.ref }}"}'
                 hx-target="#account-sessions"
                 hx-swap="outerHTML"
-                onclick="document.getElementById('account-revoke-modal-{{ s.ref }}').close()"
+                data-close-dialog
               >
                 Revoke
               </button>

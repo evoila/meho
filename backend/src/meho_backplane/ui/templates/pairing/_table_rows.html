@@ -37,13 +37,13 @@
         </td>
         <td>
           {% if row.last_seen %}
-            <span class="text-xs" title="{{ row.last_seen.isoformat() }}">{{ _rel(row.last_seen) }}</span>
+            <span class="text-xs" title="{{ row.last_seen | format_utc(seconds=true) }}">{{ _rel(row.last_seen) }}</span>
           {% else %}
             <span class="text-subtle">—</span>
           {% endif %}
         </td>
         <td>
-          <span class="text-xs" title="{{ row.paired_at.isoformat() }}">{{ _rel(row.paired_at) }}</span>
+          <span class="text-xs" title="{{ row.paired_at | format_utc(seconds=true) }}">{{ _rel(row.paired_at) }}</span>
         </td>
         <td class="text-xs"><span class="font-mono">{{ row.owner_sub }}</span></td>
       </tr>

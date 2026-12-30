@@ -23,39 +23,31 @@
       view. No body in the list (the detail fetch loads it).
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
 
 {% block page_title %}Conventions &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
 <section class="space-y-4">
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Conventions{% include "_maturity_badge.html" %}</h1>
-      <p class="text-sm text-muted">
-        Operator-authored rules packed into every agent session preamble.
-      </p>
-    </div>
-    <div class="flex items-center gap-3">
-      <span class="text-sm text-muted" aria-live="polite">
-        {{ entry_count }} convention{{ "" if entry_count == 1 else "s" }}
-      </span>
-      {# Author affordance -- server-hidden from non-admins. The write
-         route re-checks role (resolve_write_context 403s), so this is a
-         UX gate only. #}
-      {% if is_tenant_admin %}
-        <button
-          type="button"
-          class="btn btn-sm btn-primary"
-          data-action="new-convention"
-          hx-get="/ui/conventions/create"
-          hx-target="#conventions-modal-container"
-          hx-swap="innerHTML"
-        >
-          New convention
-        </button>
-      {% endif %}
-    </div>
-  </header>
+  {% set maturity %}{% include "_maturity_badge.html" %}{% endset %}
+  {% call page_header("Conventions", "Rules that a person wrote for every agent. MEHO gives them to an agent at the start of each session.", maturity) %}
+    <span class="text-sm text-muted" aria-live="polite">
+      {{ entry_count }} convention{{ "" if entry_count == 1 else "s" }}
+    </span>
+    {# The write route checks the role again. #}
+    {% if is_tenant_admin %}
+      <button
+        type="button"
+        class="btn btn-sm btn-primary"
+        data-action="new-convention"
+        hx-get="/ui/conventions/create"
+        hx-target="#conventions-modal-container"
+        hx-swap="innerHTML"
+      >
+        New convention
+      </button>
+    {% endif %}
+  {% endcall %}
 
   {# HTMX modal mount: the author modal fragment is injected here and the
      shared modal controller opens it on htmx:afterSwap. #}
@@ -66,7 +58,7 @@
 
   {# ---------- Kind tabs ---------- #}
   <nav
-    class="tabs tabs-boxed"
+    class="tabs tabs-box"
     role="tablist"
     aria-label="Convention kind filter"
   >

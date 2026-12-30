@@ -43,6 +43,7 @@
 
 {% from "_components.html" import button %}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import value %}
 
 {% block page_title %}Cited source &middot; {{ collection.collection_key }} &middot; MEHO Operator Console{% endblock %}
 
@@ -79,7 +80,7 @@
       <div class="card-body space-y-2">
         <h2 class="card-title text-base">Text around this hit</h2>
         {% if read_note %}
-          <div class="alert alert-warning" role="status">
+          <div class="alert alert-soft alert-warning border border-warning/40 text-base-content" role="status">
             <p class="text-sm">{{ read_note }}</p>
           </div>
         {% elif read %}
@@ -137,7 +138,7 @@
           <a href="/ui/corpus/collections/{{ collection.collection_key | urlencode }}" class="link link-primary font-mono">{{ collection.collection_key }}</a>
         </dd>
         <dt class="text-subtle">vendor</dt>
-        <dd>{{ collection.vendor }}</dd>
+        <dd>{{ value(collection.vendor) }}</dd>
         <dt class="text-subtle">products</dt>
         <dd>
           {% if collection.products %}

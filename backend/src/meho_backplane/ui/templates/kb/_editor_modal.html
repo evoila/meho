@@ -76,7 +76,7 @@
         type="button"
         class="btn btn-ghost btn-sm btn-circle"
         aria-label="Close editor"
-        onclick="document.getElementById('kb-editor-modal').close()"
+        data-close-dialog
       >✕</button>
     </div>
 
@@ -85,7 +85,7 @@
     {% if _error %}
     <div
       role="alert"
-      class="alert alert-error rounded-none text-sm"
+      class="alert alert-soft alert-error border border-error/40 text-base-content rounded-none text-sm"
       aria-live="assertive"
     >
       <span>{{ _error }}</span>
@@ -101,7 +101,7 @@
     <div class="px-6 pt-3 text-sm" id="kb-editor-similar">
       <p class="font-medium">Similar entries</p>
       {% with similar=_similar %}{% include "kb/_similar_entries.html" %}{% endwith %}
-      <label class="label cursor-pointer justify-start gap-2">
+      <label class="flex cursor-pointer items-center gap-2 text-sm">
         <input
           type="checkbox"
           name="create_anyway"
@@ -109,17 +109,17 @@
           form="kb-editor-form"
           class="checkbox checkbox-sm"
         />
-        <span class="label-text">Create anyway</span>
+        <span class="text-sm font-medium">Create anyway</span>
       </label>
     </div>
     {% endif %}
 
     {# ----- Slug + Tags row ----- #}
     <div class="px-6 pt-4 pb-2 flex flex-wrap gap-4">
-      <label class="form-control flex-1 min-w-48">
-        <div class="label py-0">
-          <span class="label-text font-medium">Slug</span>
-          <span class="label-text-alt text-subtle">kebab-case, required</span>
+      <label class="flex min-w-48 flex-1 flex-col gap-1">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+          <span class="text-sm font-medium">Slug</span>
+          <span class="text-xs text-subtle">kebab-case, required</span>
         </div>
         <input
           type="text"
@@ -128,16 +128,16 @@
           form="kb-editor-form"
           value="{{ slug | default('') }}"
           placeholder="my-entry-slug"
-          class="input input-bordered input-sm"
+          class="input input-sm w-full"
           required
           autocomplete="off"
           aria-label="Entry slug (kebab-case identifier)"
         />
       </label>
-      <label class="form-control flex-1 min-w-48">
-        <div class="label py-0">
-          <span class="label-text font-medium">Tags</span>
-          <span class="label-text-alt text-subtle">comma-separated, optional</span>
+      <label class="flex min-w-48 flex-1 flex-col gap-1">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-2">
+          <span class="text-sm font-medium">Tags</span>
+          <span class="text-xs text-subtle">comma-separated, optional</span>
         </div>
         <input
           type="text"
@@ -146,7 +146,7 @@
           form="kb-editor-form"
           value="{{ tags | default('') }}"
           placeholder="ops, runbook"
-          class="input input-bordered input-sm"
+          class="input input-sm w-full"
           autocomplete="off"
           aria-label="Comma-separated tags"
         />
@@ -154,7 +154,7 @@
     </div>
 
     {# ----- Editor + Preview split pane ----- #}
-    <div class="flex flex-wrap flex-1 overflow-hidden min-h-0">
+    <div class="flex min-h-0 flex-1 flex-wrap overflow-y-auto">
       {# Editor column #}
       <div class="flex flex-col flex-1 min-w-64 border-r border-base-300 overflow-hidden">
         <div class="px-4 py-1 border-b border-base-200 text-xs font-medium text-subtle uppercase tracking-wide">
@@ -163,7 +163,7 @@
         {# CodeMirror mounts here; the <div> is the parent container #}
         <div
           id="kb-editor-cm"
-          class="flex-1 overflow-auto font-mono text-sm"
+          class="h-[40dvh] overflow-auto font-mono text-sm"
           aria-label="Markdown editor"
         ></div>
         {# Hidden textarea synced from CodeMirror, submitted with the form #}
@@ -190,7 +190,7 @@
         </div>
         <div
           id="kb-editor-preview-content"
-          class="flex-1 overflow-auto p-4 prose prose-sm max-w-none kb-body"
+          class="h-[40dvh] overflow-auto p-4 prose prose-sm max-w-none kb-body"
           aria-live="polite"
           aria-label="Rendered preview"
         >
@@ -217,7 +217,7 @@
       <button
         type="button"
         class="btn btn-ghost btn-sm"
-        onclick="document.getElementById('kb-editor-modal').close()"
+        data-close-dialog
       >
         Cancel
       </button>

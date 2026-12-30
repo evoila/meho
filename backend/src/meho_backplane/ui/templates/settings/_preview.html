@@ -23,12 +23,12 @@
 <div class="card bg-base-100 border-base-300 border shadow-sm" data-settings-preview>
   <div class="card-body space-y-3">
     {% if refusal %}
-      <div class="alert alert-error" role="alert" data-settings-refused>
+      <div class="alert alert-soft alert-error border border-error/40 text-base-content" role="alert" data-settings-refused>
         <span>{{ refusal }} Nothing is saved.</span>
       </div>
     {% endif %}
     {% if mistakes %}
-      <div class="alert alert-error" role="alert" data-settings-mistakes>
+      <div class="alert alert-soft alert-error border border-error/40 text-base-content" role="alert" data-settings-mistakes>
         <div>
           <p class="font-semibold">MEHO refuses this file. Nothing is saved.</p>
           <ul class="list-disc pl-5 text-sm">
@@ -40,13 +40,13 @@
       </div>
     {% endif %}
     {% for warning in warnings %}
-      <div class="alert alert-warning" role="alert" data-settings-warning>
+      <div class="alert alert-soft alert-warning border border-warning/40 text-base-content" role="alert" data-settings-warning>
         <span>{{ warning }}</span>
       </div>
     {% endfor %}
     {% if not mistakes %}
       {% for note in console_only %}
-        <div class="alert alert-info" role="status" data-settings-console-only>
+        <div class="alert alert-soft alert-info border border-info/40 text-base-content" role="status" data-settings-console-only>
           <span>{{ note }}</span>
         </div>
       {% endfor %}
@@ -72,14 +72,14 @@
         >
           <input type="hidden" name="file_b64" value="{{ file_b64 }}" />
           {% if reason_needed %}
-            <label class="form-control grow">
-              <span class="label-text">Reason</span>
+            <label class="flex grow flex-col gap-1">
+              <span class="text-sm font-medium">Reason</span>
               <input
                 type="text"
                 name="reason"
                 maxlength="{{ max_reason_chars }}"
                 required
-                class="input input-bordered input-sm"
+                class="input input-sm w-full"
                 aria-label="Reason for the policy changes"
                 autocomplete="off"
                 data-settings-reason

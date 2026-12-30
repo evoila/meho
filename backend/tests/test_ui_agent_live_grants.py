@@ -114,7 +114,7 @@ def test_the_end_date_reads_as_utc_minutes() -> None:
     """The end date reads ``YYYY-MM-DD HH:MM UTC``, not a raw ISO string."""
     _add_grant("agent-triage", expires_at=datetime(2099, 1, 2, 3, 4, 5, 678901, tzinfo=UTC))
     response = _fragment("agent-triage")
-    assert ">2099-01-02 03:04 UTC</time>" in response.text
+    assert "2099-01-02 03:04 UTC" in re.sub(r"<[^>]*>", "", response.text)
     assert "T03:04:05" not in re.sub(r"<[^>]*>", " ", response.text)
 
 

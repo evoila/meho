@@ -21,6 +21,7 @@
   with no script in this template.
 -#}
 
+{% from "_ui_kit.html" import timestamp %}
 {% from "_components.html" import button %}
 <div
   id="account-tools"
@@ -40,7 +41,7 @@
     {% if tools_result %}
     <div
       role="status"
-      class="alert alert-sm {% if tools_result.kind == 'error' %}alert-error{% elif tools_result.kind == 'success' %}alert-success{% else %}alert-info{% endif %}"
+      class="alert alert-soft {% if tools_result.kind == 'error' %}alert-error{% elif tools_result.kind == 'success' %}alert-success{% else %}alert-info{% endif %} border text-base-content"
       data-result="{{ tools_result.kind }}"
     >
       <span class="text-sm">{{ tools_result.text }}</span>
@@ -58,7 +59,7 @@
             {% if not t.last_use_known %}
               <span data-field="last-use">unknown: MEHO could not read the audit log</span>
             {% elif t.last_used_at is not none %}
-              <span data-field="last-use" title="{{ t.last_used_at.isoformat() }}">{{ t.last_used_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>
+              <span data-field="last-use">{{ timestamp(t.last_used_at) }}</span>
             {% else %}
               <span data-field="last-use">none in the last 90 days</span>
             {% endif %}

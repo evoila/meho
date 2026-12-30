@@ -41,7 +41,7 @@
     </div>
 
     {% if not connector_id %}
-      <div role="alert" class="alert alert-warning mt-4" data-vault-write-error="no_vault_connector">
+      <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content mt-4" data-vault-write-error="no_vault_connector">
         <div>
           <h4 class="text-sm font-semibold">No Vault connector available</h4>
           <p class="text-xs">
@@ -54,7 +54,7 @@
           returning the named versions; it routes through the approval gate. -#}
       <div
         role="alert"
-        class="alert alert-error mt-4 items-start"
+        class="alert alert-soft alert-error border border-error/40 text-base-content mt-4 items-start"
         data-vault-write-gate="confirm"
         data-safety-level="{{ safety_level }}"
       >
@@ -90,42 +90,42 @@
         <input type="hidden" name="target" value="{{ target }}" />
 
         <div class="grid gap-3 sm:grid-cols-[minmax(0,12rem)_1fr]">
-          <label class="form-control">
-            <span class="label-text mb-1 text-xs text-muted">Mount</span>
+          <label class="flex flex-col gap-1">
+            <span class="text-sm font-medium">Mount</span>
             <input
               type="text"
               name="mount"
               value="{{ default_mount }}"
               maxlength="256"
-              class="input input-bordered input-sm w-full font-mono"
+              class="input input-sm w-full font-mono"
               aria-label="KV mount"
               autocomplete="off"
             />
           </label>
-          <label class="form-control">
-            <span class="label-text mb-1 text-xs text-muted">Path</span>
+          <label class="flex flex-col gap-1">
+            <span class="text-sm font-medium">Path</span>
             <input
               type="text"
               name="path"
               value="{{ default_path }}"
               maxlength="1024"
               placeholder="tenants/&lt;tenant&gt;/&lt;target&gt;"
-              class="input input-bordered input-sm w-full font-mono"
+              class="input input-sm w-full font-mono"
               aria-label="KV path"
               autocomplete="off"
             />
           </label>
         </div>
 
-        <label class="form-control">
-          <span class="label-text mb-1 text-xs text-muted">
+        <label class="flex flex-col gap-1">
+          <span class="text-sm font-medium">
             Versions <span class="text-subtle">(comma-separated version numbers to soft-delete, e.g. 3,4,5)</span>
           </span>
           <input
             type="text"
             name="versions"
             maxlength="1024"
-            class="input input-bordered input-sm w-full font-mono"
+            class="input input-sm w-full font-mono"
             placeholder="3,4,5"
             aria-label="Versions to soft-delete"
             autocomplete="off"
@@ -136,7 +136,7 @@
           <button
             type="button"
             class="btn btn-ghost btn-sm"
-            onclick="document.getElementById('vault-write-modal').close()"
+            data-close-dialog
           >
             Cancel
           </button>

@@ -31,7 +31,7 @@
     {#- Set-shaped spill: the auth-method map crossed the JSONFlux
         threshold and was reduced to a sample + handle. Render the handle
         metadata, NOT the full map. -#}
-    <div role="status" class="alert alert-info items-start" data-vault-auth="handle">
+    <div role="status" class="alert alert-soft alert-info border border-info/40 text-base-content items-start" data-vault-auth="handle">
       {{ icon("package", class="size-5 shrink-0") }}
       <div class="min-w-0">
         <h4 class="text-sm font-semibold">Large auth-method set stored out-of-band</h4>
@@ -53,7 +53,7 @@
       <ul class="divide-y divide-base-300 rounded-box border border-base-300 bg-base-100" role="list" data-vault-auth="inline">
         {% for mount_path, descriptor in methods | dictsort %}
           <li class="flex items-center gap-2 px-3 py-2" data-vault-auth-method="{{ mount_path }}">
-            {{ icon("key-round", class="size-3.5 shrink-0 opacity-50") }}
+            {{ icon("key-round", class="size-3.5 shrink-0 text-subtle") }}
             <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ mount_path }}</span>
             {%- set a_type = descriptor.get("type") if descriptor is mapping else none -%}
             {% if a_type %}

@@ -23,6 +23,7 @@
   password / MFA.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp, page_header %}
 {% from "_components.html" import button %}
 {% from "_icons.html" import icon %}
 {% from "_tenant_label.html" import tenant_label %}
@@ -34,19 +35,10 @@
 
 {% block content %}
 <section
-  class="mx-auto max-w-3xl space-y-6"
+  class="space-y-4"
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
-  <header class="space-y-1">
-    <h1 class="flex items-center gap-2 text-xl font-semibold">
-      {{ icon("user", class="size-5 opacity-70") }}
-      <span>Account</span>
-    </h1>
-    <p class="text-sm text-muted">
-      Your signed-in identity and active sessions. Role is owned by
-      Keycloak and shown read-only; revoke a session to sign that device out.
-    </p>
-  </header>
+  {{ page_header("Account", "Who you are signed in as, your devices and tools, and the passkeys you approve with. Your role comes from Keycloak.") }}
 
   {# ---------- Identity card ---------- #}
   <div class="card bg-base-100 border-base-300 border shadow-sm">
@@ -96,10 +88,8 @@
           <dt class="meho-overline mb-1">Session expires</dt>
           <dd class="text-sm" data-field="expires-at">
             {% if expires_at is not none %}
-              <span title="{{ expires_at.isoformat() }}">
-                {{ expires_at.strftime("%Y-%m-%d %H:%M UTC") }}
-                <span class="text-subtle">({{ expires_in(expires_at) }})</span>
-              </span>
+              {{ timestamp(expires_at) }}
+              <span class="text-subtle">({{ expires_in(expires_at) }})</span>
             {% else %}
               <span class="text-warning">expired</span>
             {% endif %}
@@ -142,9 +132,9 @@
           class="btn btn-sm btn-ghost"
           data-action="open-revoke-others"
           aria-label="Revoke all other sessions"
-          onclick="document.getElementById('account-revoke-others-modal').showModal()"
+          data-open-dialog="account-revoke-others-modal"
         >
-          {{ icon("ban", class="size-3.5 opacity-70") }}
+          {{ icon("ban", class="size-3.5 text-subtle") }}
           <span>Revoke others</span>
         </button>
       </div>
@@ -220,7 +210,7 @@
           hx-post="/ui/account/sessions/revoke-others"
           hx-target="#account-sessions"
           hx-swap="outerHTML"
-          onclick="document.getElementById('account-revoke-others-modal').close()"
+          data-close-dialog
         >
           Revoke others
         </button>

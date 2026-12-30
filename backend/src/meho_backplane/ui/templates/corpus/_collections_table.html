@@ -25,6 +25,7 @@
       (int | None) / ``last_ingested_at`` (datetime | None).
 -#}
 
+{% from "_ui_kit.html" import empty_state, timestamp %}
 {% from "_components.html" import badge %}
 <tbody id="corpus-collections-table-body">
   {% if collection_rows %}
@@ -35,7 +36,7 @@
              readiness card + re-probe + enable/disable. #}
           <a
             href="/ui/corpus/collections/{{ row.collection_key | urlencode }}"
-            class="link link-primary"
+            class="link link-primary {% if row.collection_key | length <= 32 %}whitespace-nowrap{% else %}wrap-anywhere{% endif %}"
           >{{ row.collection_key }}</a>
         </td>
         <td>{{ row.vendor }}</td>
@@ -68,9 +69,7 @@
         </td>
         <td class="text-xs">
           {% if row.last_ingested_at is not none %}
-            <span title="{{ row.last_ingested_at.isoformat() }}">
-              {{ row.last_ingested_at.strftime("%Y-%m-%d") }}
-            </span>
+            {{ timestamp(row.last_ingested_at, class="whitespace-nowrap") }}
           {% else %}
             <span class="text-subtle">never</span>
           {% endif %}
@@ -88,8 +87,8 @@
     {% endfor %}
   {% else %}
     <tr>
-      <td colspan="7" class="text-center text-sm text-subtle py-6">
-        No collections registered for this tenant yet.
+      <td colspan="7">
+        {{ empty_state("No collections registered for this tenant yet.", "A tenant admin registers a collection here, and people and agents can then search its documents.") }}
       </td>
     </tr>
   {% endif %}

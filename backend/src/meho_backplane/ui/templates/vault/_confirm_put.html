@@ -58,7 +58,7 @@
     {% if not connector_id %}
       {#- No vault connector ingested: render a hint, not a confirm form that
           would 404 on dispatch. -#}
-      <div role="alert" class="alert alert-warning mt-4" data-vault-write-error="no_vault_connector">
+      <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content mt-4" data-vault-write-error="no_vault_connector">
         <div>
           <h4 class="text-sm font-semibold">No Vault connector available</h4>
           <p class="text-xs">
@@ -71,7 +71,7 @@
           wholesale and routes through the approval gate. -#}
       <div
         role="alert"
-        class="alert alert-warning mt-4 items-start"
+        class="alert alert-soft alert-warning border border-warning/40 text-base-content mt-4 items-start"
         data-vault-write-gate="confirm"
         data-safety-level="{{ safety_level }}"
       >
@@ -106,50 +106,50 @@
         <input type="hidden" name="target" value="{{ target }}" />
 
         <div class="grid gap-3 sm:grid-cols-[minmax(0,12rem)_1fr]">
-          <label class="form-control">
-            <span class="label-text mb-1 text-xs text-muted">Mount</span>
+          <label class="flex flex-col gap-1">
+            <span class="text-sm font-medium">Mount</span>
             <input
               type="text"
               name="mount"
               value="{{ default_mount }}"
               maxlength="256"
-              class="input input-bordered input-sm w-full font-mono"
+              class="input input-sm w-full font-mono"
               aria-label="KV mount"
               autocomplete="off"
             />
           </label>
-          <label class="form-control">
-            <span class="label-text mb-1 text-xs text-muted">Path</span>
+          <label class="flex flex-col gap-1">
+            <span class="text-sm font-medium">Path</span>
             <input
               type="text"
               name="path"
               value="{{ default_path }}"
               maxlength="1024"
               placeholder="tenants/&lt;tenant&gt;/&lt;target&gt;"
-              class="input input-bordered input-sm w-full font-mono"
+              class="input input-sm w-full font-mono"
               aria-label="KV path"
               autocomplete="off"
             />
           </label>
         </div>
 
-        <label class="form-control">
-          <span class="label-text mb-1 text-xs text-muted">
+        <label class="flex flex-col gap-1">
+          <span class="text-sm font-medium">
             Secret data <span class="text-subtle">(JSON object; replaces the latest version)</span>
           </span>
           <textarea
             name="data"
             rows="5"
             maxlength="65536"
-            class="textarea textarea-bordered textarea-sm w-full font-mono text-xs"
+            class="textarea textarea-sm w-full font-mono text-xs"
             placeholder='{"password": "..."}'
             aria-label="Secret data as JSON"
             autocomplete="off"
           ></textarea>
         </label>
 
-        <label class="form-control">
-          <span class="label-text mb-1 text-xs text-muted">
+        <label class="flex flex-col gap-1">
+          <span class="text-sm font-medium">
             CAS <span class="text-subtle">(optional Check-And-Set; 0 = write only if absent, N = only if current version is N; blank = unconditional)</span>
           </span>
           <input
@@ -157,7 +157,7 @@
             name="cas"
             min="0"
             step="1"
-            class="input input-bordered input-sm w-full font-mono sm:max-w-[12rem]"
+            class="input input-sm w-full font-mono sm:max-w-[12rem]"
             placeholder="(blank)"
             aria-label="Check-And-Set version guard"
             autocomplete="off"
@@ -168,7 +168,7 @@
           <button
             type="button"
             class="btn btn-ghost btn-sm"
-            onclick="document.getElementById('vault-write-modal').close()"
+            data-close-dialog
           >
             Cancel
           </button>

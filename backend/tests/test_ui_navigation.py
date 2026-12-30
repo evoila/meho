@@ -80,6 +80,11 @@ _NEW_TABS = [
     "/ui/agents/runs",
     "/ui/agents/principals",
     "/ui/agents/grants",
+    "/ui/corpus/collections",
+    "/ui/settings/general",
+    "/ui/vault/status",
+    "/ui/keycloak/users",
+    "/ui/account",
 ]
 
 READER, OPERATOR, ADMIN = MenuRole.READER, MenuRole.OPERATOR, MenuRole.ADMIN
@@ -167,7 +172,60 @@ def test_pages_that_share_a_tab_mark_it_and_show_their_own_switch(
     assert [href for href, rest in links.items() if "aria-current" in rest] == [address]
 
 
-@pytest.mark.parametrize("surface", ["", "account", "no-such-page", "<b>", None])
+@pytest.mark.parametrize(
+    ("views", "tab"),
+    [
+        (
+            {
+                "corpus": "/ui/corpus",
+                "corpus-collections": "/ui/corpus/collections",
+                "retrieval": "/ui/retrieval",
+            },
+            "/ui/corpus",
+        ),
+        ({"vault": "/ui/vault", "vault-status": "/ui/vault/status"}, "/ui/vault"),
+        ({"keycloak": "/ui/keycloak", "keycloak-users": "/ui/keycloak/users"}, "/ui/keycloak"),
+    ],
+    ids=["docs-and-search", "vault", "keycloak"],
+)
+def test_each_view_of_a_tab_marks_the_tab_and_itself(views: dict[str, str], tab: str) -> None:
+    for surface, address in views.items():
+        tabs = _links(_render(active_surface=surface, session_menu_role=ADMIN), "meho-tabs")
+        assert [href for href, current in tabs.items() if current] == [tab]
+        row = get_jinja_env().get_template("_page_views.html").render(active_surface=surface)
+        links = dict(re.findall(r'<a\s+[^>]*?href="(/ui/[^"]*)"([^>]*)>', row))
+        assert list(links) == list(views.values())
+        assert [href for href, rest in links.items() if "aria-current" in rest] == [address]
+
+
+def test_the_views_keep_the_choice_of_the_person_and_escape_it() -> None:
+    row = (
+        get_jinja_env()
+        .get_template("_page_views.html")
+        .render(active_surface="keycloak", views_query='?target="><script>')
+    )
+    assert "<script>" not in row
+    assert row.count("?target=") == 2
+
+
+def test_the_knowledge_and_the_settings_hub_hold_their_tabs() -> None:
+    hub = workspace_of("retrieval")
+    assert hub is not None and hub.key == "knowledge"
+    assert [p.label for p in hub.pages] == ["Articles", "Memory", "Conventions", "Docs & Search"]
+    hub = workspace_of("account")
+    assert hub is not None and hub.key == "settings" and hub.pinned
+    assert [p.label for p in hub.tabs(ADMIN)] == [
+        "General & Deploy",
+        "Vault",
+        "Identity / Keycloak",
+        "Settings file",
+        "Account & Passkeys",
+    ]
+    assert [p.key for p in hub.tabs(OPERATOR)] == ["general", "vault", "keycloak", "account"]
+    assert [p.key for p in hub.tabs(READER)] == ["general", "account"]
+
+
+@pytest.mark.parametrize("surface", ["", "tenant", "no-such-page", "<b>", None])
 def test_a_page_in_no_workspace_has_the_menu_and_no_tabs(surface: str | None) -> None:
     assert workspace_of(surface) is None  # type: ignore[arg-type]
     html = _render(active_surface=surface)
@@ -179,7 +237,8 @@ def test_the_menu_link_opens_a_page_that_the_role_may_open() -> None:
     landing = {
         role: {w.key: w.landing(role).href for w in WORKSPACES} for role in (READER, OPERATOR)
     }
-    # The three workspaces with a page for a Reader.
+    # The four workspaces with a page for a Reader.
+    assert landing[READER]["settings"] == "/ui/settings/general"
     assert landing[READER]["home"] == "/ui/"
     assert landing[READER]["knowledge"] == "/ui/memory"
     assert landing[READER]["automation"] == "/ui/automation"

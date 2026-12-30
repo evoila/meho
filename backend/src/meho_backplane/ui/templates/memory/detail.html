@@ -32,6 +32,7 @@
 
 {% from "_components.html" import badge, button %}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp %}
 
 {% block page_title %}Memory: {{ entry.slug }} &middot; MEHO Operator Console{% endblock %}
 
@@ -58,7 +59,7 @@
     <div class="card-body p-4 space-y-2">
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h1 class="text-xl font-semibold font-mono break-all">{{ entry.slug }}</h1>
+          <h1 class="text-xl font-semibold wrap-anywhere font-mono">{{ entry.slug }}</h1>
           <div class="text-xs text-muted">
             {{ badge(entry.scope, variant="outline", class="mr-2") }}
             {% if entry.user_sub %}
@@ -104,7 +105,7 @@
               type="button"
               class="btn btn-sm btn-ghost"
               data-action="delete"
-              onclick="document.getElementById('memory-delete-modal').showModal()"
+              data-open-dialog="memory-delete-modal"
             >
               Delete
             </button>
@@ -116,7 +117,7 @@
           class="text-xs text-muted"
           data-expires-at="{{ entry.expires_at.isoformat() }}"
         >
-          Expires {{ entry.expires_at.isoformat() }}
+          Expires {{ timestamp(entry.expires_at) }}
         </div>
       {% endif %}
       {% if entry.tags %}
@@ -152,7 +153,7 @@
         <p class="text-sm py-2 text-muted">
           This action permanently removes
           <span class="font-mono">{{ entry.scope }}/{{ entry.slug }}</span>.
-          The delete is idempotent: re-clicking on a deleted memory is a no-op.
+          You cannot undo it.
         </p>
         <div class="modal-action">
           <form method="dialog">
@@ -166,7 +167,7 @@
             hx-swap="outerHTML"
             hx-push-url="/ui/memory"
             data-action="confirm-delete"
-            onclick="document.getElementById('memory-delete-modal').close()"
+            data-close-dialog
           >
             Delete
           </button>

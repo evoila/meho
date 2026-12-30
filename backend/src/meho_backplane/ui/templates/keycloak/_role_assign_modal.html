@@ -36,7 +36,7 @@
     <div class="flex items-start justify-between gap-4">
       <h3 class="text-lg font-semibold">Assign realm roles</h3>
       <button type="button" class="btn btn-ghost btn-square btn-sm" aria-label="Close"
-              onclick="document.getElementById('keycloak-user-modal').close()">
+              data-close-dialog>
         {{ icon("x", class="size-4") }}
       </button>
     </div>
@@ -48,7 +48,7 @@
     {#- PRIVILEGE-GRANT banner. The loudest of the three writes: granting a
         realm role widens the user's authority. Names it a privilege grant +
         surfaces the dangerous safety level explicitly. -#}
-    <div role="alert" class="alert alert-error mt-4 items-start" data-keycloak-confirm="dangerous">
+    <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content mt-4 items-start" data-keycloak-confirm="dangerous">
       {{ icon("shield-check", class="size-5 shrink-0") }}
       <div>
         <h4 class="text-sm font-semibold" data-keycloak-privilege-grant>
@@ -69,14 +69,14 @@
     </div>
 
     {% if error %}
-      <div role="alert" class="alert alert-warning mt-3" data-keycloak-error>
+      <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content mt-3" data-keycloak-error>
         <p class="text-xs">Could not read current roles: <code>{{ error }}</code></p>
       </div>
     {% else %}
       <div class="mt-3" data-keycloak-current-roles>
-        <span class="text-xs text-subtle">Currently assigned realm roles:</span>
+        <span class="text-xs text-subtle">Currently assigned realm roles{% if current_roles %} ({{ current_roles | length }}){% endif %}:</span>
         {% if current_roles %}
-          <div class="mt-1 flex flex-wrap gap-1">
+          <div class="mt-1 flex max-h-40 flex-wrap gap-1 overflow-y-auto rounded-field border border-base-300 p-2" tabindex="0" role="region" aria-label="Currently assigned realm roles">
             {% for role in current_roles %}
               {{ badge(role, variant="quiet", class="font-mono") }}
             {% endfor %}
@@ -128,7 +128,7 @@
 
       <div class="flex items-center justify-end gap-2 pt-1">
         <button type="button" class="btn btn-ghost btn-sm"
-                onclick="document.getElementById('keycloak-user-modal').close()">
+                data-close-dialog>
           Cancel
         </button>
         <button type="submit" data-action="submit" class="btn btn-sm btn-error gap-1">

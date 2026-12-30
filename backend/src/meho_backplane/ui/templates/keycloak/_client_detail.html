@@ -20,82 +20,54 @@
   canonical kill switch stays on ``/ui/agents/principals`` (#1831/#1866);
   this surface only links there.
 
-  The drawer open/close is Alpine-driven (``x-data``); dismiss on close or
-  Escape.
+  Close and Escape empty the container instead of hiding the drawer: the
+  page keeps a column for it as long as ``#keycloak-client`` is there.
 
   Context keys: ``client_uuid``, ``target``, ``client``, ``error``,
   ``is_tenant_admin`` (see ``keycloak/routes.py``).
 -#}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
+{% from "_ui_kit.html" import copy_id, drawer, facts, value %}
+{% from "keycloak/_lists.html" import flag %}
 
 <div
-  class="card border border-base-300 bg-base-100 shadow-lg"
+  class="lg:w-96"
   data-keycloak-client-detail
   data-client-uuid="{{ client_uuid }}"
-  x-data="{ open: true }"
-  x-show="open"
-  @keydown.escape.window="open = false"
+  x-data
+  @keydown.escape.window="$root.parentElement?.replaceChildren()"
 >
-  <div class="card-body gap-3">
-    <div class="flex items-start justify-between gap-3">
-      <h3 class="card-title text-base">
-        {{ icon("plug", class="size-4 opacity-70") }}
-        Client detail
-      </h3>
-      <button
-        type="button"
-        class="btn btn-ghost btn-xs btn-square"
-        aria-label="Close client detail"
-        @click="open = false"
-      >{{ icon("x", class="size-4") }}</button>
-    </div>
-
+  {% set actions %}
+    <button type="button" class="btn btn-sm" aria-label="Close client detail" @click="$root.parentElement?.replaceChildren()">Close</button>
+  {% endset %}
+  {% call drawer("keycloak-client", "Client detail", actions) %}
+  <div class="space-y-4">
     {% if error %}
-      <div role="alert" class="alert alert-warning" data-keycloak-error>
+      <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content" data-keycloak-error>
         <p class="text-xs">{{ error }}</p>
       </div>
     {% elif client %}
       <div class="flex flex-wrap items-center gap-2">
-        <span class="font-mono text-sm font-semibold">{{ client.get("clientId") | default("—", true) }}</span>
-        {% if client.get("enabled") %}
-          {{ badge("enabled", variant="success") }}
-        {% else %}
-          {{ badge("disabled", variant="quiet") }}
-        {% endif %}
-        {% if client.get("publicClient") %}
-          {{ badge("public", variant="quiet") }}
-        {% else %}
-          {{ badge("confidential", variant="outline") }}
-        {% endif %}
+        <span class="wrap-anywhere font-mono text-sm font-semibold">{{ value(client.get("clientId")) }}</span>
+        {{ flag(client.get("enabled"), "enabled", "disabled") }}
+        {{ flag(client.get("publicClient"), "public", "confidential", "quiet") }}
       </div>
 
-      <dl class="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
-        <div>
-          <dt class="text-xs text-subtle">Internal UUID</dt>
-          <dd class="font-mono break-all text-xs">{{ client.get("id") | default(client_uuid, true) }}</dd>
-        </div>
-        <div>
-          <dt class="text-xs text-subtle">Protocol</dt>
-          <dd>{{ client.get("protocol") | default("openid-connect", true) }}</dd>
-        </div>
-        <div>
-          <dt class="text-xs text-subtle">Standard flow</dt>
-          <dd>{{ client.get("standardFlowEnabled") | default("—", true) }}</dd>
-        </div>
-        <div>
-          <dt class="text-xs text-subtle">Service accounts</dt>
-          <dd>{{ client.get("serviceAccountsEnabled") | default("—", true) }}</dd>
-        </div>
-      </dl>
+      {{ facts([
+        ("Internal id", copy_id(client.get("id") or client_uuid, name="internal id")),
+        ("Protocol", client.get("protocol")),
+        ("Standard flow", flag(client.get("standardFlowEnabled"))),
+        ("Service accounts", flag(client.get("serviceAccountsEnabled"))),
+      ]) }}
 
       {#- Redirect URIs -#}
       <div data-client-redirect-uris>
-        <h4 class="mb-1 text-xs font-semibold text-subtle">Redirect URIs</h4>
+        <h3 class="mb-1 text-sm font-semibold">Redirect URIs</h3>
         {% if client.get("redirectUris") %}
           <ul class="space-y-1">
             {% for uri in client.get("redirectUris") %}
-              <li class="font-mono text-xs break-all">{{ uri }}</li>
+              <li class="font-mono text-xs wrap-anywhere">{{ uri }}</li>
             {% endfor %}
           </ul>
         {% else %}
@@ -106,10 +78,10 @@
       {#- Web origins -#}
       {% if client.get("webOrigins") %}
         <div data-client-web-origins>
-          <h4 class="mb-1 text-xs font-semibold text-subtle">Web origins</h4>
+          <h3 class="mb-1 text-sm font-semibold">Web origins</h3>
           <ul class="space-y-1">
             {% for origin in client.get("webOrigins") %}
-              <li class="font-mono text-xs break-all">{{ origin }}</li>
+              <li class="font-mono text-xs wrap-anywhere">{{ origin }}</li>
             {% endfor %}
           </ul>
         </div>
@@ -121,7 +93,7 @@
           A plain operator sees this relation view -- it is operator-tier. -#}
       <div data-client-scopes>
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
-          <h4 class="text-xs font-semibold text-subtle">Client scopes</h4>
+          <h3 class="text-sm font-semibold">Client scopes</h3>
           <a
             href="/ui/keycloak?target={{ target | urlencode }}"
             class="link link-hover inline-flex items-center gap-1 text-xs"
@@ -165,7 +137,7 @@
           mapper config blob). -#}
       <div data-client-protocol-mappers>
         <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
-          <h4 class="text-xs font-semibold text-subtle">Protocol mappers</h4>
+          <h3 class="text-sm font-semibold">Protocol mappers</h3>
           {#- Create affordance: tenant_admin only (soft-hide). The write POST
               + the modal-render GET gate server-side with a 403; hiding the
               button is a UX hint, not the authority. The target client is
@@ -174,7 +146,7 @@
           {% if is_tenant_admin %}
             <button
               type="button"
-              class="btn btn-warning btn-xs gap-1"
+              class="btn btn-xs gap-1"
               hx-get="/ui/keycloak/clients/{{ client_uuid }}/protocol-mappers/create?target={{ target | urlencode }}"
               hx-target="#keycloak-drawer-container"
               hx-swap="innerHTML"
@@ -188,9 +160,9 @@
         {% if client.get("protocolMappers") %}
           <ul class="space-y-1">
             {% for mapper in client.get("protocolMappers") %}
-              <li class="text-xs">
-                <span class="font-mono">{{ mapper.get("name") | default("—", true) }}</span>
-                <span class="text-subtle">— {{ mapper.get("protocolMapper") | default("", true) }}</span>
+              <li class="wrap-anywhere text-xs">
+                <span class="font-mono">{{ value(mapper.get("name")) }}</span>
+                {% if mapper.get("protocolMapper") %}<span class="text-subtle">({{ mapper.get("protocolMapper") }})</span>{% endif %}
               </li>
             {% endfor %}
           </ul>
@@ -213,9 +185,10 @@
         </a>
       </div>
     {% else %}
-      <div role="alert" class="alert alert-warning" data-keycloak-error>
+      <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content" data-keycloak-error>
         <p class="text-xs">Client not found.</p>
       </div>
     {% endif %}
   </div>
+  {% endcall %}
 </div>

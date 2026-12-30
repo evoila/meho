@@ -41,6 +41,7 @@
       inherits its own heading hierarchy from the Markdown source.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp, copy_id, value %}
 
 {% block page_title %}{{ entry.slug }} &middot; Knowledge &middot; MEHO Operator Console{% endblock %}
 
@@ -48,10 +49,7 @@
 <div class="space-y-4">
   {# Back link #}
   <nav aria-label="Breadcrumb">
-    <a href="/ui/kb" class="btn btn-ghost btn-sm gap-1">
-      <span aria-hidden="true">&larr;</span>
-      Knowledge
-    </a>
+    <a href="/ui/kb" class="link link-hover text-sm">&larr; Knowledge articles</a>
   </nav>
 
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_16rem]">
@@ -62,7 +60,7 @@
     >
       <div class="card-body">
         <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
-          <h1 class="text-xl font-mono font-semibold break-all">{{ entry.slug }}</h1>
+          <h1 class="wrap-anywhere font-mono text-xl font-semibold">{{ entry.slug }}</h1>
           {% if own_entry %}
             <a href="/ui/kb/{{ entry.slug }}/edit" class="btn btn-outline btn-sm">Edit</a>
           {% endif %}
@@ -93,7 +91,7 @@
           <dd class="font-mono break-all">{{ entry.slug }}</dd>
 
           <dt class="text-subtle whitespace-nowrap">Kind</dt>
-          <dd>{{ entry.metadata.get("kind", "kb-entry") }}</dd>
+          <dd>{{ value(entry.metadata.get("kind") or "kb-entry") }}</dd>
 
           {% if source_path %}
             <dt class="text-subtle whitespace-nowrap">Source</dt>
@@ -101,13 +99,11 @@
           {% endif %}
 
           <dt class="text-subtle whitespace-nowrap">Indexed&nbsp;at</dt>
-          <dd class="text-xs">{{ entry.updated_at.strftime("%Y-%m-%d %H:%M UTC") }}</dd>
+          <dd class="text-xs">{{ timestamp(entry.updated_at) }}</dd>
 
           {% if body_hash %}
             <dt class="text-subtle whitespace-nowrap">Body&nbsp;hash</dt>
-            <dd class="font-mono text-xs break-all text-muted" title="{{ body_hash }}">
-              {{ body_hash[:12] }}&hellip;
-            </dd>
+            <dd>{{ copy_id(body_hash, name="body hash") }}</dd>
           {% endif %}
         </dl>
 
@@ -119,22 +115,13 @@
             class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-2 text-sm mt-2"
             aria-label="Lesson header"
           >
-            {% for name, value in header_rows %}
+            {% for name, content in header_rows %}
               <dt class="text-subtle whitespace-nowrap font-mono text-xs">{{ name }}</dt>
-              <dd class="break-words">{{ value }}</dd>
+              <dd class="wrap-anywhere">{{ content | display_value | visible_marks }}</dd>
             {% endfor %}
           </dl>
         {% endif %}
 
-        <div class="divider my-2"></div>
-
-        <a
-          href="/ui/kb"
-          class="btn btn-ghost btn-sm w-full"
-          aria-label="Back to Knowledge Base"
-        >
-          &larr; All entries
-        </a>
       </div>
     </aside>
   </div>

@@ -12,6 +12,7 @@
 
 {% from "_components.html" import badge %}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp %}
 
 {% block page_title %}{{ dashboard.name }} &middot; Checks &middot; MEHO Operator Console{% endblock %}
 
@@ -26,7 +27,7 @@
       {% endif %}
       <p class="text-xs text-subtle">
         Created by {{ dashboard.created_by_sub }}
-        {% if dashboard.created_at %}&middot; {{ dashboard.created_at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}
+        {% if dashboard.created_at %}&middot; {{ timestamp(dashboard.created_at) }}{% endif %}
       </p>
       <p class="text-xs text-subtle" data-testid="dashboard-no-answer-state">
         Check without an answer counts as:
@@ -34,7 +35,7 @@
       </p>
       {% if dashboard.last_mail_at %}
         <p class="text-xs {% if dashboard.last_mail_sent %}text-subtle{% else %}text-error{% endif %}">
-          Last alert mail: {{ dashboard.last_mail_at.strftime("%Y-%m-%d %H:%M UTC") }}
+          Last alert mail: {{ timestamp(dashboard.last_mail_at) }}
           &middot;
           {% if dashboard.last_mail_sent %}sent{% else %}not sent ({{ dashboard.last_mail_reason or "unknown reason" }}){% endif %}
         </p>
@@ -94,14 +95,14 @@
                   <div class="mt-1 text-xs" data-testid="member-acknowledgement">
                     {{ badge("acknowledged", variant="info", size="xs") }}
                     by {{ m.acknowledgement.by }}
-                    until {{ m.acknowledgement.until.strftime("%Y-%m-%d %H:%M UTC") }}
+                    until {{ timestamp(m.acknowledgement.until) }}
                     &middot; {{ m.acknowledgement.reason }}: {{ m.acknowledgement.note }}
                   </div>
                 {% endif %}
               </td>
               <td>
                 {% if m.state_since %}
-                  <span class="text-xs" title="{{ m.state_since.isoformat() }}">{{ m.state_since.strftime("%Y-%m-%d %H:%M UTC") }}</span>
+                  <span class="text-xs" title="{{ m.state_since | format_utc(seconds=true) }}">{{ timestamp(m.state_since) }}</span>
                 {% else %}
                   <span class="text-subtle">—</span>
                 {% endif %}

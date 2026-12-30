@@ -51,7 +51,7 @@
     {% if not connector_id %}
       {#- No secret-broker connector ingested: render a hint, not a confirm
           form that would 404 on dispatch. -#}
-      <div role="alert" class="alert alert-warning mt-4" data-vault-write-error="no_secret_broker_connector">
+      <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content mt-4" data-vault-write-error="no_secret_broker_connector">
         <div>
           <h4 class="text-sm font-semibold">No secret-broker connector available</h4>
           <p class="text-xs">
@@ -66,22 +66,20 @@
           gate; the value never leaves the backplane. -#}
       <div
         role="alert"
-        class="alert alert-error mt-4 items-start"
+        class="alert alert-soft alert-error border border-error/40 text-base-content mt-4 items-start"
         data-vault-write-gate="confirm"
         data-safety-level="{{ safety_level }}"
       >
         {{ icon("shield-check", class="size-5 shrink-0") }}
         <div>
-          <h4 class="text-sm font-semibold">Change-class operation &mdash; references only</h4>
+          <h4 class="text-sm font-semibold">Moves a secret &mdash; references only</h4>
           <p class="text-xs [overflow-wrap:anywhere]">
-            This moves a single credential field from the source store to the
-            sink store <span class="font-semibold">server-side</span>: the
-            value is read, hashed, and written entirely inside the backplane
-            and is <span class="font-semibold">never returned</span> -- you
-            submit only <code>&lt;kind&gt;:&lt;ref&gt;</code> references, never
-            a value. It <span class="font-semibold">requires approval</span>:
-            confirming parks a request for a reviewer rather than executing
-            immediately.
+            This moves one field of a secret from one store to another. MEHO
+            reads and writes the value itself and
+            <span class="font-semibold">never shows</span> it to anybody. You
+            give only <code>&lt;kind&gt;:&lt;ref&gt;</code> references, never a
+            value. It <span class="font-semibold">requires approval</span>: a
+            confirm makes a request that waits for a reviewer.
           </p>
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <span class="badge badge-error badge-sm" data-vault-write-safety>safety: {{ safety_level }}</span>
@@ -103,15 +101,15 @@
         hx-disabled-elt="find button[data-action='vault-move']"
         data-vault-write-form="move"
       >
-        <label class="form-control">
-          <span class="label-text mb-1 text-xs text-muted">
+        <label class="flex flex-col gap-1">
+          <span class="text-sm font-medium">
             From <span class="text-subtle">(source <code>&lt;kind&gt;:&lt;ref&gt;</code>, e.g. vault:secret/db/prod#password)</span>
           </span>
           <input
             type="text"
             name="from"
             maxlength="1024"
-            class="input input-bordered input-sm w-full font-mono"
+            class="input input-sm w-full font-mono"
             placeholder="vault:secret/db/prod#password"
             aria-label="Source reference"
             autocomplete="off"
@@ -119,15 +117,15 @@
           />
         </label>
 
-        <label class="form-control">
-          <span class="label-text mb-1 text-xs text-muted">
+        <label class="flex flex-col gap-1">
+          <span class="text-sm font-medium">
             To <span class="text-subtle">(destination <code>&lt;kind&gt;:&lt;ref&gt;</code>)</span>
           </span>
           <input
             type="text"
             name="to"
             maxlength="1024"
-            class="input input-bordered input-sm w-full font-mono"
+            class="input input-sm w-full font-mono"
             placeholder="vault:secret/db/staging#password"
             aria-label="Destination reference"
             autocomplete="off"
@@ -135,15 +133,15 @@
           />
         </label>
 
-        <label class="form-control">
-          <span class="label-text mb-1 text-xs text-muted">
-            Reason <span class="text-subtle">(optional; recorded for the approver -- must not contain a secret value)</span>
+        <label class="flex flex-col gap-1">
+          <span class="text-sm font-medium">
+            Reason <span class="text-subtle">(optional; the approver sees it, so do not write a secret value)</span>
           </span>
           <input
             type="text"
             name="reason"
             maxlength="1024"
-            class="input input-bordered input-sm w-full font-mono"
+            class="input input-sm w-full font-mono"
             placeholder="why this move is needed"
             aria-label="Reason"
             autocomplete="off"
@@ -154,7 +152,7 @@
           <button
             type="button"
             class="btn btn-ghost btn-sm"
-            onclick="document.getElementById('vault-write-modal').close()"
+            data-close-dialog
           >
             Cancel
           </button>

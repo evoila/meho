@@ -39,7 +39,7 @@
 {% from "_icons.html" import icon %}
 
 {% if error_message %}
-  <div role="alert" class="alert alert-error" data-write-status="form_error">
+  <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content" data-write-status="form_error">
     <div>
       <h4 class="text-sm font-semibold">Cannot submit</h4>
       <p class="text-xs [overflow-wrap:anywhere]">{{ error_message }}</p>
@@ -52,7 +52,7 @@
       approvals surface (#1778). -#}
   {%- set extras = envelope.get("extras") or {} -%}
   {%- set approval_id = extras.get("approval_request_id") -%}
-  <div role="alert" class="alert alert-info items-start" data-write-status="awaiting_approval">
+  <div role="alert" class="alert alert-soft alert-info border border-info/40 text-base-content items-start" data-write-status="awaiting_approval">
     {{ icon("clock", class="size-5 shrink-0") }}
     <div>
       <h4 class="text-sm font-semibold">Awaiting approval</h4>
@@ -106,7 +106,7 @@
       from ``result`` when present (never the raw envelope blob); degrade to a
       quiet confirmation otherwise. -#}
   {%- set result = envelope.get("result") or {} -%}
-  <div role="status" class="alert alert-success items-start" data-write-status="ok">
+  <div role="status" class="alert alert-soft alert-success border border-success/40 text-base-content items-start" data-write-status="ok">
     {{ icon("check", class="size-5 shrink-0") }}
     <div>
       <h4 class="text-sm font-semibold">Done</h4>

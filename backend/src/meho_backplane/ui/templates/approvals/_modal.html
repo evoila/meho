@@ -754,7 +754,7 @@
               <dt class="shrink-0 text-subtle">Labels</dt>
               <dd class="font-mono [overflow-wrap:anywhere] text-right">
                 {%- for key, value in effect.get("labels") | dictsort -%}
-                  {{ key }}={{ value }}{% if not loop.last %}, {% endif %}
+                  {{ key }}={{ value | display_value }}{% if not loop.last %}, {% endif %}
                 {%- endfor -%}
               </dd>
             </div>
@@ -923,7 +923,7 @@
                             {% if value is mapping or (value is sequence and value is not string) %}
                               <pre class="whitespace-pre-wrap text-xs">{{ value | tojson(indent=2) }}</pre>
                             {% else %}
-                              {{ value }}
+                              {{ value | display_value | visible_marks }}
                             {% endif %}
                           </td>
                         </tr>
@@ -1042,7 +1042,7 @@
                   {% if obj is mapping or (obj is sequence and obj is not string) %}
                     <pre class="whitespace-pre-wrap text-xs">{{ obj | tojson(indent=2) }}</pre>
                   {% else %}
-                    {{ obj }}
+                    {{ obj | display_value | visible_marks }}
                   {% endif %}
                 </dd>
               </div>
@@ -1061,7 +1061,7 @@
                     {% if child is mapping or (child is sequence and child is not string) %}
                       <pre class="whitespace-pre-wrap">{{ child | tojson(indent=2) }}</pre>
                     {% else %}
-                      {{ child }}
+                      {{ child | display_value | visible_marks }}
                     {% endif %}
                   </li>
                 {% endfor %}

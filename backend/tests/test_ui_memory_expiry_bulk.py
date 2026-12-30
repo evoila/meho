@@ -465,6 +465,8 @@ def test_list_renders_recently_expired_section_for_past_expires_at() -> None:
 def test_list_60s_refresh_attribute_present() -> None:
     """The cards wrapper carries ``hx-trigger="every 60s"`` per the AC."""
     _seed_tenant(_TENANT_A, "tenant-a")
+    # The toolbar that the last lines look at needs a memory to act on.
+    _seed_memory(tenant_id=_TENANT_A, scope=MemoryScope.USER, slug="note", body="b", user_sub=_OP_A)
     _, jwks = _make_keypair_and_jwks()
     session_id = _seed_session_sync(tenant_id=_TENANT_A, access_token="unused", operator_sub=_OP_A)
     client, mock, _csrf = _authenticated_client(session_id=session_id, jwks=jwks)

@@ -31,11 +31,12 @@ from urllib.parse import quote
 import pytest
 import respx
 from cryptography.fernet import Fernet
-from playwright.sync_api import Browser, expect, sync_playwright
+from playwright.sync_api import Browser, Page, expect, sync_playwright
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.checks import health
+from meho_backplane.connector_packages import ConnectorPackage
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentDefinition,
@@ -80,6 +81,7 @@ from tests.browser._activity_records import (
 from tests.browser._automation_rows import first_rows, other_rows
 from tests.browser._console import Console, open_console, serve_console
 from tests.browser._contrast import page_text, too_low
+from tests.browser._knowledge_settings_rows import fake_operations, rows
 from tests.browser._layout_audit import (
     VIEWPORTS,
     assert_layout_clean,
@@ -118,6 +120,34 @@ _AUTOMATION_PAGES: tuple[tuple[str, str, str], ...] = (
     ("schedules", "/ui/scheduler", "Monday to Friday at 06:00"),
     ("event_sources", "/ui/event-sources", "Alerts of the monitoring"),
     ("automation_addon", "/ui/automation", "No automation add-on is paired"),
+)
+
+
+#: The pages of the Knowledge workspace -> a text that the seeded page shows.
+_KNOWLEDGE_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("articles", "/ui/kb", "Showing 1"),
+    ("article", "/ui/kb/site-vcenter-certificate-renewal-1", "What to do"),
+    ("article_edit", "/ui/kb/site-vcenter-certificate-renewal-1/edit", "Markdown text"),
+    ("upload", "/ui/kb/upload", "No files selected"),
+    ("memory", "/ui/memory", "Expired, waiting to be deleted"),
+    ("memory_none", "/ui/memory?tag=nothing-like-this", "No memories match"),
+    ("conventions", "/ui/conventions", "Preamble over budget"),
+    ("convention", "/ui/conventions/site-ask-before-you-change-production-1", "Ask the owner"),
+    ("corpus", "/ui/corpus", "Collection"),
+    ("collections", "/ui/corpus/collections", "site-docs-1"),
+    ("collection", "/ui/corpus/collections/site-docs-1", "Readiness"),
+    ("retrieval", "/ui/retrieval", "Diagnostics"),
+)
+
+#: The pages of the Settings workspace -> a text that the seeded page shows.
+_SETTINGS_PAGES: tuple[tuple[str, str, str], ...] = (
+    ("general", "/ui/settings/general", "Settings that change what an agent sees"),
+    ("vault", "/ui/vault", "List a path"),
+    ("vault_status", "/ui/vault/status", "Unsealed"),
+    ("keycloak", "/ui/keycloak", "example-realm"),
+    ("keycloak_users", "/ui/keycloak/users", "40 of 412"),
+    ("file", "/ui/settings", "History"),
+    ("account", "/ui/account", "Active sessions"),
 )
 
 
@@ -830,6 +860,7 @@ def console_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, uuid.UUI
         tenant_id=str(_TENANT),
         tenant_role="tenant_admin",
         platform_admin=True,
+        capabilities=["meho-docs", "meho-docs:site-docs-0", "meho-docs:site-docs-4"],
     )
     session_id = asyncio.run(_seed_realistic_estate(token))
 
@@ -1312,4 +1343,211 @@ def test_automation_warnings_visual_hygiene(
             )
             dialog.get_by_role("button", name="Keep trigger").click()
             expect(dialog).to_be_hidden()
+        console.assert_clean()
+
+
+@pytest.fixture
+def knowledge_settings_rows(
+    console_env: tuple[str, uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Many articles, memories, conventions, collections and applied settings files."""
+    del console_env
+    package = ConnectorPackage(
+        name="example-connectors-for-the-northern-region",
+        version="1.24.0",
+        wheel_digest="sha256:" + "9f" * 32,
+        folders=["example_hypervisor", "example_network_edge", "example_backup"],
+    )
+    monkeypatch.setattr("meho_backplane.version.installed_connector_packages", lambda: (package,))
+    monkeypatch.setenv("GIT_SHA", "0123456789abcdef0123456789abcdef01234567")
+    monkeypatch.setenv("BUILD_DATE", "2026-12-28T07:30:00Z")
+    fake_operations(monkeypatch)
+
+    async def seed() -> None:
+        first, second = rows(_TENANT, "site", datetime.now(UTC))
+        async with get_sessionmaker()() as session, session.begin():
+            session.add_all(first)
+            await session.flush()
+            session.add_all(second)
+
+    asyncio.run(seed())
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+@pytest.mark.parametrize(
+    ("hub", "pages"),
+    [("knowledge", _KNOWLEDGE_PAGES), ("settings", _SETTINGS_PAGES)],
+    ids=["knowledge", "settings"],
+)
+def test_knowledge_and_settings_pages_visual_hygiene(
+    knowledge_settings_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    hub: str,
+    pages: tuple[tuple[str, str, str], ...],
+    theme: str,
+) -> None:
+    """Each tab and view of the two workspaces keeps the layout rules on dense data."""
+    base_url, session_id = console_env
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        for surface, path, text in pages:
+            for vp_name, (width, height) in VIEWPORTS.items():
+                _open_at_viewport(console, path, width, height)
+                expect(console.page.locator("main")).to_contain_text(text)
+                capture_snapshot(console.page, f"{hub}_{surface}_{theme}_{vp_name}")
+                assert_layout_clean(console.page, surface=f"{surface} ({theme}, {vp_name})")
+            low = too_low(page_text(console.page))
+            assert not low, f"{surface} ({theme}): {low}"
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_knowledge_windows_visual_hygiene(
+    knowledge_settings_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """The windows of the workspace, and what the page adds after a click."""
+    base_url, session_id = console_env
+    windows = (
+        ("new_article", "/ui/kb", "New entry"),
+        ("new_memory", "/ui/memory", "New memory"),
+        ("new_convention", "/ui/conventions", "New convention"),
+        ("new_collection", "/ui/corpus/collections", "Register collection"),
+    )
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            for surface, path, button in windows:
+                _open_at_viewport(console, path, width, height)
+                page.get_by_role("button", name=button).click()
+                expect(page.locator("dialog[open]")).to_be_visible()
+                page.wait_for_load_state("networkidle")
+                capture_snapshot(page, f"knowledge_{surface}_{theme}_{vp_name}")
+                assert_layout_clean(
+                    page, surface=f"{surface} ({theme}, {vp_name})", root="dialog[open]"
+                )
+            _open_at_viewport(console, "/ui/kb/site-vcenter-certificate-renewal-1", width, height)
+            page.get_by_role("button", name="Show history").click()
+            expect(page.locator("#kb-history-panel")).to_contain_text("Revision 1")
+            page.locator("#kb-history").evaluate("e => e.scrollIntoView()")
+            capture_snapshot(page, f"knowledge_article_history_{theme}_{vp_name}")
+            assert_layout_clean(page, surface=f"article history ({theme}, {vp_name})")
+
+            _open_at_viewport(console, "/ui/kb/upload", width, height)
+            page.locator("#kb-file-input").set_input_files(
+                {"name": f"{'alongname' * 25}.md", "mimeType": "text/markdown", "buffer": b"# A"}
+            )
+            expect(page.locator("#kb-single-upload-form")).to_be_visible()
+            capture_snapshot(page, f"knowledge_upload_chosen_{theme}_{vp_name}")
+            assert_layout_clean(page, surface=f"upload chosen ({theme}, {vp_name})")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_settings_windows_visual_hygiene(
+    knowledge_settings_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """A client beside the list, the windows that change something, and Vault answers."""
+    base_url, session_id = console_env
+    windows = (
+        ("new_user", "/ui/keycloak/users", "Create user"),
+        ("reset_password", "/ui/keycloak/users", "Reset password"),
+        ("new_scope", "/ui/keycloak", "New client scope"),
+        ("vault_write", "/ui/vault", "Write secret"),
+        ("vault_delete", "/ui/vault", "Delete versions"),
+        ("revoke_others", "/ui/account", "Revoke all other sessions"),
+    )
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            for surface, path, button in windows:
+                _open_at_viewport(console, path, width, height)
+                page.get_by_role("button", name=button).first.click()
+                expect(page.locator("dialog[open]")).to_be_visible()
+                page.wait_for_load_state("networkidle")
+                capture_snapshot(page, f"settings_{surface}_{theme}_{vp_name}")
+                assert_layout_clean(
+                    page, surface=f"{surface} ({theme}, {vp_name})", root="dialog[open]"
+                )
+            _open_at_viewport(console, "/ui/keycloak", width, height)
+            page.locator("[data-client-detail-link]").nth(1).click()
+            expect(page.locator("#keycloak-client")).to_be_visible()
+            page.locator("[data-keycloak-clients]").evaluate("e => e.scrollIntoView()")
+            capture_snapshot(page, f"settings_client_{theme}_{vp_name}")
+            assert_layout_clean(
+                page, surface=f"client ({theme}, {vp_name})", max_drawer_height_ratio=1.0
+            )
+            _open_at_viewport(console, "/ui/vault", width, height)
+            page.get_by_role("button", name="List keys").click()
+            expect(page.locator("#vault-keys-region")).to_contain_text("system-3")
+            page.get_by_role("button", name="Versions", exact=True).click()
+            expect(page.locator("[data-vault-version-row]")).to_have_count(11)
+            capture_snapshot(page, f"settings_vault_answers_{theme}_{vp_name}", full_page=True)
+            assert_layout_clean(page, surface=f"vault answers ({theme}, {vp_name})")
+        console.assert_clean()
+
+
+@pytest.mark.parametrize("theme", _THEMES)
+def test_settings_rights_and_move_windows_visual_hygiene(
+    knowledge_settings_rows: None,
+    browser: Browser,
+    console_env: tuple[str, uuid.UUID],
+    theme: str,
+) -> None:
+    """The windows that change rights or move a secret, with long names in each field."""
+    base_url, session_id = console_env
+    long_name = "operator-for-backup-and-storage-of-the-northern-region"
+    reference = f"vault:secret/teams/northern-region/{long_name}/database/production#password"
+
+    def assign_roles(page: Page) -> None:
+        page.get_by_role("button", name="Assign roles").first.click()
+        for number in range(4):
+            if number:
+                page.get_by_role("button", name="Add another role").click()
+            page.get_by_label("Realm role name to grant").nth(number).fill(f"{long_name}-{number}")
+
+    def add_mapper(page: Page) -> None:
+        page.locator("[data-client-detail-link]").nth(1).click()
+        page.get_by_role("button", name="Add protocol mapper").click()
+        page.get_by_label("Protocol mapper name").fill(long_name)
+        page.get_by_label("Protocol mapper type").fill("oidc-usermodel-attribute-mapper")
+        page.get_by_label("Advanced ProtocolMapperRepresentation JSON").fill(
+            '{"config": {"claim.name": "tenant_id", "user.attribute": "tenant_id"}}\n' * 6
+        )
+
+    def move_secret(page: Page) -> None:
+        page.get_by_role("button", name="Move secret").click()
+        page.get_by_label("Source reference").fill(reference)
+        page.get_by_label("Destination reference").fill(reference)
+        page.get_by_label("Reason", exact=True).fill("The old store closes. " * 9)
+
+    windows = (
+        ("assign_roles", "/ui/keycloak/users", assign_roles, "submit"),
+        ("add_mapper", "/ui/keycloak", add_mapper, "create"),
+        ("move_secret", "/ui/vault", move_secret, "vault-move"),
+    )
+    with open_console(browser, base_url, session_id, theme=theme) as console:
+        page = console.page
+        for vp_name, (width, height) in VIEWPORTS.items():
+            for surface, path, fill, action in windows:
+                _open_at_viewport(console, path, width, height)
+                fill(page)
+                dialog = page.locator("dialog[open]")
+                expect(dialog).to_be_visible()
+                page.wait_for_load_state("networkidle")
+                # A window higher than the page scrolls: look at both ends.
+                for end in ("top", "end"):
+                    dialog.locator(".modal-box").evaluate(
+                        "(e, end) => { e.scrollTop = end === 'top' ? 0 : e.scrollHeight }", end
+                    )
+                    capture_snapshot(page, f"settings_{surface}_{end}_{theme}_{vp_name}")
+                    assert_layout_clean(
+                        page, surface=f"{surface} {end} ({theme}, {vp_name})", root="dialog[open]"
+                    )
+                expect(dialog.locator(f"button[data-action='{action}']")).to_be_in_viewport(ratio=1)
         console.assert_clean()

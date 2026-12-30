@@ -25,35 +25,21 @@
   (dict|None) -- forwarded straight to the ``_status.html`` include.
 -#}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import page_header %}
 
 {% from "_icons.html" import icon %}
 
 {% block page_title %}Vault status &middot; MEHO Operator Console{% endblock %}
 
 {% block content %}
-<section class="space-y-5">
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">
-        {{ icon("shield-check", class="size-5 opacity-70") }}
-        Vault status
-      </h1>
-      <p class="text-sm text-muted">
-        Seal state, cluster health, the enabled secret mounts, and the
-        enabled auth methods. Read-only diagnostics &mdash; no secret
-        values.
-      </p>
-    </div>
-    <a href="/ui/vault" class="btn btn-ghost btn-sm gap-1" data-vault-status-back>
-      {{ icon("arrow-right", class="size-4 rotate-180") }}
-      KV browser
-    </a>
-  </header>
+<section class="space-y-4">
+  {{ page_header("Vault status", "Is Vault open and answering, and which secret stores and sign-in methods it has. No secret shows here.") }}
+  {% include "_page_views.html" %}
 
   {#- ---- Seal / health / mounts panel -------------------------------- -#}
   <section aria-label="Seal, health, and mounts" class="space-y-2">
     <div class="flex items-center justify-between">
-      <h2 class="text-sm font-semibold text-muted">Cluster &amp; mounts</h2>
+      <h2 class="text-base font-semibold">Cluster &amp; mounts</h2>
       <button
         type="button"
         class="btn btn-ghost btn-xs gap-1"
@@ -79,7 +65,7 @@
   {#- ---- Auth-methods glance ------------------------------------------ -#}
   <section aria-label="Auth methods" class="space-y-2">
     <div class="flex items-center justify-between">
-      <h2 class="text-sm font-semibold text-muted">Auth methods</h2>
+      <h2 class="text-base font-semibold">Auth methods</h2>
       <button
         type="button"
         class="btn btn-ghost btn-xs gap-1"

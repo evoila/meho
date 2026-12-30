@@ -21,6 +21,7 @@
   re-probe button (so a tenant_admin can seed the fingerprint with
   one click).
 -#}
+{% from "_ui_kit.html" import timestamp %}
 <article
   id="fingerprint-card"
   class="card bg-base-100 border-base-300 border shadow-sm"
@@ -63,7 +64,7 @@
           <dd class="text-xs">{{ target.fingerprint.captured_at }}</dd>
         {% endif %}
         <dt class="text-subtle">last_probed_at</dt>
-        <dd class="text-xs">{{ target.updated_at.isoformat() }}</dd>
+        <dd class="text-xs">{{ timestamp(target.updated_at) }}</dd>
       </dl>
       <details class="mt-2">
         <summary class="cursor-pointer text-xs text-muted">Raw fingerprint JSON</summary>

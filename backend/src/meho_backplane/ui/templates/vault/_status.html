@@ -29,12 +29,12 @@
 {% if error == "no_vault_connector" %}
   {{ vault_envelope_error("no_vault_connector", none) }}
 {% else %}
-<div class="grid gap-4 lg:grid-cols-3" data-vault-status>
+<div class="grid items-start gap-4 lg:grid-cols-3" data-vault-status>
 
   {#- ---- Seal status card (vault.sys.seal_status) ---------------------- -#}
   <div class="rounded-box border border-base-300 bg-base-100 p-4" data-vault-status-card="seal">
     <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold text-muted">
-      {{ icon("shield-check", class="size-4 opacity-70") }}
+      {{ icon("shield-check", class="size-4 text-subtle") }}
       Seal status
     </h3>
     {% if not seal or seal.status != "ok" %}
@@ -74,7 +74,7 @@
   {#- ---- Health card (vault.sys.health) -------------------------------- -#}
   <div class="rounded-box border border-base-300 bg-base-100 p-4" data-vault-status-card="health">
     <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold text-muted">
-      {{ icon("activity", class="size-4 opacity-70") }}
+      {{ icon("activity", class="size-4 text-subtle") }}
       Health
     </h3>
     {% if not health or health.status != "ok" %}
@@ -108,7 +108,7 @@
   {#- ---- Mounts card (vault.sys.mounts.list) --------------------------- -#}
   <div class="rounded-box border border-base-300 bg-base-100 p-4" data-vault-status-card="mounts">
     <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold text-muted">
-      {{ icon("package", class="size-4 opacity-70") }}
+      {{ icon("package", class="size-4 text-subtle") }}
       Secret mounts
     </h3>
     {% if not mounts or mounts.status != "ok" %}
@@ -119,7 +119,7 @@
         {#- Set-shaped spill: the mount map crossed the JSONFlux threshold
             and was reduced to a sample + handle. Render the handle
             metadata, NOT the full map. -#}
-        <div role="status" class="alert alert-info items-start" data-vault-mounts="handle">
+        <div role="status" class="alert alert-soft alert-info border border-info/40 text-base-content items-start" data-vault-mounts="handle">
           {{ icon("package", class="size-5 shrink-0") }}
           <div class="min-w-0">
             <h4 class="text-sm font-semibold">Large mount set stored out-of-band</h4>
@@ -141,7 +141,7 @@
           <ul class="divide-y divide-base-300 rounded-box border border-base-300" role="list" data-vault-mounts="inline">
             {% for mount_path, descriptor in mount_map | dictsort %}
               <li class="flex items-center gap-2 px-3 py-2" data-vault-mount="{{ mount_path }}">
-                {{ icon("table", class="size-3.5 shrink-0 opacity-50") }}
+                {{ icon("table", class="size-3.5 shrink-0 text-subtle") }}
                 <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ mount_path }}</span>
                 {%- set m_type = descriptor.get("type") if descriptor is mapping else none -%}
                 {% if m_type %}

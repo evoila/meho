@@ -450,7 +450,7 @@ def test_index_source_kind_datalists_enumerate_distinct_visible_values() -> None
     assert body.count('<option value="kb"></option>') == 1
     # Source help text steers docs-corpus lookups to /ui/corpus, not here.
     assert "/ui/corpus" in body
-    assert "Docs-corpus collections are a separate" in body
+    assert "Vendor documents are on" in body
 
 
 def test_index_datalists_are_tenant_scoped() -> None:
@@ -1111,19 +1111,20 @@ def test_retrieval_diagnostics_literal_before_any_param_route() -> None:
         assert "{" not in path, f"param route {path!r} precedes the literal diagnostics route"
 
 
-def test_the_memory_page_links_to_retrieval() -> None:
-    """Retrieval is a tab next to Memory, which every role may open."""
+def test_the_retrieval_page_links_to_the_docs_corpus() -> None:
+    """Retrieval is a view of the tab Docs & Search, next to the corpus."""
     _seed_tenant(_TENANT_A, "tenant-a")
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
 
     with respx.mock(assert_all_called=False):
         client = _authenticated_client(session_id)
-        response = client.get("/ui/memory")
+        response = client.get("/ui/retrieval")
 
     assert response.status_code == 200, response.text
     body = response.text
-    assert 'href="/ui/retrieval"' in body
-    assert "Retrieval" in body
+    views = body.split('class="meho-views', 1)[1].split("</nav>", 1)[0]
+    for href in ("/ui/corpus", "/ui/corpus/collections", "/ui/retrieval"):
+        assert f'href="{href}"' in views
 
 
 # ===========================================================================

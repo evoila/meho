@@ -20,6 +20,7 @@
 
 {% from "_components.html" import badge %}
 {% extends "base.html" %}
+{% from "_ui_kit.html" import timestamp %}
 
 {% block page_title %}Operation overrides &middot; MEHO Operator Console{% endblock %}
 
@@ -92,7 +93,7 @@
               </td>
               <td>{{ "whole install" if row.scope == "install" else "tenant " ~ row.tenant_id }}</td>
               <td class="text-xs">{{ row.set_by_sub }}</td>
-              <td class="text-xs">{{ row.set_at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+              <td class="text-xs">{{ timestamp(row.set_at) }}</td>
               <td class="text-xs">{{ row.reason or "" }}</td>
             </tr>
           {% endfor %}

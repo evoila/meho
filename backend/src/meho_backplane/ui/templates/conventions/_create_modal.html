@@ -66,7 +66,7 @@
             required
             maxlength="{{ slug_max_length }}"
             pattern="[a-z0-9][a-z0-9\-]*"
-            class="input input-bordered input-sm font-mono w-full"
+            class="input input-sm font-mono w-full"
             placeholder="confirm-before-applying"
             aria-describedby="conventions-create-slug-hint"
           />
@@ -79,7 +79,7 @@
           <span class="text-sm font-medium">Kind</span>
           <select
             name="kind"
-            class="select select-bordered select-sm w-full"
+            class="select select-sm w-full"
             required
             data-action="kind-select"
             hx-post="/ui/conventions/preview"
@@ -102,7 +102,7 @@
           name="title"
           required
           maxlength="{{ title_max_length }}"
-          class="input input-bordered input-sm w-full"
+          class="input input-sm w-full"
           hx-post="/ui/conventions/preview"
           hx-trigger="keyup changed delay:300ms"
           hx-target="#conventions-token-preview"
@@ -120,7 +120,7 @@
           value="0"
           min="{{ priority_min }}"
           max="{{ priority_max }}"
-          class="input input-bordered input-sm font-mono w-full"
+          class="input input-sm font-mono w-full"
           aria-describedby="conventions-create-priority-hint"
         />
         <span id="conventions-create-priority-hint" class="text-xs text-subtle">
@@ -135,7 +135,7 @@
             name="body"
             required
             maxlength="{{ body_max_length }}"
-            class="textarea textarea-bordered min-h-[14rem] w-full font-mono text-sm"
+            class="textarea min-h-[14rem] w-full font-mono text-sm"
             hx-post="/ui/conventions/preview"
             hx-trigger="keyup changed delay:300ms"
             hx-target="#conventions-token-preview"
@@ -155,7 +155,7 @@
         <button
           type="button"
           class="btn btn-sm btn-ghost"
-          onclick="document.getElementById('conventions-create-modal').close()"
+          data-close-dialog
         >
           Cancel
         </button>

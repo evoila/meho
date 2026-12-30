@@ -131,6 +131,7 @@ from meho_backplane.ui.routes.runners import build_runners_router
 from meho_backplane.ui.routes.scheduler import build_scheduler_router
 from meho_backplane.ui.routes.secret_values import build_secret_values_router
 from meho_backplane.ui.routes.settings import build_settings_router
+from meho_backplane.ui.routes.settings_general import build_settings_general_router
 from meho_backplane.ui.routes.stubs import build_stubs_router
 from meho_backplane.ui.routes.tenant import build_tenant_router
 from meho_backplane.ui.routes.topology import build_router as build_topology_router
@@ -168,6 +169,7 @@ __all__ = [
     "build_runs_router",
     "build_scheduler_router",
     "build_secret_values_router",
+    "build_settings_general_router",
     "build_settings_router",
     "build_stubs_router",
     "build_tenant_router",
@@ -397,6 +399,8 @@ def build_router() -> APIRouter:
     router.include_router(build_vault_status_router())
     # The settings file page: upload, preview, apply (``/ui/settings``).
     router.include_router(build_settings_router())
+    # The first tab of Settings, open to every role (``/ui/settings/general``).
+    router.include_router(build_settings_general_router())
     # The policy page (``/ui/policy``), read only.
     router.include_router(build_policy_router())
     # The run approvals of the tenant (``/ui/run-approvals``).

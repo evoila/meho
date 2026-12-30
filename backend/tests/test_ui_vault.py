@@ -1789,8 +1789,7 @@ def test_vault_ui_index_links_to_status_view(
 ) -> None:
     """The KV-browser index links to the status view (shared ``vault`` nav entry).
 
-    The status surface is reached from the existing ``/ui/vault`` console via
-    a header link, NOT a second top-level sidebar entry.
+    The status page is a view of the Vault tab, not a second entry of the menu.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_vault_descriptor()
@@ -1803,10 +1802,8 @@ def test_vault_ui_index_links_to_status_view(
     assert response.status_code == 200, response.text
     body = response.text
     assert 'href="/ui/vault/status"' in body
-    assert "data-vault-status-link" in body
-    # The vault sidebar entry exists once; the status link is NOT a second
-    # top-level nav surface (no ``/ui/vault/status`` href in the sidebar nav,
-    # which would duplicate the surface). The header link is the only one.
+    assert 'aria-label="Vault views"' in body
+    # The row of views is the only place that links to it.
     assert body.count('href="/ui/vault/status"') == 1
 
 

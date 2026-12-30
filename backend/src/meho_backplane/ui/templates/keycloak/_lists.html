@@ -1,0 +1,38 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Pieces that the Keycloak pages share. ``read`` is a ``ListRead``
+  (``ui/routes/keycloak/rows.py``): it says when a list was not read and when it
+  is only a part, so a page never shows "none" for "not known".
+-#}
+{% from "_components.html" import badge %}
+{% from "_ui_kit.html" import empty_state, notice %}
+
+{#- yes, no, or a dash when Keycloak did not say. -#}
+{% macro flag(on, yes="yes", no="no", tone="success") -%}
+{%- if on is none -%}&mdash;
+{%- elif on -%}{{ badge(yes, variant=tone, size="sm") }}
+{%- else -%}{{ badge(no, variant="quiet", size="sm") }}
+{%- endif -%}
+{%- endmacro %}
+
+{#- "Clients (12)", "Clients (50 of 300)", "Clients" when not read. -#}
+{% macro list_title(name, read) -%}
+<h2 class="text-base font-semibold">{{ name }}
+  {%- if read.known %} <span class="text-sm font-normal text-subtle">({{ read.rows | length }}{% if read.total is not none and read.total > read.rows | length %} of {{ read.total }}{% endif %})</span>{% endif -%}
+</h2>
+{%- endmacro %}
+
+{#- Under the title: the list is not known, or it is a part. -#}
+{% macro list_note(name, read, operation) -%}
+{%- if not read.known -%}
+<div data-keycloak-list="unknown">{{ notice("MEHO could not read the " ~ name ~ ", so this page does not show how many there are.", tone="warning") }}</div>
+{%- elif read.is_part -%}
+<div data-keycloak-list="part">{{ notice("This is a part of the " ~ name ~ ". Run " ~ operation ~ " on the Operations page to see all of them.") }}</div>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro none_yet(title, body=none) -%}
+<div class="rounded-box border border-base-content/10 bg-base-100" data-keycloak-list="empty">{{ empty_state(title, body) }}</div>
+{%- endmacro %}

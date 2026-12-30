@@ -37,11 +37,11 @@
         </td>
         <td>
           {% if row.stale and row.stale_at %}
-            <span class="text-xs text-muted" title="dead-man flip at {{ row.stale_at.isoformat() }}">
+            <span class="text-xs text-muted" title="dead-man flip at {{ row.stale_at | format_utc }}">
               stale since {{ _rel(row.stale_at) }}
             </span>
           {% elif row.last_seen_at %}
-            <span class="text-xs" title="{{ row.last_seen_at.isoformat() }}">{{ _rel(row.last_seen_at) }}</span>
+            <span class="text-xs" title="{{ row.last_seen_at | format_utc(seconds=true) }}">{{ _rel(row.last_seen_at) }}</span>
           {% else %}
             <span class="text-subtle">—</span>
           {% endif %}
@@ -67,7 +67,7 @@
         {% if show_set_aside %}
         <td class="text-xs">
           {% if row.set_aside_count %}
-            {{ badge(row.set_aside_count ~ " set aside", variant="warning", title="newest set aside " ~ (row.set_aside_last_at.isoformat() if row.set_aside_last_at else "")) }}
+            {{ badge(row.set_aside_count ~ " set aside", variant="warning", title="newest set aside " ~ (row.set_aside_last_at | format_utc if row.set_aside_last_at else "")) }}
           {% else %}
             <span class="text-subtle">0</span>
           {% endif %}
@@ -82,7 +82,7 @@
         </td>
         <td>
           {% if row.created_at %}
-            <span class="text-xs" title="{{ row.created_at.isoformat() }}">{{ _rel(row.created_at) }}</span>
+            <span class="text-xs" title="{{ row.created_at | format_utc(seconds=true) }}">{{ _rel(row.created_at) }}</span>
           {% else %}
             <span class="text-subtle">—</span>
           {% endif %}

@@ -50,14 +50,14 @@
 {% from "vault/_envelope_error.html" import vault_envelope_error %}
 
 {% if error_kind == "no_vault_connector" %}
-  <div role="alert" class="alert alert-warning" data-vault-write-status="no_vault_connector">
+  <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content" data-vault-write-status="no_vault_connector">
     <div>
       <h4 class="text-sm font-semibold">No Vault connector available</h4>
       <p class="text-xs">No ingested <code>vault</code> connector is visible to your tenant.</p>
     </div>
   </div>
 {% elif error_kind == "no_secret_broker_connector" %}
-  <div role="alert" class="alert alert-warning" data-vault-write-status="no_secret_broker_connector">
+  <div role="alert" class="alert alert-soft alert-warning border border-warning/40 text-base-content" data-vault-write-status="no_secret_broker_connector">
     <div>
       <h4 class="text-sm font-semibold">No secret-broker connector available</h4>
       <p class="text-xs">No ingested <code>secret-broker</code> connector is visible to your tenant.</p>
@@ -65,7 +65,7 @@
   </div>
 {% elif error_message %}
   {#- Inline form error (400): malformed input. The op was never dispatched. -#}
-  <div role="alert" class="alert alert-error" data-vault-write-status="form_error">
+  <div role="alert" class="alert alert-soft alert-error border border-error/40 text-base-content" data-vault-write-status="form_error">
     <div>
       <h4 class="text-sm font-semibold">Cannot {{ verb }}</h4>
       <p class="text-xs [overflow-wrap:anywhere]">{{ error_message }}</p>
@@ -77,7 +77,7 @@
       deep-link into the approvals surface (#1778). -#}
   {%- set extras = envelope.get("extras") or {} -%}
   {%- set approval_id = extras.get("approval_request_id") -%}
-  <div role="alert" class="alert alert-info items-start" data-vault-write-status="awaiting_approval">
+  <div role="alert" class="alert alert-soft alert-info border border-info/40 text-base-content items-start" data-vault-write-status="awaiting_approval">
     {{ icon("clock", class="size-5 shrink-0") }}
     <div>
       <h4 class="text-sm font-semibold">Awaiting approval</h4>

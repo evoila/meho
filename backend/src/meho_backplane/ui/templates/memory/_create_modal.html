@@ -53,7 +53,7 @@
     <h3 class="font-semibold text-lg" id="memory-create-modal-title">Create memory</h3>
 
     {% if not writable_scopes %}
-      <div class="alert alert-warning my-3" role="status">
+      <div class="alert alert-soft alert-warning border border-warning/40 text-base-content my-3" role="status">
         <span>
           Your current role does not allow writing any memory scope.
           Ask your tenant admin for elevated permissions.
@@ -125,7 +125,7 @@
             screen reader announce the message when it appears. -#}
         <div
           data-create-error
-          class="alert alert-error hidden"
+          class="alert alert-soft alert-error border border-error/40 text-base-content hidden"
           role="alert"
           aria-live="assertive"
         >
@@ -250,7 +250,7 @@ Markdown body. Bare URLs (https://example.com) are linkified."
             type="button"
             class="btn btn-sm btn-ghost"
             data-action="cancel-create"
-            onclick="document.getElementById('memory-create-modal').close()"
+            data-close-dialog
           >
             Cancel
           </button>

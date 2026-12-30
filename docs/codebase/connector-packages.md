@@ -1307,6 +1307,10 @@ These guides ship today:
 |---|---|
 | `k8s.workload.find-failure` | `kubernetes/guides/find-failure.md` |
 | `vault.kv.replace-password` | `vault/guides/replace-password.md` |
+| `keycloak.user.find-sign-in-problem` | `keycloak/guides/find-sign-in-problem.md` |
+| `argocd.app.fix-out-of-sync` | `argocd/guides/fix-out-of-sync.md` |
+| `harbor.artifact.check-and-copy` | `harbor/guides/check-and-copy-image.md` |
+| `phpipam.address.book` | `phpipam/guides/book-an-address.md` |
 
 `backend/tests/cross/test_connector_guides_catalog.py` checks every guide of
 a built-in connector against the operations that MEHO registers at
@@ -1319,7 +1323,14 @@ Use `versions: "*"` when the steps are the same on every version. Give a range
 only when they are not. A connector ID such as `vault-1.x` holds no version
 number, so a guide with a range stays hidden until a probe finds the version of
 a target. The Vault guide uses `"*"` for this reason: an agent gets it for a
-Vault or OpenBao target with no known version too.
+Vault or OpenBao target with no known version too. The Keycloak, ArgoCD, Harbor
+and phpIPAM guides use `"*"` as well. phpIPAM never reports a version, so a range
+would hide its guide for good.
+
+For the guides in `NAMES_FROM_ELSEWHERE`, the same test file also checks every
+parameter and field name in backticks. A name must be in the contract of an
+operation that the guide lists. A name that only the product has goes on that
+list by hand, after you looked it up in the source or API of the product.
 
 ## Known limits
 

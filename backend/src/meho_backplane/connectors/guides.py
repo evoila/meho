@@ -24,6 +24,9 @@ starts an alias, so it must be quoted. The front block is plain YAML: no
 anchors, aliases, merge keys or repeated keys, and size and nesting are
 capped.
 
+``operations`` takes the op IDs as MEHO stores them: ``vmware.host.list``,
+or ``GET:/server/{id}`` for an operation from an imported API spec.
+
 Every check fails closed: a bad file raises :class:`GuideError` with the
 file and the reason. Nothing is skipped quietly. A link (symlink) or a
 special file where a folder or guide should be is refused too.
@@ -75,7 +78,9 @@ _APPLIES_TO_KEYS: Final[frozenset[str]] = frozenset({"connector", "versions"})
 _SLUG: Final[str] = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 _GUIDE_ID: Final[re.Pattern[str]] = re.compile(rf"{_SLUG}(?:\.{_SLUG})+")
 _CONNECTOR: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9_-]*")
-_OP_ID: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+")
+#: The op ID of an operation from an imported API spec: ``GET:/server/{id}``.
+_SPEC_OP_ID: Final[str] = r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE):/[^\s`]*"
+_OP_ID: Final[re.Pattern[str]] = re.compile(rf"[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+|{_SPEC_OP_ID}")
 _CODE_SPAN: Final[re.Pattern[str]] = re.compile(r"`([^`\n]+)`")
 _FRONT: Final[re.Pattern[str]] = re.compile(r"\A---\n(.*?)\n---\n(.*)\Z", re.DOTALL)
 
@@ -324,7 +329,8 @@ def validate_guide_operations(
     It checks the ``operations`` list and the code spans in the body. A
     code span counts as an op ID when it has the op ID shape and starts
     with a connector or op prefix the guide already names, so a file name
-    such as ``config.yaml`` is not taken for one.
+    such as ``config.yaml`` is not taken for one. ``GET:/server`` is always
+    taken for one.
     """
     registered = set(registered_op_ids)
     errors: list[GuideOpError] = []
@@ -339,7 +345,7 @@ def validate_guide_operations(
             span = span.strip()
             if (
                 _OP_ID.fullmatch(span)
-                and span.split(".", 1)[0] in prefixes
+                and (":/" in span or span.split(".", 1)[0] in prefixes)
                 and span not in registered
                 and span not in reported
             ):

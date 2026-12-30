@@ -32,6 +32,7 @@ from meho_backplane.operations.typed_register import (
     run_typed_op_registrars,
 )
 from meho_backplane.settings import get_settings
+from tests._robot_vswitch_fixtures import ingest_shipped_spec, make_embedding_service
 
 K8S_GUIDE = "k8s.workload.find-failure"
 VAULT_GUIDE = "vault.kv.replace-password"
@@ -124,6 +125,8 @@ async def _built_in_operations() -> dict[str, EndpointDescriptor]:
     embedding.encode.return_value = [[0.1] * 384]
     embedding.dimension = 384
     await run_typed_op_registrars(embedding_service=embedding)
+    # Hetzner Robot has no operation in code: all come from the API spec that MEHO ships.
+    await ingest_shipped_spec(make_embedding_service())
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(EndpointDescriptor))).scalars().all()
         session.expunge_all()

@@ -51,6 +51,7 @@ from meho_backplane.operations.meta_tools import UnknownConnectorError, list_ope
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
 from tests._capability_label_helpers import embedding_service
+from tests._robot_vswitch_fixtures import ingest_shipped_spec, make_embedding_service
 from tests.connector_guide_helpers import (
     guide,
     operator,
@@ -574,6 +575,7 @@ def test_a_failed_read_of_the_guides_is_tried_again(monkeypatch: pytest.MonkeyPa
 @pytest.mark.asyncio
 async def test_shipped_guides_fit_whole_and_name_real_operations() -> None:
     await run_typed_op_registrars(embedding_service=embedding_service())
+    await ingest_shipped_spec(make_embedding_service())
     async with get_sessionmaker()() as session:
         op_ids = set((await session.execute(select(EndpointDescriptor.op_id))).scalars())
     guides = surface.shipped_guides()

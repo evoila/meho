@@ -11,6 +11,7 @@ operation that is not there.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import replace
@@ -36,6 +37,10 @@ from tests._robot_vswitch_fixtures import ingest_shipped_spec, make_embedding_se
 
 K8S_GUIDE = "k8s.workload.find-failure"
 VAULT_GUIDE = "vault.kv.replace-password"
+KEYCLOAK_GUIDE = "keycloak.user.find-sign-in-problem"
+ARGOCD_GUIDE = "argocd.app.fix-out-of-sync"
+HARBOR_GUIDE = "harbor.artifact.check-and-copy"
+PHPIPAM_GUIDE = "phpipam.address.book"
 LINUX_GUIDE = "linux.service.repair"
 LOKI_GUIDE = "loki.logs.find-lines"
 PROMETHEUS_GUIDE = "prometheus.alert.find-cause"
@@ -52,6 +57,10 @@ NAMED_OPERATION = {
     PROMETHEUS_GUIDE: "prometheus.targets",
     RKE2_GUIDE: "rke2.node.service.status",
     TEMPO_GUIDE: "tempo.trace",
+    KEYCLOAK_GUIDE: "keycloak.user.lock_status",
+    ARGOCD_GUIDE: "argocd.app.diff",
+    HARBOR_GUIDE: "harbor.artifact.vulnerabilities",
+    PHPIPAM_GUIDE: "phpipam.address.reserve",
 }
 
 #: The parameters a guide tells an agent to send, by guide and operation.
@@ -100,6 +109,27 @@ WAITS_FOR_APPROVAL = {
         "rke2.token.rotate",
     },
     TEMPO_GUIDE: set(),
+}
+
+#: Names in the guide text that no operation contract holds. They come from the
+#: product itself (its API or source code) or from MEHO's own tools.
+NAMES_FROM_ELSEWHERE = {
+    # Keycloak 26, org.keycloak.events.Errors
+    KEYCLOAK_GUIDE: {
+        "invalid_user_credentials",
+        "user_disabled",
+        "user_not_found",
+        "user_temporarily_disabled",
+    },
+    # Argo CD 3, the Application type
+    ARGOCD_GUIDE: {"finishedAt", "syncPolicy"},
+    # Harbor 2, NativeReportSummary, and one word of a made-up image name
+    HARBOR_GUIDE: {"scan_status", "Success", "web"},
+    # The MEHO tool, and a field of the approval card of phpipam.address.release.
+    # The tool itself never fills that field: see
+    # test_only_the_approval_card_of_a_release_names_the_holder in
+    # tests/test_connectors_phpipam_governed.py.
+    PHPIPAM_GUIDE: {"preview_operation", "held_by"},
 }
 
 
@@ -155,6 +185,29 @@ async def test_shipped_guides_name_only_registered_operations() -> None:
 
 
 @pytest.mark.usefixtures("_built_in_settings")
+async def test_guides_name_only_real_parameters_and_fields() -> None:
+    """A made-up field name sends an agent to a value that is never there."""
+    guides = _shipped()
+    operations = await _built_in_operations()
+    for guide_id, from_elsewhere in NAMES_FROM_ELSEWHERE.items():
+        guide = guides[guide_id]
+        named = {
+            name
+            for span in re.findall(r"`([^`\n]+)`", guide.body)
+            if span not in guide.operations
+            for name in re.findall(r"[A-Za-z_]\w+", span)
+        }
+        contracts = json.dumps(
+            [
+                (row.description, row.parameter_schema, row.response_schema, row.llm_instructions)
+                for row in (operations[op_id] for op_id in guide.operations)
+            ]
+        )
+        unknown = named - set(re.findall(r"\w+", contracts))
+        assert unknown == from_elsewhere, guide.source
+
+
+@pytest.mark.usefixtures("_built_in_settings")
 async def test_guides_name_real_parameters_and_the_right_approval() -> None:
     guides = _shipped()
     operations = await _built_in_operations()
@@ -191,6 +244,15 @@ def test_every_listed_operation_is_used_in_the_guide_text() -> None:
         (VAULT_GUIDE, "vault", None, True),
         (VAULT_GUIDE, "vault", "", True),
         (VAULT_GUIDE, "vault", "not-a-version", True),
+        (KEYCLOAK_GUIDE, "keycloak", "26.4.7", True),
+        (KEYCLOAK_GUIDE, "keycloak", None, True),
+        (ARGOCD_GUIDE, "argocd", "v3.3.9+abc1234", True),
+        (ARGOCD_GUIDE, "argocd", None, True),
+        (HARBOR_GUIDE, "harbor", "v2.11.0", True),
+        (HARBOR_GUIDE, "harbor", None, True),
+        # phpIPAM never reports a version.
+        (PHPIPAM_GUIDE, "phpipam", None, True),
+        (PHPIPAM_GUIDE, "phpipam", "", True),
         (LINUX_GUIDE, "linux", "24.04", True),
         (LINUX_GUIDE, "linux", None, True),
         (LOKI_GUIDE, "loki", "2.9.4", True),
@@ -218,11 +280,15 @@ def test_shipped_guide_fits_the_versions_it_is_written_for(
 
 def test_two_estates_get_only_their_own_guides() -> None:
     guides = _shipped()
-    pair = [guides[K8S_GUIDE], guides[VAULT_GUIDE]]
-    first = filter_guides_for_estate(pair, {"k8s"}, {"k8s": ["v1.34.2"]})
-    second = filter_guides_for_estate(pair, {"vault"}, {"vault": ["1.20.4"]})
-    assert [guide.id for guide in first] == [K8S_GUIDE]
-    assert [guide.id for guide in second] == [VAULT_GUIDE]
+    shipped = [guides[guide_id] for guide_id in NAMED_OPERATION]
+    first = filter_guides_for_estate(
+        shipped, {"k8s", "harbor"}, {"k8s": ["v1.34.2"], "harbor": ["v2.11.0"]}
+    )
+    second = filter_guides_for_estate(
+        shipped, {"vault", "phpipam"}, {"vault": ["1.20.4"], "phpipam": [None]}
+    )
+    assert [guide.id for guide in first] == [K8S_GUIDE, HARBOR_GUIDE]
+    assert [guide.id for guide in second] == [VAULT_GUIDE, PHPIPAM_GUIDE]
 
 
 def test_a_guide_that_only_mentions_a_stale_operation_is_caught() -> None:

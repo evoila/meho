@@ -634,6 +634,39 @@ async def test_the_vault_guide_stays_hidden_from_a_caller_without_vault() -> Non
     assert refused.value.data == {"reason": "connector_not_allowed"}
 
 
+#: Connector ID -> the guide it ships, and a version string as the product sends it.
+_VERSION_FREE = {
+    "keycloak-admin-26.x": ("keycloak.user.find-sign-in-problem", "26.4.7"),
+    "argocd-api-3.x": ("argocd.app.fix-out-of-sync", "v3.3.9+abc1234"),
+    "harbor-rest-2.x": ("harbor.artifact.check-and-copy", "v2.11.0"),
+    # phpIPAM reports no version, so an operator may have set one by hand.
+    "phpipam-rest-1.x": ("phpipam.address.book", "1.7.3"),
+}
+
+
+@pytest.mark.asyncio
+async def test_each_tenant_gets_these_guides_with_and_without_a_known_version() -> None:
+    await run_typed_op_registrars(embedding_service=embedding_service())
+    # No target yet: the connector ID holds no version number.
+    for connector_id, (guide_id, _version) in _VERSION_FREE.items():
+        assert await _ids(connector_id) == [guide_id]
+    # Tenant A never probed its targets; tenant B knows the version of its own.
+    for connector_id, (_guide_id, version) in _VERSION_FREE.items():
+        product = connector_id.split("-", 1)[0]
+        await seed_target(_TENANT_A, None, product=product)
+        await seed_target(_TENANT_B, version, product=product)
+    for connector_id, (guide_id, _version) in _VERSION_FREE.items():
+        for tenant_id in (_TENANT_A, _TENANT_B):
+            assert await _ids(connector_id, tenant_id) == [guide_id]
+    # A caller that may use one of the connectors gets no guide of the others.
+    with connector_limit(frozenset({"harbor-rest-2.x"})):
+        assert await _ids("harbor-rest-2.x") == ["harbor.artifact.check-and-copy"]
+        for connector_id in _VERSION_FREE.keys() - {"harbor-rest-2.x"}:
+            with pytest.raises(McpInvalidParamsError) as refused:
+                await _read(connector_id)
+            assert refused.value.data == {"reason": "connector_not_allowed"}
+
+
 @pytest.mark.asyncio
 async def test_observability_and_host_guides_fit_each_tenants_own_targets() -> None:
     """The guide is there with no version, and another tenant changes nothing."""

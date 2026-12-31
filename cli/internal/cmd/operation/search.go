@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -53,9 +54,13 @@ type SearchHit struct {
 // SearchResponse is the JSON envelope returned by
 // GET /api/v1/operations/search. Hand-typed for the same reason as
 // SearchHit above.
+//
+// OperationsMore is only on the wire when a group listing (--group
+// without a query) left operations out because of --limit.
 type SearchResponse struct {
 	Hits            []SearchHit    `json:"hits"`
 	QueryDurationMs float64        `json:"query_duration_ms"`
+	OperationsMore  int            `json:"operations_more,omitempty"`
 	RawOperations   *RawOperations `json:"raw_operations,omitempty"`
 }
 
@@ -114,6 +119,7 @@ func rateLimitedEnvelope(body []byte) *rateLimitedError {
 //	  [--json]                                 # machine-readable output
 //	  [--backplane <url>]                      # override the backplane URL
 //
+//	meho operation search <connector_id> --group <key>   # list one group
 //	meho operation search <connector_id> --op-id <op_id> [--json]
 //
 // Exit codes mirror groups.
@@ -136,7 +142,8 @@ func newSearchCmd() *cobra.Command {
 			"returns the top `--limit` hits (default 10, clamped at 50 by " +
 			"the API). --group narrows to one group_key within the connector " +
 			"(useful when the connector exposes many groups and the query is " +
-			"ambiguous across them).\n\n" +
+			"ambiguous across them). With --group and no query, search lists " +
+			"the operations of that group in op_id order, up to --limit.\n\n" +
 			"With --op-id, search skips ranking and shows one operation's " +
 			"call contract: the exact parameter schema `meho operation call` " +
 			"checks params against, small examples, whether a --target is " +
@@ -183,6 +190,9 @@ func newSearchCmd() *cobra.Command {
 	return cmd
 }
 
+// maxSearchLimit is the most hits one answer holds; the API clamps --limit to it.
+const maxSearchLimit = 50
+
 type searchOptions struct {
 	ConnectorID       string
 	Query             string
@@ -196,10 +206,13 @@ type searchOptions struct {
 }
 
 func runSearch(cmd *cobra.Command, opts searchOptions) error {
-	if opts.OpID == "" && opts.Query == "" {
+	// A blank query or --group counts as not given, as on the backplane.
+	opts.Query = strings.TrimSpace(opts.Query)
+	opts.GroupKey = strings.TrimSpace(opts.GroupKey)
+	if opts.OpID == "" && opts.Query == "" && opts.GroupKey == "" {
 		return output.RenderError(
 			cmd.ErrOrStderr(),
-			output.Unexpected("a query is required unless --op-id is set"),
+			output.Unexpected("a query is required unless --group or --op-id is set"),
 			opts.JSONOut,
 		)
 	}
@@ -232,6 +245,10 @@ func runSearch(cmd *cobra.Command, opts searchOptions) error {
 	if opts.JSONOut {
 		return output.PrintJSON(cmd.OutOrStdout(), result)
 	}
+	if opts.Query == "" {
+		printGroupListing(cmd.OutOrStdout(), opts, result)
+		return nil
+	}
 	printSearchTable(cmd.OutOrStdout(), opts.ConnectorID, opts.Query, result, opts.Scores)
 	return nil
 }
@@ -242,12 +259,14 @@ func runSearch(cmd *cobra.Command, opts searchOptions) error {
 // generator emits them as *string / *int so a nil value omits the
 // param from the URL. ConnectorId is required and stays a plain
 // string; the free-text query is sent via the canonical `q` param
-// (#1854; the legacy `query` alias is deprecated). `q` is a pointer on
-// the wire but the CLI always supplies a non-empty value.
+// (#1854; the legacy `query` alias is deprecated). `q` is left out when
+// there is no query: then the backplane lists the group.
 func getSearch(ctx context.Context, client operationsAPI, opts searchOptions) (*SearchResponse, error) {
 	params := &api.GetSearchApiV1OperationsSearchGetParams{
 		ConnectorId: opts.ConnectorID,
-		Q:           &opts.Query,
+	}
+	if opts.Query != "" {
+		params.Q = &opts.Query
 	}
 	if opts.GroupKey != "" {
 		gk := opts.GroupKey
@@ -319,14 +338,7 @@ func printSearchTable(w io.Writer, connectorID, query string, r *SearchResponse,
 		return
 	}
 	if !scores {
-		fmt.Fprintf(w, "%-40s %-11s  %s\n", "op_id", "safety", "summary")
-		for _, h := range r.Hits {
-			fmt.Fprintf(w, "%-40s %-11s  %s\n",
-				truncate(output.SafeText(h.OpID), 40),
-				output.SafeText(h.SafetyLevel),
-				truncate(output.SafeText(strDeref(h.Summary)), 80),
-			)
-		}
+		printHitRows(w, r.Hits)
 		return
 	}
 	fmt.Fprintf(w, "%-40s %6s  %s\n", "op_id", "score", "summary")
@@ -338,6 +350,35 @@ func printSearchTable(w io.Writer, connectorID, query string, r *SearchResponse,
 		fmt.Fprintf(w, "%-40s %s  %s\n",
 			truncate(output.SafeText(h.OpID), 40),
 			score,
+			truncate(output.SafeText(strDeref(h.Summary)), 80),
+		)
+	}
+}
+
+// printGroupListing renders the operations of one group. It says how
+// many were left out, so a cut list never reads as the whole group.
+func printGroupListing(w io.Writer, opts searchOptions, r *SearchResponse) {
+	fmt.Fprintf(w, "group %s %q — %d operation(s) in %.0fms\n",
+		opts.ConnectorID, opts.GroupKey, len(r.Hits), r.QueryDurationMs)
+	if len(r.Hits) > 0 {
+		printHitRows(w, r.Hits)
+	}
+	if r.OperationsMore > 0 {
+		hint := "add a query"
+		if opts.Limit < maxSearchLimit {
+			hint = fmt.Sprintf("raise --limit (at most %d) or add a query", maxSearchLimit)
+		}
+		fmt.Fprintf(w, "%d more not shown: %s\n", r.OperationsMore, hint)
+	}
+	printRawNote(w, r.RawOperations)
+}
+
+func printHitRows(w io.Writer, hits []SearchHit) {
+	fmt.Fprintf(w, "%-40s %-11s  %s\n", "op_id", "safety", "summary")
+	for _, h := range hits {
+		fmt.Fprintf(w, "%-40s %-11s  %s\n",
+			truncate(output.SafeText(h.OpID), 40),
+			output.SafeText(h.SafetyLevel),
 			truncate(output.SafeText(strDeref(h.Summary)), 80),
 		)
 	}

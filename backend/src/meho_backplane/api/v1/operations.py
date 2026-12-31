@@ -316,10 +316,12 @@ async def get_search(
 
     ``q`` is the canonical free-text query param across the kb / memory /
     operations-search list surfaces (#1854); ``query`` is its deprecated
-    alias, kept working for back-compat. Exactly one of the two is
-    required: supplying neither is a ``422`` (the search has nothing to
-    match), and supplying both with different values is a ``422`` rather
-    than a silent pick.
+    alias, kept working for back-compat. Supplying both with different
+    values is a ``422`` rather than a silent pick. With ``group`` and no
+    query the answer lists the operations of that group in ``op_id`` order
+    (``outcome`` is ``listed``; ``operations_more`` counts the ones that did
+    not fit under ``limit``). Without a query, a group and an ``op_id`` the
+    call is a ``422``; a query or group of only spaces counts as not given.
 
     With ``op_id`` (#3668) the route skips ranking and returns one
     operation's call contract; a known connector with no such op is a
@@ -332,12 +334,13 @@ async def get_search(
     )
     if op_id is not None:
         return await _exact_op_search(operator, connector_id, op_id)
-    if search_query is None:
+    if not (search_query and search_query.strip()) and not (group and group.strip()):
         raise HTTPException(
             status_code=422,
             detail=(
                 "missing_query: provide a free-text query via 'q' "
-                "('query' is the deprecated alias)."
+                "('query' is the deprecated alias), or 'group' alone to list "
+                "the operations of one group."
             ),
         )
     arguments: dict[str, Any] = {

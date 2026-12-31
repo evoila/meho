@@ -385,6 +385,33 @@ async def test_exact_op_search_returns_that_op_at_rank_one(operator: Operator) -
 
 
 @pytest.mark.usefixtures("usage_on")
+@pytest.mark.parametrize(
+    ("group", "mode", "stored_group"), [("core", "group", "core"), ("  ", "ranked", None)]
+)
+async def test_blank_query_and_blank_group_are_stored_as_not_given(
+    operator: Operator,
+    monkeypatch: pytest.MonkeyPatch,
+    group: str,
+    mode: str,
+    stored_group: str | None,
+) -> None:
+    monkeypatch.setenv("KEEP_SEARCH_QUESTION_TEXT", "true")
+    get_settings.cache_clear()
+
+    async def run() -> dict[str, Any]:
+        return _ranked("k8s.pod.list")
+
+    arguments = {"connector_id": _CONNECTOR, "query": "  ", "group": group}
+    await recorded_search(operator, arguments, transport="agent", run=run)
+
+    [search] = await _searches()
+    assert search.mode == mode
+    assert search.group_key == stored_group
+    assert search.query_hash is None
+    assert search.query_text is None
+
+
+@pytest.mark.usefixtures("usage_on")
 async def test_rate_limited_search_is_recorded(operator: Operator) -> None:
     async def run() -> dict[str, Any]:
         return {"status": "rate_limited", "retry_after_seconds": 3}

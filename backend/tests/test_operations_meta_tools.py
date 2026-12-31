@@ -1256,6 +1256,7 @@ async def test_search_operations_outcome_taxonomy(
     assert set(SEARCH_OUTCOMES) == {
         "matched",
         "ambiguous",
+        "listed",
         "no_match",
         "unknown_group",
         "zero_enabled_operations",

@@ -131,6 +131,11 @@ from meho_backplane.operations._principal_block_gate import unavailable_refusal
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._search import hybrid_search, resolve_group_id
 from meho_backplane.operations._search_clear_lead import top_hit_lead_is_unclear
+from meho_backplane.operations._search_group_list import (
+    GroupListing,
+    group_listing_guidance,
+    list_group,
+)
 from meho_backplane.operations._search_plain_sentences import (
     group_leaves_one_operation,
     top_hit_holds_a_query_word,
@@ -351,6 +356,9 @@ SEARCH_LIMIT_MAX: int = 50
 #: * ``ambiguous`` — hits came back, but they are weak: the top hit did not
 #:   match the query's words (it is only close in meaning), or the top two
 #:   hits are nearly tied. Narrow the search before calling anything.
+#: * ``listed`` — no query was given, only a ``group``: the hits are the
+#:   operations of that group in ``op_id`` order. Nothing is ranked, so the
+#:   first hit is not a pick (:mod:`._search_group_list`).
 #: * ``no_match`` — the connector has enabled operations, but none matched.
 #: * ``unknown_group`` — the ``group`` filter names no visible group.
 #: * ``zero_enabled_operations`` — the connector is ingested, but none of
@@ -366,6 +374,7 @@ SEARCH_LIMIT_MAX: int = 50
 SearchOutcome = Literal[
     "matched",
     "ambiguous",
+    "listed",
     "no_match",
     "unknown_group",
     "zero_enabled_operations",
@@ -1497,6 +1506,8 @@ async def _run_search(
 
     *typed_only* leaves raw operations out of the candidates (#4712).
     """
+    outcome: SearchOutcome
+    detail: list[str] | None
     group_id: uuid.UUID | None = None
     if group_key is not None:
         # An unknown group_key is not an error: it returns no hits and the
@@ -1510,29 +1521,10 @@ async def _run_search(
             group_key=group_key,
         )
         if group_id is None:
-            group_keys = await _visible_group_keys(
-                session,
-                tenant_id=tenant_id,
-                product=product,
-                version=version,
-                impl_id=impl_id,
+            outcome, detail = await _unknown_group_outcome(
+                session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
             )
-            # No visible group at all: when a missing package is the
-            # reason, say so rather than "unknown group" (#5560).
-            package = (
-                None
-                if group_keys
-                else await _missing_package_of_connector(
-                    session,
-                    tenant_id=tenant_id,
-                    product=product,
-                    version=version,
-                    impl_id=impl_id,
-                )
-            )
-            if package is not None:
-                return [], "package_not_installed", [package]
-            return [], "unknown_group", group_keys
+            return [], outcome, detail
     hits = await hybrid_search(
         session,
         tenant_id=tenant_id,
@@ -1568,21 +1560,70 @@ async def _run_search(
             # The query names a capability label: one operation has it, or several do.
             outcome = "matched" if label_is_clear else "ambiguous"
         return hits[:limit], outcome, None
-    has_enabled = await _has_enabled_operation(
-        session,
-        tenant_id=tenant_id,
-        product=product,
-        version=version,
-        impl_id=impl_id,
-    )
-    if has_enabled:
-        return [], "no_match", None
-    package = await _missing_package_of_connector(
+    outcome, detail = await _nothing_found_outcome(
         session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
     )
+    return [], outcome, detail
+
+
+async def _unknown_group_outcome(
+    session: Any, *, tenant_id: uuid.UUID, product: str, version: str, impl_id: str
+) -> tuple[SearchOutcome, list[str]]:
+    """Return ``(outcome, detail)`` for a ``group`` that names no visible group."""
+    connector: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "product": product,
+        "version": version,
+        "impl_id": impl_id,
+    }
+    group_keys = await _visible_group_keys(session, **connector)
+    # No visible group at all: when a missing package is the
+    # reason, say so rather than "unknown group" (#5560).
+    package = None if group_keys else await _missing_package_of_connector(session, **connector)
     if package is not None:
-        return [], "package_not_installed", [package]
-    return [], "zero_enabled_operations", None
+        return "package_not_installed", [package]
+    return "unknown_group", group_keys
+
+
+async def _nothing_found_outcome(
+    session: Any, *, tenant_id: uuid.UUID, product: str, version: str, impl_id: str
+) -> tuple[SearchOutcome, list[str] | None]:
+    """Return ``(outcome, detail)`` that says why an answer has no hits."""
+    connector: dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "product": product,
+        "version": version,
+        "impl_id": impl_id,
+    }
+    if await _has_enabled_operation(session, **connector):
+        return "no_match", None
+    package = await _missing_package_of_connector(session, **connector)
+    if package is not None:
+        return "package_not_installed", [package]
+    return "zero_enabled_operations", None
+
+
+async def _run_group_listing(
+    session: Any, *, connector: dict[str, Any], group_key: str, limit: int, typed_only: bool
+) -> tuple[GroupListing, SearchOutcome, list[str] | None]:
+    """List the operations of one group for a call without a query.
+
+    *connector* holds ``tenant_id``, ``product``, ``version`` and ``impl_id``.
+    ``outcome`` and ``detail`` mean the same as in :func:`_run_search`.
+    """
+    outcome: SearchOutcome
+    detail: list[str] | None
+    group_id = await resolve_group_id(session, **connector, group_key=group_key)
+    if group_id is None:
+        outcome, detail = await _unknown_group_outcome(session, **connector)
+        return GroupListing([], 0, 0), outcome, detail
+    listing = await list_group(
+        session, **connector, group_id=group_id, limit=limit, typed_only=typed_only
+    )
+    if listing.hits:
+        return listing, "listed", None
+    outcome, detail = await _nothing_found_outcome(session, **connector)
+    return listing, outcome, detail
 
 
 async def search_operations(
@@ -1594,7 +1635,7 @@ async def search_operations(
     ``arguments`` shape: ``{"connector_id": str, "query"?: str,
     "op_id"?: str, "group": str | None, "limit": int = 10,
     "include_scores"?: bool, "include_raw"?: bool}``. One of ``query`` /
-    ``op_id`` is needed. By default only typed and multi-step operations are
+    ``op_id`` / ``group`` is needed. By default only typed and multi-step operations are
     searched unless ``include_raw`` is set (or the connector has no typed
     ops), and the ranked answer carries ``raw_operations``
     (:mod:`._search_typed_first`).
@@ -1607,6 +1648,12 @@ async def search_operations(
     :mod:`meho_backplane.operations._contract`). ``query`` / ``group`` /
     ``limit`` are ignored in this mode. An op that is not visible and
     enabled raises :class:`UnknownOperationError`.
+
+    **Group listing.** With ``group`` and no ``query`` (left out, empty or
+    blank), nothing is ranked: the hits are the operations of the group in
+    ``op_id`` order, ``outcome`` is ``listed``, and ``operations_more``
+    counts the operations that did not fit under ``limit``
+    (:mod:`._search_group_list`).
 
     **Ranked mode.** Returns ``{"hits": [...], "query_duration_ms":
     float, "outcome": str, "advisory": str | None, "narrowing":
@@ -1631,7 +1678,7 @@ async def search_operations(
     (:class:`UnknownConnectorError`) and a *registered-but-not-ingested*
     one (:class:`ConnectorNotIngestedError`, #1482). Every other result
     carries one ``outcome`` from :data:`SEARCH_OUTCOMES`: ``matched``,
-    ``ambiguous`` (:func:`_classify_hits`), ``no_match``,
+    ``ambiguous`` (:func:`_classify_hits`), ``listed``, ``no_match``,
     ``unknown_group`` (``narrowing`` lists the visible group keys),
     ``zero_enabled_operations`` (an abstention advisory, no op ids), or
     ``package_not_installed`` (the advisory names the missing connector
@@ -1690,8 +1737,23 @@ async def search_operations(
         )
         return {"operation": with_caller_waits(operator, contract.as_payload())}
 
-    query = arguments["query"]
+    # An empty or blank group counts as not given, on every surface.
     group_key: str | None = arguments.get("group")
+    if group_key is not None and not group_key.strip():
+        group_key = None
+    if group_key is not None and not (arguments.get("query") or "").strip():
+        return await _group_listing_answer(
+            operator,
+            arguments,
+            connector={
+                "tenant_id": operator.tenant_id,
+                "product": product,
+                "version": version,
+                "impl_id": impl_id,
+            },
+            group_key=group_key,
+        )
+    query = arguments["query"]
     limit = min(max(int(arguments.get("limit", 10)), 1), SEARCH_LIMIT_MAX)
     show_scores = (
         bool(arguments.get("include_scores"))
@@ -1755,6 +1817,72 @@ async def search_operations(
     }
     if raw_block is not None:
         answer["raw_operations"] = raw_block
+    return answer
+
+
+async def _group_listing_answer(
+    operator: Operator,
+    arguments: dict[str, Any],
+    *,
+    connector: dict[str, Any],
+    group_key: str,
+) -> dict[str, Any]:
+    """Answer a call with a ``group`` and no query: the operations of the group.
+
+    The same answer shape as a ranked search, without scores, plus
+    ``operations_more`` when ``limit`` left operations out.
+    """
+    limit = min(max(int(arguments.get("limit", 10)), 1), SEARCH_LIMIT_MAX)
+    started = time.monotonic()
+    async with get_sessionmaker()() as session:
+        typed_only, has_typed = await typed_only_for_caller(
+            session, **connector, include_raw=bool(arguments.get("include_raw"))
+        )
+        listing, outcome, detail = await _run_group_listing(
+            session, connector=connector, group_key=group_key, limit=limit, typed_only=typed_only
+        )
+    duration_ms = (time.monotonic() - started) * 1000
+    advisory: str | None
+    if outcome in ("listed", "no_match"):
+        advisory, narrowing = group_listing_guidance(
+            shown=len(listing.hits),
+            left_out=listing.left_out,
+            limit=limit,
+            limit_max=SEARCH_LIMIT_MAX,
+        )
+    else:
+        advisory, narrowing = _search_guidance(
+            outcome,
+            group_key=group_key,
+            group_keys=detail if outcome == "unknown_group" else None,
+            package=detail[0] if outcome == "package_not_installed" and detail else None,
+        )
+    _log.info(
+        "search_operations_group_listing",
+        connector_id=arguments["connector_id"],
+        group=group_key,
+        hit_count=len(listing.hits),
+        left_out=listing.left_out,
+        outcome=outcome,
+        tenant_id=str(operator.tenant_id),
+        duration_ms=duration_ms,
+    )
+    exclude = {*CLASSIFICATION_FIELDS, *_SCORE_FIELDS}
+    answer: dict[str, Any] = {
+        "hits": [
+            with_caller_waits(operator, h.model_dump(mode="json", exclude=exclude))
+            for h in listing.hits
+        ],
+        "query_duration_ms": duration_ms,
+        "outcome": outcome,
+        "advisory": advisory,
+        "narrowing": narrowing,
+        "raw_operations": search_raw_block(
+            included=not typed_only, has_typed=has_typed, hidden_matches=listing.hidden_raw
+        ),
+    }
+    if listing.left_out:
+        answer["operations_more"] = listing.left_out
     return answer
 
 

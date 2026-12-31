@@ -30,9 +30,9 @@ Two gates run before each handler, because ``pydantic_ai.Tool.from_schema``
 does not check the arguments against the schema:
 
 * the arguments are checked against the registered MCP ``inputSchema``
-  minus the left-out fields. That schema still has the rule "``query`` or
-  ``op_id``" that the wire schema leaves out, so ``search_operations``
-  without both goes back to the model as a retry instead of a crash;
+  minus the left-out fields. That schema still has the rule "``query``,
+  ``op_id`` or ``group``" that the wire schema leaves out, so
+  ``search_operations`` without any of them goes back to the model as a retry instead of a crash;
 * an unknown ``op_id`` in exact-op mode goes back to the model as a failed
   tool result with ``reason: unknown_op``, so the run goes on.
 
@@ -50,6 +50,7 @@ from pydantic_ai import ModelRetry, ToolFailed
 from meho_backplane.agent.meta_tool import MetaToolSpec, _MetaToolHandler
 from meho_backplane.auth.operator import Operator
 from meho_backplane.input_refusal import refusal_text
+from meho_backplane.mcp.optional_text import drop_empty_optional_text
 from meho_backplane.mcp.registry import ToolDefinition, get_tool
 
 # Imported for its registration side effect: it registers the three MCP
@@ -141,7 +142,11 @@ def _without_fields(schema: dict[str, Any], fields: tuple[str, ...]) -> dict[str
 
 
 def check_arguments(
-    name: str, schema: dict[str, Any], handler: _MetaToolHandler
+    name: str,
+    schema: dict[str, Any],
+    handler: _MetaToolHandler,
+    *,
+    drop_empty_text: bool = False,
 ) -> _MetaToolHandler:
     """Check the arguments against *schema*, then run *handler*.
 
@@ -149,9 +154,14 @@ def check_arguments(
     ``tools/call``. A bad argument goes back to the model as a retry. An
     unknown ``op_id`` goes back as a failed tool result with the
     ``unknown_op`` reason and the next step.
+
+    *drop_empty_text* is on for the read tools: as on MCP, an empty or blank
+    optional text argument then counts as not given.
     """
 
     async def _wrapped(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
+        if drop_empty_text:
+            arguments = drop_empty_optional_text(arguments, schema)
         try:
             jsonschema.validate(
                 instance=arguments,
@@ -192,7 +202,10 @@ def _build(name: str, *, apply_settings: bool = True) -> MetaToolSpec:
     return MetaToolSpec(
         name=name,
         handler=check_arguments(
-            name, _without_fields(definition.inputSchema, left_out), _call(name)
+            name,
+            _without_fields(definition.inputSchema, left_out),
+            _call(name),
+            drop_empty_text=definition.op_class == "read",
         ),
         description=_description(definition),
         parameter_schema=_without_fields(definition.to_wire()["inputSchema"], left_out),

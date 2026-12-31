@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The guides of pfSense, net, GitHub, Google Cloud, Hetzner Robot, Entra ID and Azure.
+"""The guides of the public connectors, from Azure and BIND to Proxmox and RabbitMQ.
 
 ``tests/cross/test_connector_guides_catalog.py`` checks the operations that
-every shipped guide names. This file checks what these seven guides say about
+every shipped guide names. This file checks what the guides below say about
 them: the parameters and answer fields, and which calls wait for approval. It
 also checks that each tenant gets the guide with and without a known version,
 and that the delete of a pfSense rule goes as its guide says.
@@ -58,6 +58,12 @@ GCLOUD = "gcloud.bucket.give-access"
 HETZNER = "hetzner.vswitch.change-servers"
 ENTRA = "entra.app.find-expiring-secrets"
 AZURE = "azure.dns.change-record"
+POSTGRES = "postgres.server.find-slowdown"
+MONGODB = "mongodb.server.find-slowdown"
+RABBITMQ = "rabbitmq.queue.find-backlog"
+PROXMOX = "proxmox.vm.safe-change"
+BIND9 = "bind9.record.safe-change"
+FREEIPA = "freeipa.access.find-login-refusal"
 
 #: Connector ID -> its product, its guide, and a version a target may have.
 CONNECTORS = {
@@ -68,6 +74,12 @@ CONNECTORS = {
     ROBOT_CONNECTOR_ID: ("hetzner", HETZNER, "2026.04"),
     "entra-graph-1.0": ("entra", ENTRA, "v1.0"),
     "azure-arm-2026.10": ("azure", AZURE, "2026.10"),
+    "postgres-wire-16": ("postgres", POSTGRES, "17.2"),
+    "mongodb-wire-7": ("mongodb", MONGODB, "8.0.4"),
+    "rabbitmq-management-3.x": ("rabbitmq", RABBITMQ, "4.1.0"),
+    "proxmox-api-8.x": ("proxmox", PROXMOX, "8.4.1"),
+    "bind9-ssh-9.x": ("bind9", BIND9, "9.18.24"),
+    "freeipa-jsonrpc-4.x": ("freeipa", FREEIPA, "4.12.2"),
 }
 
 #: The operations that wait for approval, as the guide text says.
@@ -79,7 +91,24 @@ WAITS_FOR_APPROVAL: dict[str, set[str]] = {
     HETZNER: {"POST:/vswitch/{vswitch-id}/server", "DELETE:/vswitch/{vswitch-id}/server"},
     ENTRA: set(),
     AZURE: {"azure.network.dns.recordset.upsert", "azure.network.dns.recordset.delete"},
+    POSTGRES: set(),
+    MONGODB: set(),
+    RABBITMQ: {"rabbitmq.request"},
+    PROXMOX: {"proxmox.api.write", "proxmox.api.get_secret"},
+    BIND9: {"bind9.record.delete", "bind9.record.remove"},
+    FREEIPA: {
+        "freeipa.group.member.add",
+        "freeipa.hbacrule.create",
+        "freeipa.hbacrule.user.add",
+        "freeipa.hbacrule.host.add",
+        "freeipa.hbacrule.service.add",
+        "freeipa.hbacrule.disable",
+    },
 }
+
+#: Changes that wait for approval unless a policy rule lets them run. The guide
+#: says that they "normally" wait.
+NORMALLY_WAITS: dict[str, set[str]] = {BIND9: {"bind9.record.add"}}
 
 #: MEHO's own tools, and fields and values in their answers.
 _MEHO_TOOLS = {
@@ -105,6 +134,18 @@ NAMES_FROM_ELSEWHERE: dict[str, set[str]] = {
     GCLOUD: {"gs", "objectViewer"},
     # The word true in truncated: true
     ENTRA: {"true"},
+    # Values of pg_stat_activity, a column of the guide's own SQL, and a setting
+    POSTGRES: {"Lock", "active", "blocked_by", "max_connections"},
+    # Values that MongoDB gives for a member and for a query plan
+    MONGODB: {"ARBITER", "COLLSCAN", "PRIMARY", "SECONDARY"},
+    # Connection states, a policy key (max-length) and two RabbitMQ user tags
+    RABBITMQ: {"blocked", "blocking", "length", "max", "monitoring", "policymaker"},
+    # Fields and values of the Proxmox API, whose answer comes back as it is
+    PROXMOX: {"backup", "lock", "lxc", "migrate", "quorate", "snapname", "snapshot"},
+    # Zone types, and two settings: allow-update and update-policy
+    BIND9: {"allow", "primary", "secondary", "update"},
+    # Attributes of a user, a host and a rule in FreeIPA
+    FREEIPA: {"has_keytab", "ipaenabledflag", "krbpasswordexpiration", "nsaccountlock"},
 }
 
 
@@ -149,7 +190,9 @@ async def test_the_guides_are_right_about_names_and_approval() -> None:
         guide = _guide(guide_id)
         rows = [operations[op_id] for op_id in guide.operations]
         assert {row.op_id for row in rows if row.requires_approval} == waits, guide_id
-        assert {row.op_id for row in rows if row.safety_level != "safe"} == waits, guide_id
+        normally = NORMALLY_WAITS.get(guide_id, set())
+        assert {row.op_id for row in rows if row.safety_level != "safe"} == waits | normally
+        assert ("normally waits for approval" in guide.body) == bool(normally), guide_id
         needs_preview = any(row.safety_level == "destructive" for row in rows)
         assert ("`preview_hash`" in guide.body) == needs_preview, guide_id
 
@@ -318,3 +361,57 @@ async def test_the_preview_refuses_a_wrong_pfsense_rule_id(
     assert preview["status"] == "error", preview
     assert not preview.get("preview_hash")
     assert pfsense.commands == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("connector_id", "op_id", "params", "wrong"),
+    [
+        (
+            "proxmox-api-8.x",
+            "proxmox.api.write",
+            {"method": "POST", "path": "nodes/pve1/qemu/100/status/shutdown"},
+            {"path": "/api2/json/nodes/pve1/qemu/100/status/shutdown"},
+        ),
+        (
+            "bind9-ssh-9.x",
+            "bind9.record.add",
+            {"fqdn": "web.example.test", "ip": "192.0.2.20", "type": "A"},
+            {"fqdn": ""},
+        ),
+        (
+            "bind9-ssh-9.x",
+            "bind9.record.delete",
+            {"fqdn": "web.example.test", "type": "A", "rdata": "192.0.2.10"},
+            {"type": None},
+        ),
+        (
+            "freeipa-jsonrpc-4.x",
+            "freeipa.group.member.add",
+            {"name": "web-admins", "users": ["made-up"]},
+            {"name": None},
+        ),
+    ],
+)
+async def test_the_preview_a_guide_asks_for_works_and_asks_nobody(
+    connector_id: str, op_id: str, params: dict[str, Any], wrong: dict[str, Any]
+) -> None:
+    """The preview gives the hash, stores no approval request and keeps tenants apart."""
+    await run_typed_op_registrars(embedding_service=embedding_service())
+    product = CONNECTORS[connector_id][0]
+    target_id = await seed_target(_TENANT_A, None, product=product)
+    async with get_sessionmaker()() as session:
+        target = await session.get(Target, target_id)
+        assert target is not None
+    call = {"connector_id": connector_id, "op_id": op_id, "target": target.name}
+
+    preview = await preview_operation(operator(_TENANT_A), {**call, "params": params})
+    assert preview["status"] == "ok", preview
+    assert preview["preview_hash"]
+
+    refused = await preview_operation(operator(_TENANT_A), {**call, "params": {**params, **wrong}})
+    other = await preview_operation(operator(_TENANT_B), {**call, "params": params})
+    for answer in (refused, other):
+        assert answer["status"] == "error", answer
+        assert not answer.get("preview_hash")
+    assert await _requests() == []
